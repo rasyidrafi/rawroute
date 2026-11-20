@@ -260,3 +260,52 @@ test("Multipart recovery identifies the object and requires a deliberate resolut
   await expect(page.getByText("No pending uploads", { exact: true })).toBeVisible()
   expect(resolution).toMatchObject({ action: "cleanup-multipart", id: "upload-internal", confirmedAbsent: true })
 })
+
+test("deleting workspace recovery loads, retries errors, repairs credentials and resolves an upload", async ({ page }) => {
+  await authenticate(page)
+  await enableStorage(page)
+  const originalWorkspaces = await (await page.request.get("/api/admin/workspaces")).json() as { workspaces: object[] }
+  let deleted = false
+  await page.route("**/api/admin/workspaces", route => route.fulfill({ json: { workspaces: [...originalWorkspaces.workspaces, ...(deleted ? [] : [{ id: "deleting-workspace", name: "Archive", status: "deleting", storageMode: "scoped", isDefault: false }])] } }))
+  await page.route("**/api/admin/storage", route => route.fulfill({ json: { enabled: true, connections: [], buckets: [], keys: [], multiparts: [] } }))
+  const data: StorageDashboard = {
+    enabled: true,
+    connections: [{ id: "connection", workspaceId: "deleting-workspace", name: "Archive service", revision: 1, endpoint: "https://objects.example", region: "us-east-1", forcePathStyle: true, capabilities: {} }],
+    buckets: [{ id: "bucket", workspaceId: "deleting-workspace", connectionId: "connection", name: "archive", upstreamBucket: "archive-origin", state: "detaching" }],
+    keys: [], multiparts: [{ id: "upload", workspaceId: "deleting-workspace", bucketId: "bucket", connectionId: "connection", keyId: "key", key: "backup", state: "ambiguous", createdAt: "2026-10-30T10:00:00.000Z" }],
+  }
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
+  const actions: string[] = []
+  await page.route("**/api/admin/storage/recovery/deleting-workspace", async route => {
+    if (route.request().method() === "GET") {
+      reads++
+      if (reads === 1) { await wait; await route.fulfill({ status: 423, json: { error: { message: "Workspace deletion or recovery is in progress. Try again." } } }); return }
+      await route.fulfill({ json: data }); return
+    }
+    const input = route.request().postDataJSON()
+    actions.push(input.action)
+    if (input.action === "cleanup-multipart") data.multiparts = []
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.route("**/api/admin/workspaces/deleting-workspace", route => { deleted = true; return route.fulfill({ json: { ok: true } }) })
+  await page.goto("/dashboard/storage/overview")
+  await expect(page.getByText("Checking recovery for Archive")).toBeVisible()
+  release()
+  await expect(page.getByText("Recovery unavailable for Archive")).toBeVisible()
+  await page.getByRole("button", { name: "Try again" }).click()
+  await expect(page.getByText("Finish deleting Archive")).toBeVisible()
+  await page.getByRole("button", { name: "Replace credentials for Archive service" }).click()
+  const repair = page.getByRole("dialog")
+  await repair.getByLabel("Access key ID").fill("replacement")
+  await repair.getByLabel("Secret access key").fill("replacement-secret")
+  await repair.getByRole("button", { name: "Replace credentials" }).click()
+  await page.getByRole("button", { name: "Review" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("checkbox", { name: "I checked upstream and confirm no orphan upload remains" }).check()
+  await dialog.getByRole("button", { name: "Resolve and clean up" }).click()
+  await page.getByRole("button", { name: "Retry deletion" }).click()
+  await expect(page.getByText("Finish deleting Archive")).toHaveCount(0)
+  expect(actions).toEqual(["repair-connection", "cleanup-multipart"])
+})

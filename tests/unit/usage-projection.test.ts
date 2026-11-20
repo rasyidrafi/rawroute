@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { createRequestLogSchema } from "../../packages/gateway-ai/src/server/request-log-schema"
+import { createServiceTierSchema } from "../../packages/gateway-ai/src/server/service-tier-schema"
 import { createCodexCredentialSchema } from "@rawroute/gateway-ai/server/maintenance/codex-credentials"
 import { createCodexResetSchema } from "@rawroute/gateway-ai/server/maintenance/codex-reset"
 import { createHash } from "node:crypto"
@@ -47,8 +48,9 @@ function legacyDatabase() {
   const db = new Database(file)
   db.run("PRAGMA journal_mode = WAL")
   db.run("CREATE TABLE rawroute_documents(path TEXT PRIMARY KEY, collection_path TEXT NOT NULL, document_id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-  // These fixtures exercise legacy usage projection, with request-log migration already applied.
+  // These fixtures exercise legacy usage projection with other AI migrations already applied.
   createRequestLogSchema(db)
+  createServiceTierSchema(db)
   createCodexCredentialSchema(db)
   createCodexResetSchema(db)
   return db

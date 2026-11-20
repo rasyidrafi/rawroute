@@ -7,6 +7,13 @@ import os
 import secrets
 import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from usage_upgrade import convert, convert_schemas
+from redeploy import HEALTH
 
 
 PROJECT_LABEL = "com.docker.compose.project"
@@ -173,7 +180,9 @@ def import_external_credentials(runner, plan, before, backup_dir):
     return after, backup_dir
 
 
-def migrate_external_volume(runner, container_name, engine_container_name, new_image, *, apply=False, writers_stopped=False):
+def migrate_external_volume(runner, container_name, engine_container_name, new_image, *, catalog=None, timezone="UTC", apply=False, writers_stopped=False):
+    if not catalog or not Path(catalog).is_absolute() or not Path(catalog).is_file():
+        raise Failure("An absolute path to an offline priced models.dev v2 catalog is required.")
     plan, container, engine = migration_plan(runner, container_name, engine_container_name, new_image)
     if apply and not writers_stopped:
         raise Failure("Stop RawRoute, the external engine, and all SQLite writers; pass --writers-stopped before --apply.")
@@ -185,6 +194,16 @@ def migrate_external_volume(runner, container_name, engine_container_name, new_i
     _assert_no_writers(runner, plan["destinationVolume"])
     source_preview = _migration_summary(_codex_migration(
         runner, plan, plan["sourceVolume"], read_only=True))
+    environment = dict(item.split("=", 1) for item in (container.get("Config") or {}).get("Env", []) if "=" in item)
+    with tempfile.TemporaryDirectory(prefix="rawroute-external-preview-") as directory:
+        adapter = SimpleNamespace(runner=runner, directory=Path(directory),
+                                  m={"helper": "external-preview-" + secrets.token_hex(8), "transaction": secrets.token_hex(8), "new_image": plan["newImage"]},
+                                  save=lambda **_changes: None)
+        try:
+            convert(adapter, plan["sourceVolume"], environment.get("DATABASE_COLLECTION_PREFIX") or "rawroute", timezone, preview_only=True)
+            convert_schemas(adapter, plan["sourceVolume"], catalog, preview_only=True)
+        except (ValueError, KeyError, Failure) as error:
+            raise Failure("Offline preview failed; source remains intact.") from error
     if not apply:
         return {"applied": False, **_public_plan(plan), "credentialMigration": source_preview}
 
@@ -235,6 +254,36 @@ def migrate_external_volume(runner, container_name, engine_container_name, new_i
         _, credential_backup = import_external_credentials(runner, plan, source_preview, backup_dir)
     except Failure as error:
         raise Failure(f"Offline Codex conversion failed; {plan['sourceVolume']}, {plan['rollbackImage']}, and the read-only auth/config sources remain intact. Do not start the new app. Remove only the unused destination volume after verifying it has no users, then retry or recover from the retained source.") from error
+    # Work only on the copied volume; the stopped source remains the rollback.
+    environment = dict(item.split("=", 1) for item in (container.get("Config") or {}).get("Env", []) if "=" in item)
+    with tempfile.TemporaryDirectory(prefix="rawroute-external-") as directory:
+        adapter = SimpleNamespace(runner=runner, directory=Path(directory),
+                                  m={"helper": "external-helper-" + token, "transaction": token, "new_image": plan["newImage"]},
+                                  save=lambda **_changes: None)
+        try:
+            convert(adapter, plan["destinationVolume"], environment.get("DATABASE_COLLECTION_PREFIX") or "rawroute", timezone)
+            convert_schemas(adapter, plan["destinationVolume"], catalog)
+            name = "rawroute-external-check-" + token
+            runner.run("docker", "run", "-d", "--name", name, "--network", "none",
+                       "--mount", f"type=volume,src={plan['destinationVolume']},dst=/data,volume-nocopy",
+                       "--env", f"TIMEZONE={timezone}",
+                       "--env", f"DATABASE_COLLECTION_PREFIX={environment.get('DATABASE_COLLECTION_PREFIX') or 'rawroute'}",
+                       "--env", f"STORAGE_ENABLED={environment.get('STORAGE_ENABLED') or 'false'}",
+                       plan["newImage"])
+            try:
+                consecutive = 0
+                for _ in range(60):
+                    status = runner.run("docker", "exec", name, "bun", "-e", HEALTH, check=False, timeout=5)
+                    consecutive = consecutive + 1 if status.returncode == 0 else 0
+                    if consecutive >= 3:
+                        break
+                    time.sleep(1)
+                else:
+                    raise Failure("Candidate did not become healthy; do not start the new app.")
+            finally:
+                runner.run("docker", "rm", "--force", name)
+        except (ValueError, KeyError, Failure) as error:
+            raise Failure("Offline conversion or candidate readiness failed; source remains intact. Do not start the new app; remove the unused destination before retrying.") from error
     result = {
         "applied": True,
         **_public_plan(plan),
@@ -254,6 +303,8 @@ def main():
     parser.add_argument("--container", required=True, help="stopped RawRoute container from the old external Compose project")
     parser.add_argument("--engine-container", required=True, help="stopped CLIProxy container from the same Compose project")
     parser.add_argument("--new-image", required=True, help="locally pulled new RawRoute image containing the offline importer")
+    parser.add_argument("--timezone", default="UTC", help="timezone resolved for the new Compose deployment (default UTC)")
+    parser.add_argument("--catalog", required=True, help="absolute path to an offline priced models.dev v2 catalog snapshot")
     parser.add_argument("--apply", action="store_true", help="copy the old volume to the canonical volume")
     parser.add_argument("--writers-stopped", action="store_true", help="confirm the old app, external engine, and SQLite writers are stopped")
     args = parser.parse_args()
@@ -261,7 +312,7 @@ def main():
         parser.error("--writers-stopped requires --apply")
     try:
         print(json.dumps(migrate_external_volume(Runner(), args.container, args.engine_container, args.new_image, apply=args.apply,
-                                                 writers_stopped=args.writers_stopped), indent=2))
+                                                 writers_stopped=args.writers_stopped, catalog=args.catalog, timezone=args.timezone), indent=2))
     except Failure as error:
         print(f"External volume migration refused/incomplete: {error}", file=sys.stderr)
         raise SystemExit(1)

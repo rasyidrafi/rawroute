@@ -1,6 +1,7 @@
 import { declareRoute } from "@rawroute/platform/contracts/http"
 import { jsonError } from "@rawroute/observability/contracts/http"
-import { storageDashboard, saveStorageConnection, attachStorageBucket, createStorageKey, revokeStorageKey, revealStorageKey, setStorageCapabilities, deleteStorageConnection, updateStorageKeyPolicy } from "./repository"
+import { storageDashboard, saveStorageConnection, repairStorageConnection, attachStorageBucket, createStorageKey, revokeStorageKey, revealStorageKey, setStorageCapabilities, deleteStorageConnection, updateStorageKeyPolicy } from "./repository"
+import { runDeletionRecovery, WorkspaceRecoveryBusyError } from "@rawroute/platform/server/runtime"
 import { detachStorageBucket, probeStorageBucket, resolveStorageMultipart } from "./service"
 import { storageEnabled } from "./config"
 import type { StorageAction, CapabilityStatus } from "../contracts"
@@ -9,7 +10,7 @@ async function GET_STATUS() {
   return Response.json({ state: storageEnabled() ? "available" : "disabled" }, { headers: { "cache-control": "no-store" } })
 }
 async function GET() { return Response.json(await storageDashboard(), { headers: { "cache-control": "no-store" } }) }
-async function POST(request: Request) {
+async function postStorage(request: Request, recoveryWorkspaceId?: string) {
   if (Number(request.headers.get("content-length")) > 64 * 1024) return jsonError("Storage management request is too large.", 413)
   const reader = request.body?.getReader()
   let text = ""
@@ -27,6 +28,16 @@ async function POST(request: Request) {
   try {
     const input = JSON.parse(text) as Record<string, unknown>
     const string = (name: string) => { if (typeof input[name] !== "string") throw new Error("Missing storage field."); return input[name] as string }
+    if (recoveryWorkspaceId) {
+      const value = await runDeletionRecovery(recoveryWorkspaceId, "storage", async () => {
+        switch (input.action) {
+          case "repair-connection": return repairStorageConnection({ id: string("id"), accessKeyId: string("accessKeyId"), secretAccessKey: string("secretAccessKey") })
+          case "cleanup-multipart": return resolveStorageMultipart(string("id"), { remoteId: typeof input.remoteId === "string" ? input.remoteId : undefined, confirmedAbsent: input.confirmedAbsent === true })
+          default: throw new Error("Invalid recovery operation.")
+        }
+      })
+      return Response.json({ ok: true, value }, { headers: { "cache-control": "no-store" } })
+    }
     let value: unknown
     switch (input.action) {
       case "save-connection": value = await saveStorageConnection({ id: typeof input.id === "string" ? input.id : undefined, name: string("name"), endpoint: string("endpoint"), region: string("region"), accessKeyId: string("accessKeyId"), secretAccessKey: string("secretAccessKey") }); break
@@ -52,7 +63,14 @@ async function POST(request: Request) {
     return jsonError(message, 400)
   }
 }
+async function GET_RECOVERY(_request: Request, params: { workspaceId: string }) {
+  try { return Response.json(await runDeletionRecovery(params.workspaceId, "storage", storageDashboard), { headers: { "cache-control": "no-store" } }) }
+  catch (error) { return error instanceof WorkspaceRecoveryBusyError ? jsonError("Workspace deletion or recovery is in progress. Try again.", 423) : jsonError("Storage recovery is unavailable.", 409) }
+}
+async function POST_RECOVERY(request: Request, params: { workspaceId: string }) { return postStorage(request, params.workspaceId) }
+async function POST(request: Request) { return postStorage(request) }
 export const storageServerRoutes = { id: "storage", routes: [
   declareRoute({ GET: GET_STATUS }, "session", "/api/admin/storage/status"),
   declareRoute({ GET, POST }, "workspace", "/api/admin/storage", { idleTimeout: 0, idleTimeoutMethods: ["POST"] }),
+  declareRoute({ GET: GET_RECOVERY, POST: POST_RECOVERY }, "session", "/api/admin/storage/recovery/:workspaceId", { idleTimeout: 0, idleTimeoutMethods: ["POST"] }),
 ] }

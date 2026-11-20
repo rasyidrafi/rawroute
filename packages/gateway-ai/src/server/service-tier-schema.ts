@@ -11,6 +11,7 @@ export function hasServiceTierSchema(database: Database) {
 }
 
 export function assertServiceTierSchema(database: Database, initial = false) {
-  if (initial) createServiceTierSchema(database)
+  const table = database.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ai_service_tier_schema'").get()
+  if (initial && !table && !database.query("SELECT 1 FROM rawroute_documents LIMIT 1").get()) createServiceTierSchema(database)
   if (!hasServiceTierSchema(database)) throw new Error("Service tier pricing requires offline migration: scripts/migrations/service-tier-pricing.ts")
 }

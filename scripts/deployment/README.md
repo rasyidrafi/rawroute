@@ -11,6 +11,7 @@ python3 scripts/deployment/redeploy.py --prepare
 ```
 
 Checks require clean committed source. Preparation does not stop production.
-`--deploy` and `--recover` require explicit deployment approval; do not run other
+`--deploy --catalog /absolute/path/models-dev-v2.json` requires a genuine offline priced
+models.dev v2 catalog snapshot. `--deploy` and `--recover` require explicit deployment approval; do not run other
 writers/deployers concurrently. Deployment takes an offline snapshot before
 conversion. After ingress opens, recovery must not restore an older database.

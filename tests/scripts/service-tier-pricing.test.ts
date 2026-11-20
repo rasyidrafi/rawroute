@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { migrateServiceTierPricing } from "../../scripts/migrations/service-tier-pricing"
 import { hasServiceTierSchema } from "../../packages/gateway-ai/src/server/service-tier-schema"
@@ -10,6 +10,73 @@ let directory: string | undefined
 afterEach(() => { if (directory) rmSync(directory, { recursive: true, force: true }) })
 const model = { cost: { text: { input: { price: 10 }, output: { price: 50 } }, multipliers: [{ when: { service_tier: { equals: "priority" } }, factor: 2 }] } }
 const catalog = { openai: { models: { astra: model } }, edenai: { models: { "openai/astra": model } } }
+
+async function boot(file: string) {
+  const program = `
+    import { initializeAiPersistence } from ${JSON.stringify(resolve("packages/gateway-ai/src/server/local-db.ts"))};
+    import { ensureLocalDatabase, closeLocalDatabase } from ${JSON.stringify(resolve("packages/platform/src/server/database.ts"))};
+    initializeAiPersistence();
+    try { await ensureLocalDatabase() } finally { await closeLocalDatabase() }
+  `
+  const child = Bun.spawn([process.execPath, "--no-env-file", "-e", program], { env: { ...process.env, SQLITE_PATH: file }, stdout: "pipe", stderr: "pipe" })
+  const stderr = await new Response(child.stderr).text()
+  return { exit: await child.exited, stderr }
+}
+
+test.each(["missing", "empty", "1", "2", "4"])("startup refuses legacy pricing marker %s without changing documents or marker, then boots after conversion when supported", async marker => {
+  directory = mkdtempSync(join(tmpdir(), "service-tier-startup-"))
+  const file = join(directory, "test.sqlite")
+  expect((await boot(file)).exit).toBe(0)
+  const db = new Database(file)
+  db.run("INSERT INTO rawroute_documents(path,collection_path,document_id,data) VALUES(?,?,?,?)", ["rawroute_workspaces/w/modelPricingVersions/v", "rawroute_workspaces/w/modelPricingVersions", "v", JSON.stringify({ id: "v", groupId: "g", inputMicrosPerMillion: 123 })])
+  if (marker === "missing") db.run("DROP TABLE ai_service_tier_schema")
+  else {
+    db.run("DELETE FROM ai_service_tier_schema")
+    if (marker !== "empty") db.run("INSERT INTO ai_service_tier_schema VALUES (1, ?)", [Number(marker)])
+  }
+  const rows = db.query("SELECT * FROM rawroute_documents ORDER BY path").all()
+  db.close()
+  const result = await boot(file)
+  expect(result.exit).not.toBe(0)
+  expect(result.stderr).toContain("Service tier pricing requires offline migration")
+  const unchanged = new Database(file)
+  expect(unchanged.query("SELECT * FROM rawroute_documents ORDER BY path").all()).toEqual(rows)
+  const table = unchanged.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ai_service_tier_schema'").get()
+  expect(Boolean(table)).toBe(marker !== "missing")
+  if (table) expect(unchanged.query("SELECT version FROM ai_service_tier_schema").all()).toEqual(marker === "empty" ? [] : [{ version: Number(marker) }])
+  unchanged.close()
+  if (marker === "missing" || marker === "1" || marker === "2") {
+    expect(migrateServiceTierPricing(file, catalog, { apply: true, writersStopped: true, backup: join(directory, "backup.sqlite") }).applied).toBe(true)
+    expect((await boot(file)).exit).toBe(0)
+    expect((await boot(file)).exit).toBe(0)
+  }
+})
+
+test("fresh database boots and reopens with pricing schema", async () => {
+  directory = mkdtempSync(join(tmpdir(), "service-tier-fresh-"))
+  const file = join(directory, "test.sqlite")
+  expect((await boot(file)).exit).toBe(0)
+  expect((await boot(file)).exit).toBe(0)
+  const db = new Database(file)
+  expect(hasServiceTierSchema(db)).toBe(true)
+  db.close()
+})
+
+test.each(["empty", "1", "2", "4"])("startup validates existing marker %s even with no documents", async marker => {
+  directory = mkdtempSync(join(tmpdir(), "service-tier-empty-"))
+  const file = join(directory, "test.sqlite")
+  expect((await boot(file)).exit).toBe(0)
+  const db = new Database(file)
+  db.run("DELETE FROM ai_service_tier_schema")
+  if (marker !== "empty") db.run("INSERT INTO ai_service_tier_schema VALUES (1, ?)", [Number(marker)])
+  db.close()
+  const result = await boot(file)
+  expect(result.exit).not.toBe(0)
+  expect(result.stderr).toContain("Service tier pricing requires offline migration")
+  const unchanged = new Database(file)
+  expect(unchanged.query("SELECT version FROM ai_service_tier_schema").all()).toEqual(marker === "empty" ? [] : [{ version: Number(marker) }])
+  unchanged.close()
+})
 
 test("offline migration repairs reseller links, preserves history, validates backup and is idempotent", () => {
   directory = mkdtempSync(join(tmpdir(), "service-tier-"))

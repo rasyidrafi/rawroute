@@ -34,18 +34,22 @@ PROJECT="your-old-compose-project"
 OLD_PROJECT_DIR="/absolute/path/to/original/compose-project" # contains cliproxy/
 OLD_COMPOSE="$OLD_PROJECT_DIR/docker-compose.external.rollback.yml"
 OLD_ENV="/private/path/to/saved-old.env"
+CATALOG="/absolute/private/path/models-dev-v2.json" # genuine priced models.dev v2 snapshot
 NEW_IMAGE="docker.io/rasyidrafi/rawroute:latest" # use the selected upgrade image
 docker compose --project-directory "$OLD_PROJECT_DIR" -p "$PROJECT" --env-file "$OLD_ENV" -f "$OLD_COMPOSE" stop rawroute cli-proxy-api
 OLD_CONTAINER="$(docker compose --project-directory "$OLD_PROJECT_DIR" -p "$PROJECT" --env-file "$OLD_ENV" -f "$OLD_COMPOSE" ps -a -q rawroute)"
 OLD_ENGINE="$(docker compose --project-directory "$OLD_PROJECT_DIR" -p "$PROJECT" --env-file "$OLD_ENV" -f "$OLD_COMPOSE" ps -a -q cli-proxy-api)"
 docker pull "$NEW_IMAGE"
-python3 scripts/deployment/migrate_external_volume.py --container "$OLD_CONTAINER" --engine-container "$OLD_ENGINE" --new-image "$NEW_IMAGE"
-python3 scripts/deployment/migrate_external_volume.py --container "$OLD_CONTAINER" --engine-container "$OLD_ENGINE" --new-image "$NEW_IMAGE" --apply --writers-stopped
+NEW_TIMEZONE="$(docker compose -p "$PROJECT" --env-file "$OLD_ENV" -f docker-compose.yml config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["rawroute"]["environment"]["TIMEZONE"])')"
+python3 scripts/deployment/migrate_external_volume.py --container "$OLD_CONTAINER" --engine-container "$OLD_ENGINE" --new-image "$NEW_IMAGE" --catalog "$CATALOG" --timezone "$NEW_TIMEZONE"
+python3 scripts/deployment/migrate_external_volume.py --container "$OLD_CONTAINER" --engine-container "$OLD_ENGINE" --new-image "$NEW_IMAGE" --catalog "$CATALOG" --timezone "$NEW_TIMEZONE" --apply --writers-stopped
 ```
 
 The preview reads the stopped database and credential mapping without writing to the
-old volume or auth/config files. Apply copies the database and runs the bundled
-credential importer against the new volume. It reads the actual auth/config bind
+old volume or auth/config files. Apply copies the database, converts usage, credentials, request logs and pricing,
+and starts an isolated candidate to verify deep health against the new volume.
+Use a genuine offline priced models.dev v2 snapshot, never a fixture, for the catalog.
+Keep the same Compose environment and timezone for preview, apply and startup. It reads the actual auth/config bind
 sources from the stopped old engine container and mounts both read-only. For the old
 v8 `oauth.auth-dir: ~/.cli-proxy-api` config, the helper runs as root with
 `HOME=/root` and mounts auth at `/root/.cli-proxy-api`; it does not resolve `~` using

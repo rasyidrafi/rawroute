@@ -20,7 +20,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from usage_upgrade import convert, convert_codex_credentials
+from usage_upgrade import convert, convert_codex_credentials, convert_schemas
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -338,16 +338,21 @@ class Deployment:
 import {mkdirSync,writeFileSync} from 'node:fs';
 const db=new Database('/data/rawroute.sqlite',{create:true});
 db.run('CREATE TABLE rawroute_documents(path TEXT PRIMARY KEY,collection_path TEXT NOT NULL,document_id TEXT NOT NULL,data TEXT NOT NULL,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)');
-const c=process.env.DATABASE_COLLECTION_PREFIX.replace(/[^a-zA-Z0-9_-]/g,'_')+'_usage_events';
-db.run('INSERT INTO rawroute_documents(path,collection_path,document_id,data) VALUES(?,?,?,?)',[c+'/fixture',c,'fixture',JSON.stringify({id:'fixture',gatewayKeyId:'fixture',gatewayModelId:'fixture',completedAt:'2026-10-01T00:00:00.000Z',startedAt:'2026-10-01T00:00:00.000Z',status:200,durationMs:0,inputTokens:1,outputTokens:1,cacheReadTokens:0,cacheCreationTokens:0,totalTokens:2,costMicros:1,pricingConfidence:'exact'})]);db.close();
+const prefix=process.env.DATABASE_COLLECTION_PREFIX.replace(/[^a-zA-Z0-9_-]/g,'_');
+const c=prefix+'_usage_events';
+db.run('INSERT INTO rawroute_documents(path,collection_path,document_id,data) VALUES(?,?,?,?)',[c+'/fixture',c,'fixture',JSON.stringify({id:'fixture',gatewayKeyId:'fixture',gatewayModelId:'fixture',completedAt:'2026-10-01T00:00:00.000Z',startedAt:'2026-10-01T00:00:00.000Z',status:200,durationMs:0,inputTokens:1,outputTokens:1,cacheReadTokens:0,cacheCreationTokens:0,totalTokens:2,costMicros:1,pricingConfidence:'exact'})]);
+db.run('INSERT INTO rawroute_documents(path,collection_path,document_id,data) VALUES(?,?,?,?)',[prefix+'_workspaces/fixture/modelPricingVersions/v',prefix+'_workspaces/fixture/modelPricingVersions','v',JSON.stringify({id:'v',groupId:'g'})]);db.close();
 mkdirSync('/data/cliproxy/auth',{recursive:true});
 writeFileSync('/data/cliproxy/config.yaml','config-version: 8\\noauth:\\n  auth-dir: "/data/cliproxy/auth"\\n');"""
         self.runner.run("docker", "run", "--rm", "--name", self.m["helper"], "--label", f"{LABEL}={self.m['transaction']}",
                         "--network", "none", "--env", f"DATABASE_COLLECTION_PREFIX={prefix}",
                         "--mount", f"type=volume,src={self.m['smoke_volume']},dst=/data", "--entrypoint", "bun",
                         self.m["new_image"], "-e", fixture)
+        catalog = self.directory / "smoke-catalog.json"
+        atomic_write(catalog, b'{"fixture":{"models":{"test":{"cost":{"text":{"input":{"price":1},"output":{"price":1}}}}}}}')
         convert(self, self.m["smoke_volume"], prefix, timezone, "smoke-usage")
         convert_codex_credentials(self, self.m["smoke_volume"], "smoke-codex-credentials", production=False)
+        convert_schemas(self, self.m["smoke_volume"], str(catalog), production=False)
         self.runner.run("docker", "run", "--rm", "--name", self.m["helper"], "--label", f"{LABEL}={self.m['transaction']}",
                         "--network", "none", "--env", f"TIMEZONE={timezone}",
                         "--mount", f"type=volume,src={self.m['smoke_volume']},dst=/data", "--entrypoint", "bun",
@@ -357,7 +362,7 @@ writeFileSync('/data/cliproxy/config.yaml','config-version: 8\\noauth:\\n  auth-
         args = ["docker", "create", "--name", self.m["smoke"], "--label", f"{LABEL}={self.m['transaction']}",
                 "--init", "--network", "none", "--mount", f"type=volume,src={self.m['smoke_volume']},dst=/data",
                 "--env", "SQLITE_PATH=/data/rawroute.sqlite",
-                "--env", f"TIMEZONE={timezone}"]
+                "--env", f"TIMEZONE={timezone}", "--env", f"DATABASE_COLLECTION_PREFIX={prefix}"]
         args += [self.m["new_image"]]
         self.runner.run(*args)
         self.runner.run("docker", "start", self.m["smoke"])
@@ -441,6 +446,7 @@ writeFileSync('/data/cliproxy/config.yaml','config-version: 8\\noauth:\\n  auth-
         env = environment(self.m["old"]["Config"])
         convert(self, VOLUME, env.get("DATABASE_COLLECTION_PREFIX") or "rawroute", env.get("TIMEZONE") or "Asia/Jakarta")
         convert_codex_credentials(self, VOLUME)
+        convert_schemas(self, VOLUME, self.m["catalog"])
         self.save(phase="rename-intent")
         self.runner.run("docker", "rename", self.m["old"]["Id"], self.m["backup_name"])
         self.save(phase="old-renamed")
@@ -607,7 +613,10 @@ def main():
     modes.add_argument("--deploy", action="store_true", help="build, smoke, cut over, automatically recover pre-commit failures")
     modes.add_argument("--recover", action="store_true", help="recover unfinished transaction; committed transactions only retry cleanup")
     parser.add_argument("--ready-timeout", type=int, default=25, help="candidate deep readiness window, 5–120 seconds (default 25)")
+    parser.add_argument("--catalog", help="absolute path to an offline models.dev v2 priced catalog snapshot (required for --deploy)")
     args = parser.parse_args()
+    if args.deploy and (not args.catalog or not Path(args.catalog).is_absolute() or not Path(args.catalog).is_file()):
+        parser.error("--deploy requires --catalog with an absolute path to an offline priced catalog snapshot")
     if not 5 <= args.ready_timeout <= 120:
         parser.error("--ready-timeout must be between 5 and 120")
     os.umask(0o077)
@@ -636,7 +645,10 @@ def main():
             else:
                 deployment.rollback()
             return 0
-        return run_transaction(begin(runner, preflight(runner), args.ready_timeout), prepare_only=args.prepare)
+        deployment = begin(runner, preflight(runner), args.ready_timeout)
+        if args.deploy:
+            deployment.save(catalog=str(Path(args.catalog).resolve()))
+        return run_transaction(deployment, prepare_only=args.prepare)
 
 
 if __name__ == "__main__":

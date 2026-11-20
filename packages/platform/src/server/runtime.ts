@@ -1,6 +1,7 @@
 import { createIdentityRepository, type Meta } from "./identity"
 import { createSessionAuthentication } from "./session"
 import { createWorkspaceRepository } from "./workspace-repository"
+export { WorkspaceRecoveryBusyError } from "./workspace-repository"
 
 export interface PlatformServerDependencies {
   identity: Parameters<typeof createIdentityRepository>[0]
@@ -44,5 +45,6 @@ export const getWorkspace: Runtime["getWorkspace"] = (...args) => runtime().getW
 export const createWorkspace: Runtime["createWorkspace"] = (...args) => runtime().createWorkspace(...args)
 export const renameWorkspace: Runtime["renameWorkspace"] = (...args) => runtime().renameWorkspace(...args)
 export const deleteWorkspace: Runtime["deleteWorkspace"] = (...args) => runtime().deleteWorkspace(...args)
+export const runDeletionRecovery: Runtime["runDeletionRecovery"] = (...args) => runtime().runDeletionRecovery(...args)
 export const recoverWorkspaceDeletions: Runtime["recoverWorkspaceDeletions"] = (...args) => runtime().recoverWorkspaceDeletions(...args)
 export const resetWorkspacesForTests: Runtime["resetWorkspacesForTests"] = (...args) => runtime().resetWorkspacesForTests(...args)

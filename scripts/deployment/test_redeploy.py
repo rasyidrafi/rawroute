@@ -149,14 +149,14 @@ class TransactionTests(unittest.TestCase):
         self.runner = FakeRunner()
         facts = {"old": self.runner.inspect("old-id"), "old_image": {"Config": {"Env": ["PORT=8080"]}},
                  "context": "default", "server": "server-id", "revision": "abc123", "compose_mode": 0o600,
-                 "compose_original": r.base64.b64encode(self.original_compose).decode()}
+                 "compose_original": r.base64.b64encode(self.original_compose).decode(), "catalog": "/test/catalog.json"}
         self.deployment = r.begin(self.runner, facts, 5)
         self.deployment.save(new_image="new-image")
         self.deployment.prepare = lambda: None
-        self.deployment.wait_ready = lambda *_: None
+        self.deployment.wait_ready = lambda *_, **_kwargs: None
         self.deployment.copy_volume = self.copy_volume
-        for name in ("convert", "convert_codex_credentials"):
-            patcher = patch.object(r, name, lambda *_: None)
+        for name in ("convert", "convert_codex_credentials", "convert_schemas"):
+            patcher = patch.object(r, name, lambda *_, **_kwargs: None)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -180,11 +180,11 @@ class TransactionTests(unittest.TestCase):
             r.PENDING.unlink()
         facts = {"old": runner.inspect("old-id"), "old_image": {"Config": {"Env": ["GOMAXPROCS=1"]}},
                  "context": "default", "server": "server-id", "revision": "abc123", "compose_mode": 0o600,
-                 "compose_original": r.base64.b64encode(self.original_compose).decode()}
+                 "compose_original": r.base64.b64encode(self.original_compose).decode(), "catalog": "/test/catalog.json"}
         deployment = r.begin(runner, facts, 5)
         deployment.save(new_image="new-image")
         deployment.export_source = lambda _destination: None
-        deployment.wait_ready = lambda *_: None
+        deployment.wait_ready = lambda *_, **_kwargs: None
         deployment.copy_volume = self.copy_volume
         return deployment
 
@@ -210,11 +210,11 @@ class TransactionTests(unittest.TestCase):
         runner = FakeRunner()
         facts = {"old": runner.inspect("old-id"), "old_image": {"Config": {"Env": ["PORT=8080"]}},
                  "context": "default", "server": "server-id", "revision": "abc123", "compose_mode": 0o600,
-                 "compose_original": r.base64.b64encode(self.original_compose).decode()}
+                 "compose_original": r.base64.b64encode(self.original_compose).decode(), "catalog": "/test/catalog.json"}
         deployment = r.begin(runner, facts, 5)
         deployment.save(new_image="new-image")
         deployment.prepare = lambda: None
-        deployment.wait_ready = lambda *_: None
+        deployment.wait_ready = lambda *_, **_kwargs: None
         deployment.copy_volume = self.copy_volume
         deployment.finish_committed = lambda: None
 
@@ -459,7 +459,7 @@ class TransactionTests(unittest.TestCase):
         persisted = json.loads(r.PENDING.read_bytes())
         self.assertTrue(persisted["resume_candidate"])
         recovered = r.Deployment(self.runner, persisted)
-        recovered.wait_ready = lambda *_: None
+        recovered.wait_ready = lambda *_, **_kwargs: None
         recovered.reconcile_journal()
         recovered.finish_committed()
         self.assertTrue(candidate["State"]["Running"])

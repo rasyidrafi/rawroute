@@ -26,7 +26,7 @@ export async function collectStreamUsage(body: ReadableStream<Uint8Array>, profi
   const finishedChoices = new Set<number>()
   let firstByteAt: number | undefined
   const readTimeoutMs = 300_000
-  const deadline = Date.now() + readTimeoutMs
+  let deadline = Date.now() + readTimeoutMs
   const readWithTimeout = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const remaining = Math.max(0, deadline - Date.now())
@@ -104,6 +104,8 @@ export async function collectStreamUsage(body: ReadableStream<Uint8Array>, profi
       if (next.done) {
         break
       }
+      if (!next.value.byteLength) continue
+      deadline = Date.now() + readTimeoutMs
       firstByteAt ??= Date.now()
       buffer += decoder.decode(next.value, { stream: true })
       consumeBufferedLines()
@@ -112,7 +114,9 @@ export async function collectStreamUsage(body: ReadableStream<Uint8Array>, profi
     // Preserve any usage observed before an upstream disconnect/timeout. The
     // caller will settle the remaining amount conservatively when needed.
     readFailed = true
-    await reader.cancel().catch(() => undefined)
+    // A tee branch's cancellation waits for its sibling, which may still be
+    // streaming to the client. Do not hold settlement open for that branch.
+    void reader.cancel().catch(() => undefined)
   }
   buffer += decoder.decode()
   consumeBufferedLines(true)

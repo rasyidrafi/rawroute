@@ -12,11 +12,11 @@ import { createHash } from "node:crypto"
 import { createServer } from "node:http"
 import { connect } from "node:net"
 import "../../apps/console/src/server/composition"
-import { createWorkspace, getWorkspace, deleteWorkspace } from "../../packages/platform/src/server/runtime"
+import { createWorkspace, getWorkspace, deleteWorkspace, runDeletionRecovery, recoverWorkspaceDeletions } from "../../packages/platform/src/server/runtime"
 import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
 import { ensureLocalDatabase, closeLocalDatabase, getDatabase, withTransaction } from "../../packages/platform/src/server/database"
 import { storageActions, type AttachedBucket, type StorageConnection } from "../../packages/gateway-storage/src/contracts"
-import { saveStorageConnection, setStorageCapabilities, attachStorageBucket, createStorageKey, revokeStorageKey, storageDashboard, revealStorageKey, beginMultipart, recoveryMultiparts, recoveryConnection, updateStorageKeyPolicy, validateStorageEncryption, deleteStorageConnection } from "../../packages/gateway-storage/src/server/repository"
+import { saveStorageConnection, repairStorageConnection, setStorageCapabilities, attachStorageBucket, createStorageKey, revokeStorageKey, storageDashboard, revealStorageKey, beginMultipart, recoveryMultiparts, recoveryConnection, updateStorageKeyPolicy, validateStorageEncryption, deleteStorageConnection } from "../../packages/gateway-storage/src/server/repository"
 import { startStorageListener } from "../../packages/gateway-storage/src/server/listener"
 import { recoverStorageMultiparts, resolveStorageMultipart, detachStorageBucket, cleanupStorageWorkspace } from "../../packages/gateway-storage/src/server/service"
 import type { Workspace } from "../../packages/platform/src/contracts/workspace"
@@ -344,6 +344,58 @@ test("ambiguous initiation retains durable cleanup ownership and blocks deletion
   await expect(client.send(new GetObjectCommand({ Bucket: bucketA.name, Key: key }))).rejects.toMatchObject({ name: "AccessDenied" })
   bucketA = await scopeA(() => attachStorageBucket({ connectionId: connectionA.id, name: bucketA.name, upstreamBucket: upstreamBuckets[0]! }))
   await scopeA(() => updateStorageKeyPolicy(issued.key.id, { bucketIds: [bucketA.id], actions: [...storageActions] }))
+})
+
+test("failed workspace deletion permits only serialized Storage recovery and retry", async () => {
+  const workspace = await createWorkspace(`Recovery ${suffix}`)
+  const scope = <T,>(callback: () => T) => runInWorkspace(workspace, callback)
+  const connection = await scope(() => saveStorageConnection({ name: "Recovery", endpoint: provider || "http://127.0.0.1:19090", region: "us-east-1", ...upstreamCredentials }))
+  const bucket = await scope(() => attachStorageBucket({ connectionId: connection.id, name: `recovery-${suffix}`, upstreamBucket: `recovery-upstream-${suffix}` }))
+  await scope(() => setStorageCapabilities(connection.id, connection.revision, Object.fromEntries(storageActions.map(action => [action, "supported"]))))
+  const snapshot = await recoveryConnection(connection.id, workspace.id)
+  const key = await scope(() => createStorageKey({ name: "Recovery key", bucketIds: [bucket.id], actions: [...storageActions] }))
+  const upload = await scope(() => beginMultipart(bucket, key.key.id, "uncertain", snapshot))
+  await expect(scope(() => saveStorageConnection({ id: connection.id, name: connection.name!, endpoint: provider || "http://127.0.0.1:19090", region: "other", ...upstreamCredentials }))).rejects.toThrow()
+  const rotated = await scope(() => saveStorageConnection({ id: connection.id, name: connection.name!, endpoint: provider || "http://127.0.0.1:19090", region: "us-east-1", ...upstreamCredentials }))
+  expect(rotated.revision).toBe(connection.revision + 1)
+  await expect(deleteWorkspace(workspace.id, workspace.name)).rejects.toThrow("ambiguous")
+  expect(() => scope(() => 1)).toThrow("unavailable")
+  await expect(runDeletionRecovery(workspace.id, "other", storageDashboard)).rejects.toThrow("unavailable")
+  await runDeletionRecovery(workspace.id, "storage", () => repairStorageConnection({ id: connection.id, ...upstreamCredentials }))
+  await expect(runDeletionRecovery(workspace.id, "storage", () => resolveStorageMultipart(upload.id, { remoteId: "wrong" }))).rejects.toThrow()
+  expect((await recoveryMultiparts(workspace.id))).toHaveLength(1)
+  await recoverWorkspaceDeletions()
+  await runDeletionRecovery(workspace.id, "storage", () => resolveStorageMultipart(upload.id, { confirmedAbsent: true }))
+  await deleteWorkspace(workspace.id, workspace.name)
+  expect(await getWorkspace(workspace.id)).toBeUndefined()
+  expect(await recoveryMultiparts(workspace.id)).toHaveLength(0)
+})
+
+integration("real S3-compatible provider verifies and aborts a recovered upload without deleting an attached object", async () => {
+  const workspace = await createWorkspace(`Provider recovery ${suffix}`)
+  const scope = <T,>(callback: () => T) => runInWorkspace(workspace, callback)
+  const upstreamBucket = `rr-recovery-${suffix}`
+  await admin.send(new CreateBucketCommand({ Bucket: upstreamBucket }))
+  try {
+    await admin.send(new PutObjectCommand({ Bucket: upstreamBucket, Key: "preserved", Body: "preserved" }))
+    const remote = await admin.send(new CreateMultipartUploadCommand({ Bucket: upstreamBucket, Key: "uncertain" }))
+    expect(remote.UploadId).toBeTruthy()
+    const connection = await scope(() => saveStorageConnection({ name: "Provider", endpoint: provider!, region: "us-east-1", ...upstreamCredentials }))
+    const bucket = await scope(() => attachStorageBucket({ connectionId: connection.id, name: `provider-${suffix}`, upstreamBucket }))
+    await scope(() => setStorageCapabilities(connection.id, connection.revision, Object.fromEntries(storageActions.map(action => [action, "supported"]))))
+    const key = await scope(() => createStorageKey({ name: "Provider key", bucketIds: [bucket.id], actions: [...storageActions] }))
+    const snapshot = await recoveryConnection(connection.id, workspace.id)
+    const upload = await scope(() => beginMultipart(bucket, key.key.id, "uncertain", snapshot))
+    await expect(deleteWorkspace(workspace.id, workspace.name)).rejects.toThrow("ambiguous")
+    await runDeletionRecovery(workspace.id, "storage", () => repairStorageConnection({ id: connection.id, ...upstreamCredentials }))
+    await runDeletionRecovery(workspace.id, "storage", () => resolveStorageMultipart(upload.id, { remoteId: remote.UploadId }))
+    await deleteWorkspace(workspace.id, workspace.name)
+    expect((await admin.send(new ListMultipartUploadsCommand({ Bucket: upstreamBucket }))).Uploads || []).toHaveLength(0)
+    expect(await (await admin.send(new GetObjectCommand({ Bucket: upstreamBucket, Key: "preserved" }))).Body?.transformToString()).toBe("preserved")
+  } finally {
+    await admin.send(new DeleteObjectCommand({ Bucket: upstreamBucket, Key: "preserved" }))
+    await admin.send(new DeleteBucketCommand({ Bucket: upstreamBucket }))
+  }
 })
 
 test("workspace deletion revokes and removes only local Storage resources", async () => {

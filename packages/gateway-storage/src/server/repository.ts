@@ -61,13 +61,22 @@ export async function saveStorageConnection(input: { id?: string; name: string; 
   const displayName = name(input.name)
   return withTransaction(async () => {
     const previous = input.id ? scoped("connection", input.id, workspaceId) : undefined
-    if (previous && list("multipart", workspaceId).some(value => value.connectionId === previous.id)) throw new Error("Finish multipart cleanup before editing this connection.")
+    if (previous && list("multipart", workspaceId).some(value => value.connectionId === previous.id) && (previous.endpoint !== resolved.url.origin || previous.region !== input.region)) throw new Error("Finish multipart cleanup before changing the endpoint or region.")
     if (previous && list("bucket", workspaceId).some(value => value.connectionId === previous.id) && (previous.endpoint !== resolved.url.origin || previous.region !== input.region)) throw new Error("Detach buckets before changing the endpoint or region.")
     const id = previous?.id || randomUUID()
     const value: ConnectionRecord = { id, workspaceId, name: displayName, revision: (previous?.revision || 0) + 1, endpoint: resolved.url.origin, region: input.region, forcePathStyle: true, capabilities: {}, credentials: encryptStorageSecret(JSON.stringify({ accessKeyId: input.accessKeyId, secretAccessKey: input.secretAccessKey }), storageEncryptionKey(), `${workspaceId}:connection:${id}`) }
     put("connection", value); audit(workspaceId, "storage-connection")
     return publicConnection(value)
   })
+}
+export async function repairStorageConnection(input: { id: string; accessKeyId: string; secretAccessKey: string }) {
+  const workspaceId = currentWorkspaceId()
+  const previous = await withTransaction(async () => {
+    const connection = scoped("connection", input.id, workspaceId)
+    if (!list("multipart", workspaceId).some(value => value.connectionId === input.id)) throw new Error("Multipart cleanup is not pending for this connection.")
+    return connection
+  })
+  return saveStorageConnection({ ...input, name: previous.name!, endpoint: previous.endpoint, region: previous.region })
 }
 export async function setStorageCapabilities(id: string, revision: number, statuses: Partial<Record<StorageAction, CapabilityStatus>>, rangeStatus?: CapabilityStatus, exactKeysStatus?: CapabilityStatus) {
   ready(); const workspaceId = currentWorkspaceId()

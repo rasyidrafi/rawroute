@@ -45,7 +45,8 @@ async function cleanupMultipartUnlocked(snapshot: StorageMultipart) {
       throw new Error("Multipart initiation outcome is ambiguous; resolve it in Storage management.")
     }
     const [connection, bucket] = await Promise.all([recoveryConnection(value.connectionId, value.workspaceId), recoveryBucket(value.bucketId, value.workspaceId)])
-    const upstream = await createStorageUpstream({ connection, upstreamBucket: bucket.upstreamBucket, credentials: connectionCredentials(connection) })
+    // Recovery must remain possible after credential rotation invalidates evidence.
+    const upstream = await createStorageUpstream({ connection, upstreamBucket: bucket.upstreamBucket, credentials: connectionCredentials(connection), probe: true })
     try {
       await updateMultipart({ ...value, state: "aborting" }, "started")
       try { await upstream.abortMultipart({ Key: value.key, UploadId: value.remoteId }) } catch (error) { if (!(error instanceof StorageUpstreamError && error.code === "NoSuchUpload")) throw error }
@@ -87,7 +88,7 @@ async function resolveMultipartUnlocked(id: string, input: { remoteId?: string; 
   if (input.remoteId) {
     if (value.remoteId || value.state !== "ambiguous" || input.remoteId.length > 4096) throw new Error("Invalid recovery mapping.")
     const [connection, bucket] = await Promise.all([recoveryConnection(value.connectionId, workspaceId), recoveryBucket(value.bucketId, workspaceId)])
-    const upstream = await createStorageUpstream({ connection, upstreamBucket: bucket.upstreamBucket, credentials: connectionCredentials(connection) })
+    const upstream = await createStorageUpstream({ connection, upstreamBucket: bucket.upstreamBucket, credentials: connectionCredentials(connection), probe: true })
     try { await upstream.listParts({ Key: value.key, UploadId: input.remoteId, MaxParts: 1 }) } catch { throw new Error("Multipart upload ID could not be verified against this bucket and object key.") } finally { upstream.close() }
     value.remoteId = input.remoteId
     await updateMultipart(value)

@@ -2,6 +2,8 @@ import { useId, useState, type FormEvent, type ReactNode } from "react"
 import useSWR from "swr"
 import { CheckCircle2Icon, CircleAlertIcon, CopyIcon, DatabaseIcon, KeyRoundIcon, PencilIcon, PlugIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
+import { apiFetch, apiPost, apiDelete, ApiRequestError } from "@rawroute/platform/web/api"
+import type { Workspace } from "@rawroute/platform/contracts/workspace"
 import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clipboard"
 import { NotFoundPage } from "@rawroute/platform/web/pages/not-found"
 import { Alert, AlertDescription, AlertTitle } from "@rawroute/ui/alert"
@@ -270,12 +272,42 @@ function MultipartRecovery({ data, busy, refreshing, send, clearFeedback }: { da
   </Card>
 }
 
+function DeletingStorage({ workspace, refresh }: { workspace: Workspace; refresh: () => void }) {
+  const url = `/api/admin/storage/recovery/${encodeURIComponent(workspace.id)}`
+  const { data, error, mutate } = useSWR<StorageDashboard>(url, apiFetch, { shouldRetryOnError: false })
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState<Feedback>()
+  const [repair, setRepair] = useState<StorageConnection>()
+  const send: Send = async input => {
+    setBusy(true); setFeedback(undefined)
+    try { const result = await apiPost<{ value?: unknown }>(url, input); await mutate(); return result.value }
+    catch (error) { setFeedback({ kind: "error", message: error instanceof Error ? error.message : "Recovery failed." }); throw error }
+    finally { setBusy(false) }
+  }
+  if (error instanceof ApiRequestError && error.status === 409) return null
+  if (error && !data) return <Alert variant="destructive"><AlertTitle>Recovery unavailable for {workspace.name}</AlertTitle><AlertDescription>Could not load Storage recovery. <Button variant="outline" size="sm" onClick={() => { void mutate() }}>Try again</Button></AlertDescription></Alert>
+  if (!data) return <Card aria-busy="true"><CardHeader><CardTitle>Checking recovery for {workspace.name}</CardTitle></CardHeader></Card>
+  return <Card><CardHeader><CardTitle>Finish deleting {workspace.name}</CardTitle><CardDescription>Resolve pending uploads, then retry deletion. Remote objects are not deleted.</CardDescription></CardHeader><CardContent><div className="space-y-4">
+    {feedback && <Alert variant="destructive"><AlertDescription>{feedback.message}</AlertDescription></Alert>}
+    {data.connections.filter(connection => data.multiparts.some(upload => upload.connectionId === connection.id)).map(connection => <Button key={connection.id} variant="outline" disabled={busy} onClick={() => setRepair(connection)}>Replace credentials for {connection.name}</Button>)}
+    <MultipartRecovery data={data} busy={busy} refreshing={false} send={send} clearFeedback={() => setFeedback(undefined)} />
+    <Button disabled={busy} onClick={() => { setBusy(true); void apiDelete(`/api/admin/workspaces/${encodeURIComponent(workspace.id)}`, { confirmation: workspace.name }).then(refresh).catch(error => setFeedback({ kind: "error", message: error instanceof Error ? error.message : "Deletion failed." })).finally(() => setBusy(false)) }}>Retry deletion</Button>
+    <Dialog open={Boolean(repair)} onOpenChange={open => { if (!open) setRepair(undefined) }}><DialogContent><DialogHeader><DialogTitle>Replace credentials for {repair?.name}</DialogTitle><DialogDescription>The connection target stays unchanged.</DialogDescription></DialogHeader><DialogForm label="Replace credentials" pending={busy} onSubmit={async form => { await send({ action: "repair-connection", id: repair!.id, accessKeyId: String(form.get("accessKeyId") || ""), secretAccessKey: String(form.get("secretAccessKey") || "") }); setRepair(undefined); return true }}><TextField name="accessKeyId" label="Access key ID" /><TextField name="secretAccessKey" label="Secret access key" type="password" /></DialogForm></DialogContent></Dialog>
+  </div></CardContent></Card>
+}
+
+function DeletingStorageWorkspaces() {
+  const { data, mutate } = useSWR<{ workspaces: Workspace[] }>("/api/admin/workspaces", apiFetch)
+  return <>{data?.workspaces.filter(workspace => workspace.status === "deleting").map(workspace => <DeletingStorage key={workspace.id} workspace={workspace} refresh={() => { void mutate() }} />)}</>
+}
+
 function Overview({ data, busy, isLoading, refreshing, send, onRefresh, clearFeedback }: { data: StorageDashboard; busy: boolean; isLoading: boolean; refreshing: boolean; send: Send; onRefresh: () => void; clearFeedback: () => void }) {
   const activeKeys = data.keys.filter(key => !key.revokedAt).length
   return <>
     <div className="flex flex-wrap items-end justify-between gap-4"><div><h2 className="text-2xl font-semibold tracking-tight">{pageDetails.overview.title}</h2><p className="mt-1 text-sm text-muted-foreground">{pageDetails.overview.description}</p></div><Button variant="outline" size="sm" disabled={busy || isLoading || refreshing} onClick={onRefresh}>{refreshing ? <LoadingSpinner /> : <RefreshCwIcon />}Refresh</Button></div>
     <div className="grid gap-4 sm:grid-cols-3">{[{ label: "Connections", value: data.connections.length }, { label: "Attached buckets", value: data.buckets.length }, { label: "Active client keys", value: activeKeys }].map(item => <Card key={item.label} className="relative" aria-busy={refreshing || undefined}>{refreshing && <RefreshScrim />}<CardHeader><CardDescription>{item.label}</CardDescription><CardTitle variant="metric">{item.value}</CardTitle></CardHeader></Card>)}</div>
     <StorageGuideCards />
+    <DeletingStorageWorkspaces />
     <MultipartRecovery data={data} busy={busy} refreshing={refreshing} send={send} clearFeedback={clearFeedback} />
   </>
 }

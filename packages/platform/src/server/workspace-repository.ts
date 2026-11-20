@@ -5,16 +5,21 @@ import { getSqliteDatabase as getLocalDatabase } from "./database"
 import { localCacheDelete, localCacheGet, localCacheSet } from "./local-cache"
 import { DEFAULT_WORKSPACE_ID, DEFAULT_WORKSPACE_NAME, type Workspace } from "../contracts/workspace"
 import { appendAudit, appendMemoryAudit, stageAudit, type AuditInput } from "./audit"
-import { assertOutsideWorkspaceActivity, closeWorkspaceAdmission, drainWorkspaceActivity, reopenWorkspaceAdmission } from "./workspace-activity"
+import { assertOutsideWorkspaceActivity, closeWorkspaceAdmission, drainWorkspaceActivity, reopenWorkspaceAdmission, runWorkspaceCleanup } from "./workspace-activity"
+import { runInWorkspace } from "./workspace-context"
 import { mapConcurrent } from "./concurrency"
 
 declare global {
   var __rawrouteMemoryWorkspaces: Map<string, Workspace> | undefined
   var __rawrouteMemoryWorkspaceDeletions: Map<string, DeletionProgress> | undefined
   var __rawrouteWorkspaceDeletionInflight: Map<string, Promise<void>> | undefined
+  var __rawrouteWorkspaceRecoveryInflight: Set<string> | undefined
 }
 
 export interface WorkspaceCleanupParticipant { id: string; cleanup(workspaceId: string): Promise<void> }
+export class WorkspaceRecoveryBusyError extends Error {
+  constructor() { super("Workspace deletion or recovery is in progress.") }
+}
 interface DeletionProgress { completed: string[]; state: "pending" | "failed" | "complete"; failedParticipant?: string; updatedAt: string }
 
 /** Includes coordinators whose HTTP caller disconnected before cleanup ended. */
@@ -28,6 +33,7 @@ export function createWorkspaceRepository(dependencies: {
 const participantIds = dependencies.participants.map(participant => participant.id)
 if (new Set(participantIds).size !== participantIds.length || participantIds.some(id => !/^[a-z][a-z0-9-]{0,63}$/.test(id))) throw new Error("Cleanup participant IDs must be unique stable identifiers.")
 const deletionInflight = globalThis.__rawrouteWorkspaceDeletionInflight ||= new Map<string, Promise<void>>()
+const recoveryInflight = globalThis.__rawrouteWorkspaceRecoveryInflight ||= new Set<string>()
 const memoryDeletions = () => globalThis.__rawrouteMemoryWorkspaceDeletions ||= new Map<string, DeletionProgress>()
 const deletionRef = (id: string) => getLocalDatabase().collection(`${collectionPrefix()}_workspace_deletions`).doc(id)
 const audit = (workspaceId: string, action: AuditInput["action"], result: AuditInput["result"] = "success"): AuditInput => ({ action, resource: "workspace", workspaceId, result })
@@ -329,6 +335,7 @@ async function deleteWorkspace(workspaceId: string, confirmation: unknown) {
     throw error
   }
   const key = `${collectionPrefix()}:${isMemoryBackend() ? "memory" : "sqlite"}:${workspaceId}`
+  if (recoveryInflight.has(key)) throw new Error("Workspace recovery is in progress.")
   const existing = deletionInflight.get(key)
   if (existing) {
     const workspace = await getWorkspace(workspaceId)
@@ -341,6 +348,20 @@ async function deleteWorkspace(workspaceId: string, confirmation: unknown) {
   const task = deleteWorkspaceOnce(workspaceId, confirmation).finally(() => deletionInflight.delete(key))
   deletionInflight.set(key, task)
   return task
+}
+
+async function runDeletionRecovery<T>(workspaceId: string, participantId: string, callback: () => Promise<T>): Promise<T> {
+  assertOutsideWorkspaceActivity(workspaceId)
+  if (!publicWorkspaceIdPattern.test(workspaceId) || !participantIds.includes(participantId)) throw new Error("Workspace recovery is unavailable.")
+  const key = `${collectionPrefix()}:${isMemoryBackend() ? "memory" : "sqlite"}:${workspaceId}`
+  if (deletionInflight.has(key) || recoveryInflight.has(key)) throw new WorkspaceRecoveryBusyError()
+  recoveryInflight.add(key)
+  try {
+    const workspace = await getWorkspace(workspaceId)
+    const progress = isMemoryBackend() ? memoryDeletions().get(workspaceId) : (await deletionRef(workspaceId).get()).data() as unknown as DeletionProgress | undefined
+    if (!workspace || workspace.status !== "deleting" || !progress || progress.state !== "failed" || progress.failedParticipant !== participantId || progress.completed.includes(participantId)) throw new Error("Workspace recovery is unavailable.")
+    return await runWorkspaceCleanup(workspaceId, () => runInWorkspace(workspace, callback))
+  } finally { recoveryInflight.delete(key) }
 }
 
 async function saveDeletion(workspaceId: string, progress: DeletionProgress, action: AuditInput["action"], result: AuditInput["result"] = "success") {
@@ -454,5 +475,5 @@ async function resetWorkspacesForTests() {
   if (isMemoryBackend()) await ensureDefaultWorkspace()
 }
 
-return { listWorkspaces, getPublicWorkspace, getWorkspace, createWorkspace, renameWorkspace, deleteWorkspace, recoverWorkspaceDeletions, resetWorkspacesForTests }
+return { listWorkspaces, getPublicWorkspace, getWorkspace, createWorkspace, renameWorkspace, deleteWorkspace, runDeletionRecovery, recoverWorkspaceDeletions, resetWorkspacesForTests }
 }

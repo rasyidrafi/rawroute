@@ -4,7 +4,7 @@ import json
 import os
 
 
-def convert(deployment, volume, prefix, timezone, report_name="usage"):
+def convert(deployment, volume, prefix, timezone, report_name="usage", *, preview_only=False):
     """Caller must stop writers and durably record restoration intent before apply."""
     d = deployment
     from_path = "/data/rawroute.sqlite"
@@ -13,7 +13,7 @@ def convert(deployment, volume, prefix, timezone, report_name="usage"):
         args = ["docker", "run", "--rm", "--name", d.m["helper"], "--label",
                 f"local.rawroute.redeploy={d.m['transaction']}", "--network", "none",
                 "--env", f"TIMEZONE={timezone}",
-                "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy",
+                "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy" + (",readonly" if preview_only else ""),
                 "--entrypoint", "bun", d.m["new_image"], "run", "--no-env-file",
                 "migrations/usage-projection.js", "--sqlite", from_path, "--timezone", timezone]
         if apply:
@@ -31,6 +31,8 @@ def convert(deployment, volume, prefix, timezone, report_name="usage"):
     # Never silently deploy a conversion which could disable budget admission.
     if any(row["financialState"] != "known" for row in before["classifications"]):
         raise ValueError("Financially uncertain history requires offline operator review; private report retained")
+    if preview_only:
+        return before
     if report_name == "usage":
         d.save(data_may_changed=True, phase="migration-intent")
     applied = invoke("apply", True)
@@ -79,3 +81,34 @@ def convert_codex_credentials(deployment, volume, report_name="codex-credentials
     if after["required"] or after["accounts"] or after["resetRecords"]:
         raise ValueError("Codex credential migration is not an idempotent no-op")
     return after
+
+
+def convert_schemas(deployment, volume, catalog, *, production=True, preview_only=False):
+    """Preview and apply the two AI schema conversions against stopped data."""
+    d = deployment
+    for name in ("request-log-groups", "service-tier-pricing"):
+        def invoke(apply=False):
+            args = ["docker", "run", "--rm", "--network", "none", "--user", "0",
+                    "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy" + (",readonly" if preview_only else ""),
+                    "--entrypoint", "bun"]
+            if name == "service-tier-pricing":
+                args += ["--mount", f"type=bind,src={catalog},dst=/catalog.json,readonly"]
+            args += [d.m["new_image"], "run", "--no-env-file", f"migrations/{name}.js",
+                     "--sqlite", "/data/rawroute.sqlite"]
+            if name == "service-tier-pricing":
+                args += ["--catalog", "/catalog.json"]
+            if apply:
+                args += ["--apply", "--writers-stopped", "--backup", f"/data/.{name}-before-{d.m['transaction']}.sqlite"]
+            return json.loads(d.runner.run(*args, timeout=300).stdout)
+
+        before = invoke()
+        if preview_only:
+            continue
+        if before["required"]:
+            if production:
+                d.save(data_may_changed=True, phase="migration-intent")
+            applied = invoke(True)
+            if not applied["applied"] or applied["required"]:
+                raise ValueError(f"{name} conversion did not apply")
+        if invoke()["required"]:
+            raise ValueError(f"{name} conversion did not validate")

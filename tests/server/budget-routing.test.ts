@@ -10,6 +10,8 @@ import { createWorkspace, listWorkspaces, resetWorkspacesForTests } from "../../
 import { listSharedModelsForRecipient, resetModelSharesForTests, setModelShareTargets } from "../../packages/gateway-ai/src/server/model-shares"
 import { groupRequestLogEvents } from "../../packages/gateway-ai/src/contracts/request-logs"
 import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
+import { drainBackgroundTasks } from "../../packages/platform/src/server/background-tasks"
+import { activeGatewayExecutions } from "../../packages/gateway-ai/src/server/gateway/admission"
 
 const fetchTarget: { fetch: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch> } = globalThis
 let upstream = spyOn(fetchTarget, "fetch")
@@ -149,6 +151,60 @@ test("turning owner Unlimited Mode off does not interrupt an admitted shared str
 })
 
 const logQuery = () => ({ from: "2020-01-01T00:00:00.000Z", to: new Date(Date.now() + 60_000).toISOString(), status: "all" as const, model: "", key: "" })
+
+workspaceTest("no-auth streaming accounting follows byte progress and settles after five minutes", async () => {
+  const model = await pricedModel("progress")
+  const key = await createApiKey("Stream key")
+  await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1000, enabled: true })
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  upstream.mockImplementation(async () => new Response(new ReadableStream<Uint8Array>({ start(value) { controller = value } }), { headers: { "content-type": "text/event-stream" } }))
+  let now = Date.now()
+  const clock = spyOn(Date, "now").mockImplementation(() => now)
+  try {
+    const response = await proxyGatewayRequest(new Request("http://localhost/v1/responses", { method: "POST", headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" }, body: JSON.stringify({ model: model.gatewayModelId, input: "Hello", stream: true }) }))
+    const parts = [": first\n\n", ": second\n\n", 'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2,"output_tokens":1}}}\n\n']
+    const client = response.text()
+    for (const part of parts) {
+      now += 200_000
+      controller.enqueue(new TextEncoder().encode(part))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    controller.close()
+    expect(await client).toBe(parts.join(""))
+    await drainBackgroundTasks()
+    expect(activeGatewayExecutions()).toBe(0)
+    expect((await getBudgetRows()).find(row => row.apiKeyId === key.id)?.spentMicros).toBe(3)
+    const events = (await listRequestLogs(logQuery())).events
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ status: 200, inputTokens: 2, outputTokens: 1, costMicros: 3 })
+  } finally { clock.mockRestore() }
+})
+
+workspaceTest("stalled accounting settles while its client tee remains open", async () => {
+  const model = await pricedModel("stall")
+  const key = await createApiKey("Stalled stream key")
+  await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1000, enabled: true })
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  upstream.mockImplementation(async () => new Response(new ReadableStream<Uint8Array>({ start(value) { controller = value } }), { headers: { "content-type": "text/event-stream" } }))
+  let now = Date.now()
+  const clock = spyOn(Date, "now").mockImplementation(() => now)
+  try {
+    const response = await proxyGatewayRequest(new Request("http://localhost/v1/responses", { method: "POST", headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" }, body: JSON.stringify({ model: model.gatewayModelId, input: "Hello", stream: true }) }))
+    const client = response.text()
+    now += 300_001
+    controller.enqueue(new Uint8Array())
+    const settled = await Promise.race([drainBackgroundTasks().then(() => true), new Promise<false>(resolve => setTimeout(() => resolve(false), 1000))])
+    expect(settled).toBe(true)
+    expect(activeGatewayExecutions()).toBe(0)
+    const events = (await listRequestLogs(logQuery())).events
+    expect(events).toHaveLength(1)
+    expect(events[0]?.status).toBe(502)
+    const remaining = ": still open\n\n"
+    controller.enqueue(new TextEncoder().encode(remaining))
+    controller.close()
+    expect(await client).toBe(remaining)
+  } finally { clock.mockRestore() }
+})
 
 workspaceTest("alias routing records the actual model and names before later configuration changes", async () => {
   const target = await pricedModel("astra")

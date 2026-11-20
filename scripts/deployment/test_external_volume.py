@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import subprocess
 import unittest
+import tempfile
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("external_volume", Path(__file__).with_name("migrate_external_volume.py"))
 migration = importlib.util.module_from_spec(spec)
@@ -107,6 +109,8 @@ class FakeRunner:
                 return subprocess.CompletedProcess(args, 0, json.dumps(result).encode(), b"")
             if self.fail_copy and "-ec" in args and "cp -a /src/. /dst/" in args[-1]:
                 raise migration.Failure("synthetic copy interruption")
+            if "-d" in args:
+                return subprocess.CompletedProcess(args, 0, b"candidate", b"")
             mounts = [value for value in args if value.startswith("type=volume,")]
             if mounts:
                 source = next(value for value in mounts if ",src=old-project_rawroute-data," in value)
@@ -125,6 +129,16 @@ class FakeRunner:
 class ExternalVolumeMigrationTests(unittest.TestCase):
     def setUp(self):
         self.runner = FakeRunner()
+        catalog = tempfile.NamedTemporaryFile()
+        self.addCleanup(catalog.close)
+        original = migration.migrate_external_volume
+        patcher = patch.object(migration, "migrate_external_volume", lambda *args, **kwargs: original(*args, catalog=catalog.name, **kwargs))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("convert", "convert_schemas"):
+            patcher = patch.object(migration, name, lambda *_args, **_kwargs: None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_preview_uses_inspected_original_relative_bind_mounts_read_only(self):
         plan = migration.migrate_external_volume(self.runner, "old-container-id", "old-engine-id", "new-image")
@@ -173,6 +187,21 @@ class ExternalVolumeMigrationTests(unittest.TestCase):
         self.assertIn("--backup-dir", apply_call)
         destination_preview = next(call for call in self.runner.migration_calls if "type=volume,src=old-project_rawroute-managed-data,dst=/data,volume-nocopy,readonly" in call)
         self.assertIsNot(destination_preview, apply_call)
+
+    def test_new_timezone_is_used_for_preview_conversion_and_candidate(self):
+        for timezone in (None, "America/New_York"):
+            runner = FakeRunner()
+            runner.containers["old-container-id"]["Config"]["Env"] = ["TIMEZONE=Asia/Jakarta"]
+            seen = []
+            with patch.object(migration, "convert", lambda _d, _v, _p, tz, **_kw: seen.append(tz)), patch.object(migration.time, "sleep"):
+                kwargs = {"apply": True, "writers_stopped": True}
+                if timezone:
+                    kwargs["timezone"] = timezone
+                migration.migrate_external_volume(runner, "old-container-id", "old-engine-id", "new-image", **kwargs)
+            expected = timezone or "UTC"
+            self.assertEqual(seen, [expected, expected])
+            candidate = next(call for call in runner.calls if call[:2] == ("docker", "run") and "-d" in call)
+            self.assertIn("TIMEZONE=" + expected, candidate)
 
     def test_zero_account_external_database_still_applies_required_schema_marker(self):
         self.runner.migration_results = [

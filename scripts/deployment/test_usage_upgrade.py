@@ -66,3 +66,30 @@ class ConversionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class SchemaConversionTests(unittest.TestCase):
+    def test_preview_apply_validation_and_intent(self):
+        from usage_upgrade import convert_schemas
+        calls = []
+        reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": False},
+                        {"required": True}, {"applied": True, "required": False}, {"required": False}])
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"})
+        d.save = lambda **changes: d.m.update(changes)
+        def run(*args, **_kwargs):
+            calls.append(args)
+            if "--apply" in args:
+                self.assertTrue(d.m["data_may_changed"])
+            return subprocess.CompletedProcess(args, 0, json.dumps(next(reports)).encode(), b"")
+        d.runner = SimpleNamespace(run=run)
+        convert_schemas(d, "volume", "/catalog")
+        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 2)
+        self.assertIn("migrations/request-log-groups.js", calls[0])
+        self.assertIn("migrations/service-tier-pricing.js", calls[3])
+
+    def test_failed_validation_does_not_succeed(self):
+        from usage_upgrade import convert_schemas
+        reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": True}])
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"}, save=lambda **_: None)
+        d.runner = SimpleNamespace(run=lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(next(reports)).encode(), b""))
+        with self.assertRaisesRegex(ValueError, "did not validate"):
+            convert_schemas(d, "volume", "/catalog")
