@@ -1,10 +1,11 @@
 import { jsonError } from "@rawroute/observability/contracts/http"
-import { createModelRepricingJob, listPricingJobs } from "../../../../../model-pricing"
+import { createModelRepricingJob, listPricingJobs, listProviderPricingJobs } from "../../../../../model-pricing"
 
 // GET returns { jobs: PricingJob[] }; POST returns { job: PricingJob } (202).
 // Progress is status, processedEvents and totalEvents; errors are in error.
-export async function GET() {
-  return Response.json({ jobs: await listPricingJobs() })
+export async function GET(request: Request) {
+  const provider = new URL(request.url).searchParams.get("providerId")
+  return Response.json({ jobs: provider === null ? await listPricingJobs() : await listProviderPricingJobs(provider) })
 }
 
 export async function POST(request: Request) {

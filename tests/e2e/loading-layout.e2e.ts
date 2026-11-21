@@ -114,6 +114,7 @@ for (const width of [390, 1280]) {
         await expect(page.locator('main').last()).toBeVisible()
         await expect(page.locator('[data-slot="skeleton"]').first()).toBeVisible()
         checkedStacks += await expectSeparatedSkeletons(page)
+        if (route.skeleton === "provider-detail" || route.skeleton === "codex-detail") await expect(page.getByRole("table", { name: "Repricing history" }).getByRole("columnheader")).toHaveCount(4)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
         if (route.skeleton === "overview" || route.skeleton === "usage") {
           await page.screenshot({ path: testInfo.outputPath(`${route.skeleton}-loading-${width}.png`), fullPage: true })

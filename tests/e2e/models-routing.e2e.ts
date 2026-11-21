@@ -36,8 +36,12 @@ test("canonical routing page opens the model provider in a new tab", async ({ pa
   await expect(table.getByRole("columnheader", { name: "Gateway ID" })).toHaveCount(0)
   await expect(table.getByText(/routingeditor\/model · Not priced/)).toBeVisible()
   const [providerTab] = await Promise.all([page.waitForEvent("popup"), edit.click()])
+  expect(new URL(providerTab.url()).pathname).toBe(`/dashboard/ai/providers/${providerId}`)
+  expect(new URL(providerTab.url()).searchParams.get("modelId")).toBe((await added.json()).model.id)
+  const editor = providerTab.getByRole("dialog")
+  await expect(editor.getByLabel("Model name")).toHaveValue("Routing model")
+  await editor.getByRole("button", { name: "Cancel" }).click()
   await expect(providerTab).toHaveURL(new RegExp(`/dashboard/ai/providers/${providerId}$`))
-  await expect(providerTab.getByRole("button", { name: "Configure Routing model" })).toBeVisible()
   await expect(page).toHaveURL(/routing$/)
   await providerTab.close()
   const models = Array.from({ length: 27 }, (_, i) => ({ id: `sample-${i}`, name: `Sample ${i}`, providerId }))
@@ -58,7 +62,7 @@ test("canonical routing page opens the model provider in a new tab", async ({ pa
   await expect(table.getByRole("link")).toHaveCount(1)
 })
 
-test("routing handles initial load and repricing history failure with retry", async ({ page }) => {
+test("routing loading and loaded states omit provider repricing history", async ({ page }) => {
   let login = await page.request.post("/api/auth/login", { data: { password: "123456" } })
   if (!login.ok()) login = await page.request.post("/api/auth/login", { data: { password: "private-password" } })
   expect(login.ok()).toBe(true)
@@ -68,8 +72,7 @@ test("routing handles initial load and repricing history failure with retry", as
   const gate = new Promise<void>(resolve => { release = resolve })
   const requested = new Promise<void>(resolve => { reached = resolve })
   await page.route("**/api/admin/model-editor", async route => { reached(); await gate; await route.continue() })
-  let fail = true
-  await page.route("**/api/admin/model-pricing/jobs", route => fail ? route.fulfill({ status: 500, json: { error: "Unavailable" } }) : route.fulfill({ json: { jobs: [] } }))
+
   await page.goto("/dashboard/ai/routing")
   await requested
   const loading = page.locator('[data-slot="dashboard-content-skeleton"]')
@@ -80,10 +83,7 @@ test("routing handles initial load and repricing history failure with retry", as
   await expect(loading.getByText("Combos", { exact: true })).toBeVisible()
   release()
   await expect(loading).toHaveCount(0)
-  await expect(page.getByRole("alert").filter({ hasText: "Unable to load repricing history" })).toBeVisible()
-  fail = false
-  await page.getByRole("button", { name: "Retry" }).click()
-  await expect(page.getByText("No repricing history.")).toBeVisible()
+  await expect(page.getByText("Repricing history")).toHaveCount(0)
 })
 
 test("shared recipient models are read-only and can be routed", async ({ page }) => {

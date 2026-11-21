@@ -1,3 +1,4 @@
+import { HistoryCard } from "./components/provider-repricing-history"
 import { ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
@@ -31,7 +32,7 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
   const content = {
     "endpoint-key": <EndpointKeySkeleton />,
     "providers": <ProvidersSkeleton />,
-    "aliases": <><LoadingCard title="Models" action={<Button disabled><PlusIcon />New group</Button>}><ModelsToolbar><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled><PencilIcon />Edit selected (0)</Button></ModelsToolbar><ModelsTableSkeleton /></LoadingCard><LoadingCard title="Repricing history"><Skeleton className="h-4 w-40" /></LoadingCard><AliasesSkeleton /></>,
+    "aliases": <><LoadingCard title="Models" action={<Button disabled><PlusIcon />New group</Button>}><ModelsToolbar><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled><PencilIcon />Edit selected (0)</Button></ModelsToolbar><ModelsTableSkeleton /></LoadingCard><AliasesSkeleton /></>,
     "provider-detail": <ProviderDetailSkeleton codex={false} />,
     "codex-detail": <ProviderDetailSkeleton codex />,
     "budgets": <BudgetsSkeleton />,
@@ -67,6 +68,7 @@ function ProviderDetailSkeleton({ codex }: { codex: boolean }) {
     </div></LoadingCard>}
     <LoadingCard title={<><KeyRoundIcon className="size-5" />{codex ? "Accounts" : "API keys"}</>} description={codex ? "Accounts are tried from top to bottom." : "Keys are selected automatically. When keys are equally busy, higher keys are preferred."} action><LoadingTable columns={codex ? ["", "Name", "Plan", "Status", "Usage Limits", "Unused Resets", "Created", ""] : ["", "Name", "Local limits", "Status", "Created", ""]} /></LoadingCard>
     <LoadingCard title={<><BoxesIcon className="size-5" />Models</>} description={codex ? <Skeleton className="h-5 w-48" /> : "Choose which models your apps can use."} action><LoadingTable columns={["Model", "Gateway ID", "Provider model ID", ...(codex ? [] : ["Provider protocol"]), "Status", ""]} /></LoadingCard>
+    <HistoryCard />
   </>
 }
 

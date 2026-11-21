@@ -7,7 +7,7 @@ import { CodexResetCreditsInfo } from "./codex-reset-credits"
 import { useCallback, useState } from "react"
 import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
-import { Link, useNavigate } from "react-router"
+import { Link, useNavigate, useSearchParams } from "react-router"
 import useSWR, { useSWRConfig, type KeyedMutator } from "swr"
 import { toast } from "sonner"
 
@@ -15,6 +15,7 @@ import { ConfirmAction, EmptyTableRow, NotFoundState } from "@rawroute/ui/resour
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { withPendingAction } from "@rawroute/ui/pending-action"
 import { codexUsageError, CodexPlanBadge, CodexQuotaTableCell, type UsageResponse } from "./codex-quota"
+import { ProviderRepricingHistory, providerHistoryKey } from "./provider-repricing-history"
 import { ModelEditor } from "./model-editor"
 import { ModelShareButton } from "./model-share-button"
 import { ProviderApiKeyForm } from "./provider-api-key-form"
@@ -151,6 +152,7 @@ function ProviderDetailContent({ providerId, data, mutate, refreshing }: { provi
       <CodexResetDialog resetAccount={resetAccount} setResetAccount={setResetAccount} resetConfirmation={resetConfirmation} setResetConfirmation={setResetConfirmation} isPending={isPending} redeemReset={actions.redeemReset} />
       <CredentialToggleDialog toggleAccount={toggleAccount} setToggleAccount={setToggleAccount} isPending={isPending} onToggle={(account) => account.credentialKind === "codex-oauth" ? actions.setCodexAccountEnabled(account) : actions.setProviderApiKeyEnabled(account)} />
       <ProviderModelsCard data={data} mutate={mutate} refreshing={refreshing} />
+      <ProviderRepricingHistory providerId={provider.id} models={data.models} />
     </DashboardPage>
 }
 
@@ -335,8 +337,13 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
   const [pending, setPending] = useState<Set<string>>(() => new Set())
   const isPending = (key: string) => pending.has(key)
   const [refreshingModels, setRefreshingModels] = useState(false)
-  const [modelOpen, setModelOpen] = useState(false)
-  const [editingModel, setEditingModel] = useState<Model | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const editingModel = models.find(model => model.id === params.get("modelId")) ?? null
+  function selectModel(id: string | null) {
+    setParams(current => { const next = new URLSearchParams(current); if (id) next.set("modelId", id); else next.delete("modelId"); return next }, { replace: true, preventScrollReset: true })
+  }
+  function closeEditor() { setAdding(false); if (params.has("modelId")) selectModel(null) }
   async function refreshModels() {
     setRefreshingModels(true)
     try {
@@ -375,11 +382,11 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
         <CardHeader>
           <CardTitle variant="icon"><BoxesIcon className="size-5" />Models</CardTitle>
           <CardDescription>{provider.prefix === "codex" ? <>{data.discovery?.succeededAt ? `Last synced: ${formatAppDate(data.discovery.succeededAt)}.` : "Waiting for first sync."}{data.discovery?.error && <details className="text-destructive"><summary>Couldn’t refresh models. Try again.</summary>{data.discovery.error}</details>}</> : "Choose which models your apps can use."}</CardDescription>
-          <CardAction><div className="flex gap-2">{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { setEditingModel(null); setModelOpen(true) }}><PlusIcon />Add model</Button></div></CardAction>
+          <CardAction><div className="flex gap-2">{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button></div></CardAction>
         </CardHeader>
-        <Dialog open={modelOpen} onOpenChange={(open) => { setModelOpen(open); if (!open) setEditingModel(null) }}>
+        <Dialog open={adding || Boolean(editingModel)} onOpenChange={open => { if (!open) closeEditor() }}>
           <DialogContent>
-            <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={() => setModelOpen(false)} onSaved={async () => { setModelOpen(false); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
+            <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={closeEditor} onSaved={async () => { closeEditor(); await refreshCachedResource(providerHistoryKey(provider.id)); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
           </DialogContent>
         </Dialog>
         <CardContent>
@@ -398,7 +405,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
                   <TableCell>{model.upstreamModel}</TableCell>
                   {showProtocol && <TableCell>{protocolLabels[provider.protocol]}</TableCell>}
                   <TableCell><Badge variant={status === "Available" ? "secondary" : "outline"}>{status}</Badge>{unavailable && <span title="No connected account currently lists this model." aria-label="No connected account currently lists this model." tabIndex={0}><InfoIcon className="ml-1 inline size-3.5 text-muted-foreground" /></span>}</TableCell>
-                  <TableCell><div className="flex items-center justify-end gap-1">{discovered && !unavailable && <Button size="icon-sm" variant="outline" aria-label={`${model.enabled ? "Disable" : "Enable"} ${model.name}`} aria-pressed={model.enabled} onClick={() => void toggleDiscoveredModel(model)}><PowerIcon /></Button>}<ModelShareButton modelId={model.id} modelName={model.name} disabled={!model.enabled || unavailable || !provider.enabled} onSaved={mutate} />{unavailable && (model.removalBlockers?.length ? <span className="max-w-60 whitespace-normal text-xs text-muted-foreground">Remove from {model.removalBlockers.join(", ")} first.</span> : <ConfirmAction title={`Remove ${model.name} from this list?`} buttonLabel="Remove" description="Past requests, usage, and costs will be kept." pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)} />)}<Button aria-label={`Configure ${model.name}`} size="icon-sm" variant="outline" onClick={() => { setEditingModel(model); setModelOpen(true) }}><PencilIcon /></Button>{!discovered && <ConfirmAction title={`Delete ${model.name}?`} description={`This permanently removes the ${model.name} mapping.`} pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)}><Trash2Icon /></ConfirmAction>}</div></TableCell>
+                  <TableCell><div className="flex items-center justify-end gap-1">{discovered && !unavailable && <Button size="icon-sm" variant="outline" aria-label={`${model.enabled ? "Disable" : "Enable"} ${model.name}`} aria-pressed={model.enabled} onClick={() => void toggleDiscoveredModel(model)}><PowerIcon /></Button>}<ModelShareButton modelId={model.id} modelName={model.name} disabled={!model.enabled || unavailable || !provider.enabled} onSaved={mutate} />{unavailable && (model.removalBlockers?.length ? <span className="max-w-60 whitespace-normal text-xs text-muted-foreground">Remove from {model.removalBlockers.join(", ")} first.</span> : <ConfirmAction title={`Remove ${model.name} from this list?`} buttonLabel="Remove" description="Past requests, usage, and costs will be kept." pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)} />)}<Button aria-label={`Configure ${model.name}`} size="icon-sm" variant="outline" onClick={() => selectModel(model.id)}><PencilIcon /></Button>{!discovered && <ConfirmAction title={`Delete ${model.name}?`} description={`This permanently removes the ${model.name} mapping.`} pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)}><Trash2Icon /></ConfirmAction>}</div></TableCell>
                 </TableRow>
               })}
               {!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 6 : 5} />}

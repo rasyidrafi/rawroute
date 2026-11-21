@@ -203,8 +203,11 @@ test("custom service pricing and historical repricing use the saved version", as
   await expect(dialog).toHaveCount(0)
   const after=await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({providerId,modelId:model.id})}`,{headers})).json()
   expect(after.currentVersion.inputMicrosPerMillion).toBe(99000000)
-  const {jobs}=await (await page.request.get('/api/admin/model-pricing/jobs',{headers})).json()
+  await expect(page.getByRole('table',{name:'Repricing history'}).getByRole('row').filter({hasText:'Reprice model'})).toBeVisible()
+  const {jobs}=await (await page.request.get(`/api/admin/model-pricing/jobs?providerId=${providerId}`,{headers})).json()
   expect(jobs).toContainEqual(expect.objectContaining({modelId:model.id,versionId:after.currentVersion.id}))
+  const other = await (await page.request.get('/api/admin/model-pricing/jobs?providerId=codex',{headers})).json()
+  expect(other.jobs).not.toContainEqual(expect.objectContaining({modelId:model.id}))
 })
 
 test("discovered model configuration saves defaults without changing identity", async ({ page }) => {

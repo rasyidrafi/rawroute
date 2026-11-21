@@ -192,7 +192,6 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
     codexAccounts: [],
   } }))
   await page.route("**/api/admin/model-editor", route => route.fulfill({ json: { providers: [], models: [], groups: [], prices: {} } }))
-  await page.route("**/api/admin/model-pricing/jobs", route => route.fulfill({ json: { jobs: [] } }))
   await page.route("**/api/admin/model-pricing**", route => {
     const url = new URL(route.request().url())
     return route.fulfill({ json: url.searchParams.has("catalog") ? { models: [] } : { groups: [], models: [], ungroupedModels: [], jobs: [] } })
@@ -220,7 +219,7 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
 
   await page.goto("/dashboard/ai/routing")
   await expect(page.getByText("No ungrouped models.")).toBeVisible()
-  await expect(page.getByText("No repricing history.")).toBeVisible()
+  await expect(page.getByText("Repricing history")).toHaveCount(0)
   await page.getByRole("button", { name: "New group" }).click()
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
   await page.getByRole("button", { name: "Cancel" }).click()

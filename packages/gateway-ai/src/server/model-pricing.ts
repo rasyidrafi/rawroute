@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
 
 import { findModelsDevCanonicalModels } from "./models-dev"
-import { listModels, listProviders, modelExistsInTransaction } from "./store"
+import { listModels, listProviderModels, listProviders, modelExistsInTransaction } from "./store"
 import type { CanonicalModelSummary, Model, ModelOwnedPricingVersion, ModelPricingGroup, ModelPricingVersion, PricingCanonicalSource, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
 import { normalizeServiceTier } from "../contracts/service-tier"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
@@ -759,6 +759,19 @@ async function loadPricingCatalog() {
 
 export function publicPricingJob(job: PricingJob): PricingJob {
   return { id: job.id, groupId: job.groupId, versionId: job.versionId, ...(job.modelId ? { modelId: job.modelId } : {}), status: job.status, totalEvents: job.totalEvents, processedEvents: job.processedEvents, ...(job.startedAt ? { startedAt: job.startedAt } : {}), ...(job.completedAt ? { completedAt: job.completedAt } : {}), ...(job.error ? { error: job.error } : {}), updatedAt: job.updatedAt }
+}
+
+export async function listProviderPricingJobs(providerId: string) {
+  const ids = new Set((await listProviderModels(providerId)).map(model => model.id))
+  const jobs: PricingJob[] = []
+  if (isMemory()) {
+    for (const job of workspaceState().jobs.values()) if (job.modelId && ids.has(job.modelId)) jobs.push(job)
+  } else {
+    const models = [...ids]
+    const snapshots = await Promise.all(Array.from({ length: Math.ceil(models.length / 100) }, (_, i) => jobsRef().where("modelId", "in", models.slice(i * 100, (i + 1) * 100)).orderBy("updatedAt", "desc").limit(50).get()))
+    for (const snapshot of snapshots) jobs.push(...snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }) as PricingJob))
+  }
+  return jobs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 50).map(publicPricingJob)
 }
 
 export async function listPricingJobs() {

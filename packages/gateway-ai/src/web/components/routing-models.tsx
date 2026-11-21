@@ -1,7 +1,6 @@
 import { Link } from "react-router"
-import { ArrowUpRightIcon, ChevronDownIcon, ChevronRightIcon, PencilIcon, PlusIcon, RefreshCwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
+import { ArrowUpRightIcon, ChevronDownIcon, ChevronRightIcon, PencilIcon, PlusIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
 import { useState } from "react"
-import useSWR from "swr"
 import { toast } from "sonner"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Button, buttonVariants } from "@rawroute/ui/button"
@@ -11,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@rawroute/ui/input"
 import { ConfirmAction } from "@rawroute/ui/resource-feedback"
 import { TableBody, TableCell, TableHead, TableRow } from "@rawroute/ui/table"
-import type { Model, ModelPricingGroup, PricingJob } from "../../contracts/domain"
+import type { Model, ModelPricingGroup } from "../../contracts/domain"
 import type { ModelEditorList } from "../../contracts/model-editor"
 import { formatCost } from "../../contracts/usage-display"
 import { modelsPerPage, ModelPagination, ModelsTable, ModelsToolbar } from "./routing-table-layout"
@@ -24,7 +23,7 @@ function ModelRow({ model, provider, price, checked, onSelect }: { model: Model;
   return <TableRow><TableCell><Checkbox aria-label={`Select ${provider} ${model.name}`} checked={checked} onCheckedChange={onSelect} /></TableCell>
     <TableCell className="whitespace-normal wrap-anywhere"><span className="font-medium">{model.name}</span><div className="text-xs text-muted-foreground">{provider}</div><div className="text-xs text-muted-foreground sm:hidden">{id} · {rates}{price && " per 1M"}</div></TableCell>
     <TableCell className="hidden whitespace-normal wrap-anywhere sm:table-cell">{id}</TableCell><TableCell className="hidden whitespace-normal sm:table-cell">{rates}</TableCell>
-    <TableCell className="text-right"><Link className={buttonVariants({ size: "icon-sm", variant: "outline" })} aria-label={`Open provider for ${model.name} in a new tab`} title={`Open ${provider} in a new tab`} to={providerPagePath(model.providerId)} target="_blank" rel="noopener noreferrer"><ArrowUpRightIcon /></Link></TableCell></TableRow>
+    <TableCell className="text-right"><Link className={buttonVariants({ size: "icon-sm", variant: "outline" })} aria-label={`Open provider for ${model.name} in a new tab`} title={`Open ${provider} in a new tab`} to={`${providerPagePath(model.providerId)}?${new URLSearchParams({ modelId: model.id })}`} target="_blank" rel="noopener noreferrer"><ArrowUpRightIcon /></Link></TableCell></TableRow>
 }
 
 function ModelGroup({ group, models, total, visible, searching, rows, edit, remove }: { group?: ModelPricingGroup; models: Model[]; total: number; visible: boolean; searching: boolean; rows: (models: Model[]) => React.ReactNode; edit: (group: ModelPricingGroup) => void; remove: (group: ModelPricingGroup) => Promise<boolean> }) {
@@ -39,8 +38,7 @@ function ModelGroup({ group, models, total, visible, searching, rows, edit, remo
 }
 
 export function RoutingModels({ data, refresh }: { data: ModelEditorList; refresh: () => Promise<unknown> }) {
-  const { fetcher, apiPost } = useDashboardApi()
-  const { data: history, error: historyError, mutate: retryHistory } = useSWR<{ jobs: PricingJob[] }>("/api/admin/model-pricing/jobs", fetcher, { refreshInterval: 3000 })
+  const { apiPost } = useDashboardApi()
   const [requestedPage, setPage] = useState(0)
   const [group, setGroup] = useState<ModelPricingGroup | "new" | null>(null)
   const [name, setName] = useState("")
@@ -86,7 +84,6 @@ export function RoutingModels({ data, refresh }: { data: ModelEditorList; refres
       {sections.map(section => <ModelGroup visible={Boolean(section.models.length || (!section.total && !query && page === 0))} key={section.group ? `group:${section.group.id}` : "ungrouped"} {...section} searching={Boolean(query)} rows={rows} edit={openGroup} remove={removeGroup} />)}
       {query && !visibleModels.length && <TableBody><TableRow><TableCell colSpan={5}>No matching models.</TableCell></TableRow></TableBody>}
     </ModelsTable><ModelPagination page={page} total={total} onPage={setPage} /></CardContent></Card>
-    <Card><CardHeader><CardTitle>Repricing history</CardTitle></CardHeader><CardContent>{historyError ? <div role="alert" className="flex items-center gap-2 text-sm">Unable to load repricing history. <Button size="sm" variant="outline" onClick={() => void retryHistory()}><RefreshCwIcon />Retry</Button></div> : history?.jobs.length ? history.jobs.map(job => <div key={job.id} className="flex justify-between gap-2 text-sm"><span>{data.models.find(model => model.id === job.modelId)?.name || "Historical job"}</span><span>{job.status} {job.processedEvents}/{job.totalEvents}{job.error ? ` · ${job.error}` : ""}</span></div>) : <p className="text-sm text-muted-foreground">{history ? "No repricing history." : "Loading…"}</p>}</CardContent></Card>
     <Dialog open={Boolean(bulkModels)} onOpenChange={open => { if (!open) setBulkModels(null) }}><DialogContent>{bulkModels && <BulkModelEditor models={bulkModels} providers={data.providers} onCancel={() => setBulkModels(null)} onSaved={async () => { setBulkModels(null); setBulkSelected([]); await refresh() }} />}</DialogContent></Dialog>
     <Dialog open={Boolean(group)} onOpenChange={open => { if (!open && !pending) setGroup(null) }}><DialogContent><DialogHeader><DialogTitle>{group === "new" ? "New group" : "Edit group"}</DialogTitle><DialogDescription>Groups organize models; each model keeps its own pricing.</DialogDescription></DialogHeader><label className="space-y-2 text-sm">Group name<Input placeholder="Production models" value={name} onChange={event => setName(event.target.value)} /></label><div className="space-y-2">{data.models.filter(model => !assigned.has(model.id) || groupIds.has(model.id)).map(model => <label key={model.id} className="flex items-center gap-2 text-sm"><Checkbox checked={selectedIds.has(model.id)} onCheckedChange={() => setSelected(current => new Set(current).has(model.id) ? current.filter(id => id !== model.id) : [...current, model.id])} />{model.name} ({model.gatewayModelId})</label>)}</div><DialogFooter><Button variant="outline" onClick={() => setGroup(null)}><XIcon />Cancel</Button><Button disabled={pending || !name.trim()} onClick={() => void saveGroup()}><SaveIcon />Save</Button></DialogFooter></DialogContent></Dialog>
   </>
