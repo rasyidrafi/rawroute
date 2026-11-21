@@ -22,8 +22,9 @@ import { modelUnavailable } from "../../contracts/catalog"
 
 type TestResult = { status: "verified" | "unverified" | "invalid"; message: string; latencyMs: number }
 
-function validationVariant(status: "verified" | "unverified" | "invalid" | "stale") {
-  return status === "verified" ? "secondary" : status === "invalid" ? "destructive" : "outline"
+function ValidationWarning({ validation }: Pick<ComboMember, "validation">) {
+  if (!validation || validation.status === "verified") return null
+  return <Badge variant={validation.status === "invalid" ? "destructive" : "outline"}>{validation.status}</Badge>
 }
 
 function memberIsConfigured(member: ComboMember, mode: string) {
@@ -68,7 +69,7 @@ function SortableMemberCard({ member, index, open, effortOptions, protocol, payl
         {member.serviceTier === "fast" && <Badge variant="outline">{protocol === "anthropic-messages" ? "Claude Fast" : "OpenAI Fast"}</Badge>}
         {member.customPayload && <Badge variant="outline">Custom</Badge>}
         {!configured && <span className="hidden text-xs text-muted-foreground sm:inline">No overrides</span>}
-        {member.validation?.status && configured && <Badge variant={validationVariant(member.validation.status)}>{member.validation.status}</Badge>}
+        {configured && <ValidationWarning validation={member.validation} />}
       </button>
       <Button type="button" size="icon-sm" variant="ghost" aria-label={`${open ? "Collapse" : "Configure"} ${member.modelId}`} aria-expanded={open} aria-controls={panelId} onClick={onToggle}><ChevronDownIcon className={cn("transition-transform", open && "rotate-180")} /></Button>
       <Button type="button" size="icon-sm" variant="ghost" aria-label={`Remove ${member.modelId}`} onClick={onRemove}><Trash2Icon /></Button>

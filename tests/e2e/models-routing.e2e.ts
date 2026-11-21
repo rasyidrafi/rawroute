@@ -97,7 +97,7 @@ test("routing loading and loaded states omit provider repricing history", async 
   await expect(loading.getByRole("table", { name: "Models" }).locator("thead")).toHaveCount(1)
   await expect(loading.getByText("Models", { exact: true })).toBeVisible()
   await expect(loading.getByRole("button", { name: "New group" }).locator("svg")).toBeVisible()
-  await expect(loading.getByText("Combos", { exact: true })).toBeVisible()
+  await expect(loading.getByRole("table", { name: "Combos" }).getByRole("columnheader")).toHaveText(["Model", "Gateway ID", "Models / fallback order", "Actions"])
   release()
   await expect(loading).toHaveCount(0)
   await expect(page.getByText("Repricing history")).toHaveCount(0)

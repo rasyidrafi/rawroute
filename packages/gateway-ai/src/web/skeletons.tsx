@@ -1,5 +1,5 @@
 import { HistoryCard } from "./components/provider-repricing-history"
-import { modelsDescription, ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
+import { CombosTableSkeleton, modelsDescription, ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
 import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PencilIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
@@ -53,7 +53,7 @@ function ProvidersSkeleton() {
 }
 
 function AliasesSkeleton() {
-  return <><LoadingCard title={<><ListOrderedIcon />Combos</>} description="Select one model to create an alias, or multiple models to try in fallback order." action={<Button disabled><PlusIcon />Add combo</Button>}><LoadingTable columns={["Gateway ID", "Name", "Models / fallback order", "Actions"]} /></LoadingCard><LoadingCard title={<><Share2Icon />Shared Models</>} description="Read-only models shared into this workspace. Add one to a combo to give it a local gateway ID."><LoadingTable columns={["Model", "Source workspace", "Status", "Action"]} /></LoadingCard></>
+  return <><LoadingCard title={<><ListOrderedIcon />Combos</>} description="Select one model to create an alias, or multiple models to try in fallback order." action={<Button disabled><PlusIcon />Add combo</Button>}><CombosTableSkeleton /></LoadingCard><LoadingCard title={<><Share2Icon />Shared Models</>} description="Read-only models shared into this workspace. Add one to a combo to give it a local gateway ID."><LoadingTable columns={["Model", "Source workspace", "Status", "Action"]} /></LoadingCard></>
 }
 
 function ProviderDetailSkeleton({ codex }: { codex: boolean }) {

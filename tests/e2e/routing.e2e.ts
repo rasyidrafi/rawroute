@@ -49,7 +49,7 @@ test("combos flag a missing provider model even beyond the fallback preview", as
   await page.goto("/dashboard/ai/routing")
   const member = page.getByRole("listitem").filter({ hasText: "p/deleted" })
   await expect(member.getByText("Unavailable", { exact: true })).toBeVisible()
-  await expect(member).not.toContainText("verified")
+  await expect(page.getByRole("table", { name: "Combos", exact: true }).getByText("verified", { exact: true })).toHaveCount(0)
   await expect(page.getByText("+1 more", { exact: true })).toBeVisible()
 })
 
@@ -102,7 +102,11 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await dialog.getByRole("button", { name: "Add model" }).click()
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(dialog).toBeHidden()
-  await expect(page.getByText("my-cool-model")).toBeVisible()
+  const comboTable = page.getByRole("table", { name: "Combos", exact: true })
+  await expect(comboTable.getByRole("columnheader")).toHaveText(["Model", "Gateway ID", "Models / fallback order", "Actions"])
+  const cells = comboTable.getByRole("row").nth(1).getByRole("cell")
+  await expect(cells.nth(0)).toHaveText("My Cool Model")
+  await expect(cells.nth(1).getByRole("button", { name: "Copy gateway ID my-cool-model" })).toBeVisible()
   await expect(page.getByRole("table").filter({ hasText: "Models / fallback order" }).getByRole("cell", { name: "alias-target/target-model", exact: true })).toBeVisible()
 
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()

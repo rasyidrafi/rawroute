@@ -4,6 +4,7 @@ import { CopyIcon, ListOrderedIcon, PencilIcon, PlusIcon, Share2Icon, Trash2Icon
 import useSWR from "swr"
 import { toast } from "sonner"
 
+import { CombosTable } from "./routing-table-layout"
 import { RoutingModels } from "./routing-models"
 import type { ModelEditorList } from "../../contracts/model-editor"
 import { ComboForm } from "./combo-form"
@@ -92,30 +93,29 @@ export function AliasesView() {
       <Dialog open={comboOpen} onOpenChange={(open) => { setComboOpen(open); if (!open) setEditingCombo(null) }}>
         <DialogContent><ComboForm key={editingCombo?.id || editingCombo?.members[0]?.modelId || "new"} combo={editingCombo} models={data.models} sharedModels={data.sharedModels} onSave={saveCombo} /></DialogContent>
       </Dialog>
-      <CardContent><Table>
-        <TableColumns columns={[{ id: "Gateway ID", label: "Gateway ID" }, { id: "Name", label: "Name" }, { id: "Models", label: "Models / fallback order" }, { id: "Actions", label: "Actions", className: "text-right" }]} />
+      <CardContent><CombosTable>
         <TableBody>{data.combos.map((combo) => {
           const members = comboMembers(combo)
           const missingLocal = (member: typeof members[number]) => !member.sharedModelId && !availableLocalIds.has(member.modelId)
           const visibleMembers = members.filter((member, index) => index < 3 || missingLocal(member))
           const hiddenCount = members.length - visibleMembers.length
           return <TableRow key={combo.id}>
+            <TableCell text="label" className="whitespace-normal wrap-anywhere"><span className="block pl-8">{combo.name || combo.combo}</span></TableCell>
             <TableCell><CopyableGatewayId id={combo.combo} /></TableCell>
-            <TableCell>{combo.name}</TableCell>
-            <TableCell><ol className="flex flex-col gap-1 text-xs">{visibleMembers.map((member, index) => <li key={member.modelId} className="flex min-w-0 items-center gap-2">
+            <TableCell><ol className="flex flex-col gap-1 text-xs">{visibleMembers.map((member, index) => <li key={member.modelId} className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="truncate font-mono">{member.modelId}</span>
               {missingLocal(member) && <Badge variant="destructive">Unavailable</Badge>}
               {member.sharedModelId && <Badge variant={sharedById.get(member.sharedModelId)?.status === "active" ? "secondary" : "destructive"}>{sharedById.get(member.sharedModelId)?.status === "active" ? "Shared" : "Unavailable"}</Badge>}
               {member.reasoning?.mode === "override" && <Badge variant="outline">{member.reasoning.effort}</Badge>}
               {member.serviceTier === "fast" && <Badge variant="outline">{data.models.find(model => (model.gatewayModelId || model.id) === member.modelId)?.providerProtocol === "anthropic-messages" || sharedById.get(member.sharedModelId || "")?.providerProtocol === "anthropic-messages" ? "Claude Fast" : "OpenAI Fast"}</Badge>}
               {member.customPayload && <Badge variant="outline">Custom</Badge>}
-              {!missingLocal(member) && member.validation?.status && (member.reasoning?.mode === "override" || member.serviceTier || member.customPayload) && <span className="shrink-0 text-muted-foreground">{member.validation.status}</span>}
+              {!missingLocal(member) && member.validation?.status && member.validation.status !== "verified" && (member.reasoning?.mode === "override" || member.serviceTier || member.customPayload) && <span className="shrink-0 text-muted-foreground">{member.validation.status}</span>}
               {index === visibleMembers.length - 1 && hiddenCount > 0 && <Badge variant="secondary">+{hiddenCount} more</Badge>}
             </li>)}</ol></TableCell>
             <TableCell><div className="flex justify-end gap-1"><Button aria-label={`Edit ${combo.name || combo.combo}`} size="icon-sm" variant="outline" onClick={() => editCombo(combo)}><PencilIcon /></Button><ConfirmAction title={`Delete ${combo.name || combo.combo}?`} description={`Requests using "${combo.combo}" will stop resolving. The member models are not affected.`} pending={pending.has(`delete-combo:${combo.id}`)} onConfirm={() => deleteCombo(combo)}><Trash2Icon /></ConfirmAction></div></TableCell>
           </TableRow>
         })}{!data.combos.length && <EmptyRow label="No combos yet. Add one model for an alias, or multiple models for fallback." colSpan={4} />}</TableBody>
-      </Table></CardContent>
+      </CombosTable></CardContent>
     </Card>
     <Card className="relative" aria-busy={refreshing || undefined}>
       {refreshing && <RefreshScrim />}
