@@ -108,6 +108,7 @@ class SchemaConversionTests(unittest.TestCase):
         calls = []
         reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": False},
                         {"required": True}, {"applied": True, "required": False}, {"required": False},
+                        {"required": True}, {"applied": True, "required": False}, {"required": False},
                         {"required": True}, {"applied": True, "required": False}, {"required": False}])
         d = SimpleNamespace(m={"transaction": "test", "new_image": "image"})
         d.save = lambda **changes: d.m.update(changes)
@@ -118,10 +119,11 @@ class SchemaConversionTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, json.dumps(next(reports)).encode(), b"")
         d.runner = SimpleNamespace(run=run)
         convert_schemas(d, "volume", "/catalog")
-        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 3)
+        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 4)
         self.assertIn("migrations/request-log-groups.js", calls[0])
         self.assertIn("migrations/service-tier-pricing.js", calls[3])
         self.assertIn("migrations/model-owned-pricing.js", calls[6])
+        self.assertIn("migrations/model-reasoning-capability.js", calls[9])
 
     def test_failed_validation_does_not_succeed(self):
         from usage_upgrade import convert_schemas

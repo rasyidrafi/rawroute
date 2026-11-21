@@ -98,7 +98,7 @@ def convert_schemas(deployment, volume, catalog, *, production=True, preview_onl
             return convert_schemas(d, scratch, catalog, production=False)
         finally:
             d.runner.run("docker", "volume", "rm", scratch, timeout=300)
-    for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing"):
+    for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing", "model-reasoning-capability"):
         def invoke(apply=False):
             args = ["docker", "run", "--rm", "--network", "none", "--user", "0",
                     "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy",

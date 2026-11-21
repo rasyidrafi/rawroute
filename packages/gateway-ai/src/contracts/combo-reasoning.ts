@@ -1,4 +1,4 @@
-import type { ComboMember, Model, ModelCombo, Protocol, ReasoningEffort } from "./domain"
+import type { ComboMember, ModelCombo, Protocol, ReasoningEffort } from "./domain"
 
 export const standardReasoningEfforts = ["none", "auto", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ReasoningEffort[]
 
@@ -94,13 +94,6 @@ export function cleanReasoningEffort(value: unknown) {
 
 export function comboMembers(combo: Pick<ModelCombo, "members">): ComboMember[] {
   return combo.members
-}
-
-export function supportedReasoningEfforts(model: Pick<Model, "reasoningCapability"> | undefined) {
-  const capability = model?.reasoningCapability
-  if (capability?.mode === "disabled") return []
-  const configured = capability?.supportedEfforts?.map(cleanReasoningEffort).filter((value): value is string => Boolean(value))
-  return configured?.length ? [...new Set(configured)] : [...standardReasoningEfforts]
 }
 
 export function memberPolicyConfigHash(member: Pick<ComboMember, "modelId" | "sharedModelId" | "reasoning" | "serviceTier" | "customPayload">) {

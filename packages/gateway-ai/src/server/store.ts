@@ -175,7 +175,6 @@ function modelFromSnapshot(snapshot: DocumentSnapshot, providerId: string): Mode
     enabled: data.enabled !== false,
     source: data.source || "custom",
     discovery: data.discovery,
-    reasoningCapability: data.reasoningCapability,
     catalogReference: data.catalogReference,
     requestDefaults: data.requestDefaults,
     createdAt: data.createdAt || "",
@@ -244,7 +243,6 @@ function storedModel(model: Model) {
     enabled: model.enabled,
     source: model.source,
     discovery: model.discovery,
-    reasoningCapability: model.reasoningCapability,
     catalogReference: model.catalogReference,
     requestDefaults: model.requestDefaults,
     createdAt: model.createdAt,
@@ -511,10 +509,10 @@ function validateComboInput(input: Partial<ModelCombo> & { originalId?: string }
 function managedModelInput(existing: Model | undefined, input: Partial<Model>, discover: boolean) {
   if (discover) {
     if (existing && existing.source !== "discovered") throw new Error("Custom model owns this gateway ID.")
-    return { ...input, source: "discovered" as const, enabled: existing?.enabled ?? true, reasoningCapability: existing?.reasoningCapability }
+    return { ...input, source: "discovered" as const, enabled: existing?.enabled ?? true }
   }
   if (existing?.source === "discovered") {
-    if (input.gatewayModelId && input.gatewayModelId !== existing.gatewayModelId || input.upstreamModel && input.upstreamModel !== existing.upstreamModel || input.name && input.name !== existing.name || input.reasoningCapability || input.source && input.source !== existing.source || input.discovery) throw new Error("Discovered model identity is managed automatically.")
+    if (input.gatewayModelId && input.gatewayModelId !== existing.gatewayModelId || input.upstreamModel && input.upstreamModel !== existing.upstreamModel || input.name && input.name !== existing.name || input.source && input.source !== existing.source || input.discovery) throw new Error("Discovered model identity is managed automatically.")
   }
   return input
 }
@@ -1722,7 +1720,6 @@ export async function sqliteUpsertModelInTransaction(transaction: Transaction, p
       enabled: input.enabled,
       source: input.source,
       discovery: input.discovery,
-      reasoningCapability: input.reasoningCapability,
     }) as Partial<Model>
     const model: Model = {
       ...(existing || {}),
@@ -2138,7 +2135,6 @@ function memoryUpsertModel(providerId: string, input: Partial<Model> & { origina
     enabled: input.enabled,
     source: input.source,
     discovery: input.discovery,
-    reasoningCapability: input.reasoningCapability,
   }) as Partial<Model>
   const model: Model = {
     ...(existing || {}),

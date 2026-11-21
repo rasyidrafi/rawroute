@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { applyComboMemberPolicy, applyReasoningOverride, comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, normalizeModelDefaultPayload, stripReasoningFields, supportedReasoningEfforts } from "../../packages/gateway-ai/src/contracts/combo-reasoning"
+import { applyComboMemberPolicy, applyReasoningOverride, comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, normalizeModelDefaultPayload, stripReasoningFields } from "../../packages/gateway-ai/src/contracts/combo-reasoning"
 
 describe("combo reasoning policies", () => {
   test("model default payload rejects transport and policy fields, including extra body", () => {
@@ -70,11 +70,6 @@ describe("combo reasoning policies", () => {
     const right = memberPolicyConfigHash({ modelId: "p/a", reasoning: { mode: "inherit" }, customPayload: { nested: { a: 1, b: 2 }, z: 1 } })
     expect(left).toBe(right)
     expect(memberPolicyConfigHash({ modelId: "p/a", reasoning: { mode: "inherit" } })).toBe(JSON.stringify(["p/a", "inherit", "", {}]))
-  })
-
-  test("uses model capability choices", () => {
-    expect(supportedReasoningEfforts({ reasoningCapability: { mode: "enabled", supportedEfforts: ["High", "xhigh"] } })).toEqual(["high", "xhigh"])
-    expect(supportedReasoningEfforts({ reasoningCapability: { mode: "disabled" } })).toEqual([])
   })
 
   test("compiles overrides for each client protocol without changing the model", () => {

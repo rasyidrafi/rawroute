@@ -760,7 +760,7 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
     return extra ? hasReasoning(extra) : false
   }
   const defaultReasoning = resolved.requestDefaults?.reasoning
-  const useDefaultReasoning = !resolved.reasoningPolicy && !hasReasoning(clientPayload) && !hasReasoning(converted) && resolved.reasoningCapability?.mode !== "disabled"
+  const useDefaultReasoning = !resolved.reasoningPolicy && !hasReasoning(clientPayload) && !hasReasoning(converted)
   if (useDefaultReasoning && defaultReasoning?.mode === "override") converted = applyReasoningOverride(converted, defaultReasoning.effort, upstream)
   converted = mergeComboCustomPayload(converted, resolved.customPayload)
   converted = applyReasoningOverride(converted, resolved.reasoningEffort, upstream)
@@ -772,7 +772,6 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   if (
     upstream === "openai-responses" &&
     resolved.reasoningSummaries &&
-    resolved.reasoningCapability?.mode !== "disabled" &&
     !resolved.reasoningPolicy &&
     !(useDefaultReasoning && defaultReasoning?.mode === "provider-default") &&
     !Object.hasOwn(converted, "reasoning") &&

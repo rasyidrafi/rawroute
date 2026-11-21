@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from "react"
+import { useRef, useState, type FormEvent } from "react"
+import { standardReasoningEfforts } from "../../contracts/combo-reasoning"
+import { CanonicalModelPicker } from "./canonical-model-picker"
 import useSWR from "swr"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Button } from "@rawroute/ui/button"
@@ -24,51 +26,43 @@ export function ModelEditor({ provider, model, onCancel, onSaved }: { provider: 
 }
 
 function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provider; detail?: ModelEditorDetail; onCancel: () => void; onSaved: () => Promise<void> }) {
-  const { apiPost, apiFetch, fetcher } = useDashboardApi()
+  const { apiPost, fetcher } = useDashboardApi()
   const model = detail?.model
   const discovered = model?.source === "discovered"
   const [name, setName] = useState(model?.name || "")
   const [gateway, setGateway] = useState(() => (model?.gatewayModelId || model?.id || "").replace(`${provider.prefix}/`, ""))
   const [upstream, setUpstream] = useState(model?.upstreamModel || "")
-  const [capability, setCapability] = useState(model?.reasoningCapability?.mode || "auto")
-  const [efforts, setEfforts] = useState(() => model?.reasoningCapability?.supportedEfforts?.join(", ") || "")
   const [reference, setReference] = useState(model?.catalogReference || null)
-  const [search, setSearch] = useState("")
-  const [searching, setSearching] = useState(false)
-  const [catalog, setCatalog] = useState<CanonicalModelSummary[]>([])
-  const [catalogError, setCatalogError] = useState("")
-  const [reasoning, setReasoning] = useState<"none" | "inherit" | "provider-default" | "override">(model?.requestDefaults?.reasoning?.mode || "none")
-  const [effort, setEffort] = useState(model?.requestDefaults?.reasoning?.effort || "")
+  const [reasoning, setReasoning] = useState(model?.requestDefaults?.reasoning ?? null)
   const [payload, setPayload] = useState(model?.requestDefaults?.payload ? JSON.stringify(model.requestDefaults.payload, null, 2) : "")
   const [pricing, setPricing] = useState(() => initialPricing(detail))
   const pricingOrigin = useRef<"none" | "prefill" | "edited">("none")
-  const [catalogLoading, setCatalogLoading] = useState(false)
   const [selectedCatalog, setSelectedCatalog] = useState<CanonicalModelSummary>()
   const { data: linkedCatalog } = useSWR<{ models: CanonicalModelSummary[] }>(reference?.source === "models.dev" ? `/api/admin/model-pricing?${new URLSearchParams({ catalog: "models.dev", modelId: reference.id })}` : null, fetcher)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
-  useEffect(() => {
-    if (!searching) return
-    const controller = new AbortController()
-    const timer = setTimeout(() => {
-      const query = new URLSearchParams({ catalog: "models.dev", q: search, limit: "100" })
-      void apiFetch<{ models: CanonicalModelSummary[] }>(`/api/admin/model-pricing?${query}`, { signal: controller.signal }).then(result => { setCatalog(result.models); setCatalogError(""); setCatalogLoading(false) }).catch(cause => { if (!controller.signal.aborted) { setCatalogError(cause instanceof Error ? cause.message : "Catalog unavailable"); setCatalogLoading(false) } })
-    }, 250)
-    return () => { clearTimeout(timer); controller.abort() }
-  }, [apiFetch, search, searching])
-  return <form onSubmit={event => void submitModelEditor(event, { provider, model, discovered, name, gateway, upstream, capability, efforts, reference, reasoning, effort, payload, pricing, ratesChanged: pricingOrigin.current === "edited" || pricingOrigin.current === "prefill" && isCompletePricing(pricing), apiPost, onSaved, setError, setPending })}><DialogHeader><DialogTitle>{model ? "Configure model" : "Add model"}</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader><Tabs defaultValue="catalog" className="my-4"><TabsList><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="pricing">Pricing</TabsTrigger><TabsTrigger value="defaults">Request defaults</TabsTrigger></TabsList><TabsContent value="catalog" spacing="stack">
-    <CatalogFields {...{ discovered, name, setName, gateway, setGateway, upstream, setUpstream, capability, setCapability, efforts, setEfforts, reference, setReference: (value: NonNullable<Model["catalogReference"]> | null) => { setReference(value); if (!value && pricingOrigin.current === "prefill") { setPricing(initialPricing(detail)); pricingOrigin.current = "none" } }, searching, setSearching, search, setSearch, catalog, catalogError, catalogLoading, onSelect: (item: CanonicalModelSummary) => { setReference({ id: item.id, source: "models.dev", name: item.name, provider: item.provider }); setSelectedCatalog(item); setSearching(false); if (!detail?.currentVersion && pricingOrigin.current !== "edited") { setPricing(item.pricingInput ? importCatalog(item.pricingInput, initialPricing(detail)) : initialPricing(detail)); pricingOrigin.current = item.pricingInput ? "prefill" : "none" } }, onSearch: (value: string) => { setSearch(value); setCatalogLoading(true) }, onSearching: (value: boolean) => { setSearching(value); if (value) setCatalogLoading(true) } }} />
-    </TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor draft={pricing} onChange={value => { setPricing(value); pricingOrigin.current = "edited" }} catalog={selectedCatalog?.id === reference?.id ? selectedCatalog : linkedCatalog?.models[0]} detail={detail} /></TabsContent><TabsContent value="defaults" spacing="stack"><FormField label="Default reasoning"><Select value={reasoning} onValueChange={value => value && setReasoning(value as typeof reasoning)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Not set</SelectItem><SelectItem value="provider-default">Provider default</SelectItem><SelectItem value="inherit">Inherit</SelectItem><SelectItem value="override">Set level</SelectItem></SelectContent></Select></FormField>{reasoning === "override" && <FormField label="Default reasoning level"><Input value={effort} onChange={event => setEffort(event.target.value)} /></FormField>}<FormField label="Additional request defaults (JSON)"><Textarea aria-label="Additional request defaults (JSON)" value={payload} onChange={event => setPayload(event.target.value)} placeholder="{}" /></FormField></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<DialogFooter><Button type="button" variant="outline" disabled={pending} onClick={onCancel}>Cancel</Button><Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save"}</Button></DialogFooter></form>
+  return <form className="grid gap-4" onSubmit={event => void submitModelEditor(event, { provider, model, discovered, name, gateway, upstream, reference, reasoning, payload, pricing, ratesChanged: pricingOrigin.current === "edited" || pricingOrigin.current === "prefill" && isCompletePricing(pricing), apiPost, onSaved, setError, setPending })}><DialogHeader><DialogTitle>{model ? "Configure model" : "Add model"}</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader><Tabs defaultValue="catalog" spacing="comfortable"><TabsList><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="pricing">Pricing</TabsTrigger><TabsTrigger value="defaults">Request defaults</TabsTrigger></TabsList><TabsContent value="catalog" spacing="stack">
+    <IdentityFields {...{ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix: provider.prefix }} />
+    <CanonicalModelPicker canonicalModel={reference ? (selectedCatalog?.id === reference.id ? selectedCatalog : linkedCatalog?.models[0]) ?? null : null} canonicalModelId={reference?.id || ""} setCanonicalModel={item => { setReference(item ? { id: item.id, source: "models.dev", name: item.name, provider: item.provider } : null); setSelectedCatalog(item ?? undefined); if (!item && pricingOrigin.current === "prefill") { setPricing(initialPricing(detail)); pricingOrigin.current = "none" } else if (item && !detail?.currentVersion && pricingOrigin.current !== "edited") { setPricing(item.pricingInput ? importCatalog(item.pricingInput, initialPricing(detail)) : initialPricing(detail)); pricingOrigin.current = item.pricingInput ? "prefill" : "none" } }} />
+    </TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor draft={pricing} onChange={value => { setPricing(value); pricingOrigin.current = "edited" }} catalog={selectedCatalog?.id === reference?.id ? selectedCatalog : linkedCatalog?.models[0]} detail={detail} /></TabsContent><TabsContent value="defaults" spacing="stack"><ReasoningDefault reasoning={reasoning} setReasoning={setReasoning} /><FormField label="Additional request defaults (JSON)"><Textarea aria-label="Additional request defaults (JSON)" value={payload} onChange={event => setPayload(event.target.value)} placeholder="{}" /></FormField></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<DialogFooter><Button type="button" variant="outline" disabled={pending} onClick={onCancel}>Cancel</Button><Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save"}</Button></DialogFooter></form>
 }
 
-type SubmitProps = { provider: Provider; model?: Model; discovered: boolean; name: string; gateway: string; upstream: string; capability: NonNullable<Model["reasoningCapability"]>["mode"]; efforts: string; reference: Model["catalogReference"] | null; reasoning: "none" | "inherit" | "provider-default" | "override"; effort: string; payload: string; pricing: PricingDraft; ratesChanged: boolean; apiPost: ReturnType<typeof useDashboardApi>["apiPost"]; onSaved: () => Promise<void>; setError: (value: string) => void; setPending: (value: boolean) => void }
-async function submitModelEditor(event: FormEvent, { provider, model, discovered, name, gateway, upstream, capability, efforts, reference, reasoning, effort, payload, pricing, ratesChanged, apiPost, onSaved, setError, setPending }: SubmitProps) {
+function ReasoningDefault({ reasoning, setReasoning }: { reasoning: NonNullable<NonNullable<Model["requestDefaults"]>["reasoning"]> | null; setReasoning: (value: NonNullable<NonNullable<Model["requestDefaults"]>["reasoning"]> | null) => void }) {
+  return <FormField label="Default reasoning effort"><Select value={reasoning?.mode === "override" ? reasoning.effort : "not-set"} items={Object.fromEntries(["not-set", ...standardReasoningEfforts, ...(reasoning?.mode === "override" && reasoning.effort ? [reasoning.effort] : [])].map(value => [value, value === "not-set" ? "Not set" : value === "none" ? "None (explicit effort)" : value]))} onValueChange={value => setReasoning(!value || value === "not-set" ? null : { mode: "override", effort: value })}><SelectTrigger className="w-full" aria-label="Default reasoning effort"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="not-set">Not set</SelectItem>{[...new Set([...standardReasoningEfforts, ...(reasoning?.mode === "override" && reasoning.effort ? [reasoning.effort] : [])])].map(value => <SelectItem key={value} value={value}>{value === "none" ? "None (explicit effort)" : value}</SelectItem>)}</SelectContent></Select><span className="text-xs font-normal text-muted-foreground">Used only when the client omits an effort. Not set leaves the choice to the provider.</span></FormField>
+}
+
+function IdentityFields({ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix }: { discovered: boolean; name: string; setName: (value: string) => void; gateway: string; setGateway: (value: string) => void; upstream: string; setUpstream: (value: string) => void; prefix: string }) {
+    return <>{!discovered && <><div className="grid gap-4 sm:grid-cols-2"><FormField label="Model name"><Input value={name} onChange={event => setName(event.target.value)} required /></FormField><FormField label="Gateway model ID"><div className="flex h-9 overflow-hidden rounded-lg border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"><span className="flex shrink-0 items-center border-r bg-muted px-3 font-mono text-sm text-muted-foreground">{prefix}/</span><Input variant="code" className="h-full" value={gateway} onChange={event => setGateway(event.target.value)} required /></div></FormField></div><FormField label="Upstream model ID"><Input value={upstream} onChange={event => setUpstream(event.target.value)} required /></FormField></>}</>
+}
+
+type SubmitProps = { provider: Provider; model?: Model; discovered: boolean; name: string; gateway: string; upstream: string; reference: Model["catalogReference"] | null; reasoning: NonNullable<NonNullable<Model["requestDefaults"]>["reasoning"]> | null; payload: string; pricing: PricingDraft; ratesChanged: boolean; apiPost: ReturnType<typeof useDashboardApi>["apiPost"]; onSaved: () => Promise<void>; setError: (value: string) => void; setPending: (value: boolean) => void }
+async function submitModelEditor(event: FormEvent, { provider, model, discovered, name, gateway, upstream, reference, reasoning, payload, pricing, ratesChanged, apiPost, onSaved, setError, setPending }: SubmitProps) {
     event.preventDefault(); setError("")
     try {
       let parsed: unknown = null
       if (payload.trim()) { try { parsed = JSON.parse(payload) } catch { throw new Error("Enter valid JSON for request defaults.") } }
       if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) throw new Error("Request defaults must be a JSON object.")
-      const patch: ModelEditorSave & { providerId: string } = { providerId: provider.id, ...(model ? { modelId: model.id } : {}), identity: discovered ? {} : { name, gatewayModelId: `${provider.prefix}/${gateway}`, upstreamModel: upstream, reasoningCapability: { mode: capability, supportedEfforts: capability === "disabled" ? [] : efforts.split(",").map(value => value.trim().toLowerCase()).filter(Boolean) } }, patch: { catalogReference: reference, requestDefaults: { reasoning: reasoning === "none" ? null : { mode: reasoning, ...(reasoning === "override" ? { effort } : {}) }, payload: parsed as Record<string, unknown> | null } } }
+      const patch: ModelEditorSave & { providerId: string } = { providerId: provider.id, ...(model ? { modelId: model.id } : {}), identity: discovered ? {} : { name, gatewayModelId: `${provider.prefix}/${gateway}`, upstreamModel: upstream }, patch: { catalogReference: reference, requestDefaults: { reasoning, payload: parsed as Record<string, unknown> | null } } }
       if (ratesChanged) {
         validatePricingDraft(pricing)
         patch.patch.pricing = pricing
@@ -79,13 +73,6 @@ async function submitModelEditor(event: FormEvent, { provider, model, discovered
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to save model.") }
     finally { setPending(false) }
   }
-
-function CatalogFields({ discovered, name, setName, gateway, setGateway, upstream, setUpstream, capability, setCapability, efforts, setEfforts, reference, setReference, searching, search, catalog, catalogError, catalogLoading, onSelect, onSearch, onSearching }: CatalogProps) { return <>
-    {!discovered && <><FormField label="Model name"><Input value={name} onChange={event => setName(event.target.value)} required /></FormField><FormField label="Gateway model ID"><Input value={gateway} onChange={event => setGateway(event.target.value)} required /></FormField><FormField label="Provider model ID"><Input value={upstream} onChange={event => setUpstream(event.target.value)} required /></FormField><FormField label="Reasoning capability"><Select value={capability} onValueChange={value => value && setCapability(value as typeof capability)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="auto">Auto detect</SelectItem><SelectItem value="enabled">Enabled</SelectItem><SelectItem value="disabled">Disabled</SelectItem></SelectContent></Select></FormField><FormField label="Reasoning levels"><Input value={efforts} onChange={event => setEfforts(event.target.value)} disabled={capability === "disabled"} /></FormField></>}
-    <div className="text-sm">Catalog: {reference?.id || "Not linked"}</div><div className="flex gap-2"><Button type="button" variant="outline" onClick={() => onSearching(!searching)}>Choose catalog model</Button>{reference && <Button type="button" variant="outline" onClick={() => setReference(null)}>Unlink</Button>}</div>{searching && <div className="space-y-2"><Input aria-label="Search catalog" value={search} onChange={event => onSearch(event.target.value)} placeholder="Search models.dev" /><div className="max-h-40 overflow-auto">{catalogLoading ? "Loading catalog…" : catalogError || (!catalog.length ? "No models found" : catalog.map(item => <Button key={item.id} type="button" variant="ghost" className="w-full justify-start" onClick={() => onSelect(item)}>{item.id}</Button>))}</div></div>}
-</> }
-
-type CatalogProps = { discovered: boolean; name: string; setName: (value: string) => void; gateway: string; setGateway: (value: string) => void; upstream: string; setUpstream: (value: string) => void; capability: NonNullable<Model["reasoningCapability"]>["mode"]; setCapability: (value: NonNullable<Model["reasoningCapability"]>["mode"]) => void; efforts: string; setEfforts: (value: string) => void; reference: Model["catalogReference"] | null; setReference: (value: NonNullable<Model["catalogReference"]> | null) => void; searching: boolean; setSearching: (value: boolean) => void; search: string; setSearch: (value: string) => void; catalog: CanonicalModelSummary[]; catalogError: string; catalogLoading: boolean; onSelect: (item: CanonicalModelSummary) => void; onSearch: (value: string) => void; onSearching: (value: boolean) => void }
 
 export function validatePricingDraft(pricing: PricingDraft) {
   const check = (rates: PricingDraft["rates"], label: string) => {

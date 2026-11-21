@@ -17,7 +17,6 @@ export interface ModelEditorIdentity {
   upstreamModel?: string
   gatewayModelId?: string
   enabled?: boolean
-  reasoningCapability?: Model["reasoningCapability"]
 }
 export type ModelEditorSave =
   | { targets: ModelConfigurationTarget[]; patch: ModelConfigurationPatch }

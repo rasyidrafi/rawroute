@@ -26,7 +26,7 @@ export function importCatalog(input: CatalogPricingInput, current: PricingDraft)
   return { rates: mergeRates(input.pricing, current.rates), contextTiers, serviceTiers }
 }
 function RateInputs({ rates, onChange, prefix }: { rates: PricingRates; onChange: (rates: PricingRates) => void; prefix: string }) {
-  return <div className="grid gap-2 sm:grid-cols-2">{rateFields.map(([key, label]) => <label key={key} className="grid gap-1 text-xs">{label} · USD / 1M<Input aria-label={`${prefix} ${label}`} type="number" min="0" step="any" value={Number.isFinite(rates[key]) ? rates[key] / 1_000_000 : ""} onChange={event => onChange({ ...rates, [key]: event.target.value === "" ? NaN : Math.round(Number(event.target.value) * 1_000_000) })} /></label>)}</div>
+  return <div className="grid gap-3 sm:grid-cols-2">{rateFields.map(([key, label]) => <label key={key} className="grid gap-2 text-sm font-medium"><span>{label}</span><div className="flex h-10 items-center rounded-md border bg-background"><span className="flex h-full items-center border-r px-3 text-muted-foreground">$</span><Input variant="inline" className="h-full" aria-label={`${prefix} ${label}`} type="number" min="0" step="any" value={Number.isFinite(rates[key]) ? rates[key] / 1_000_000 : ""} onChange={event => onChange({ ...rates, [key]: event.target.value === "" ? NaN : Math.round(Number(event.target.value) * 1_000_000) })} /></div></label>)}</div>
 }
 function rateText(value: number) { return Number.isFinite(value) ? `$${value / 1_000_000}` : "not set" }
 function scheduleValues(draft: PricingDraft) {

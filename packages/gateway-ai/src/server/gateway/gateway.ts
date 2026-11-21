@@ -137,9 +137,6 @@ export async function testComboMemberPolicy(member: ComboMember): Promise<ComboM
   if (!effort && !member.serviceTier && !customPayload) return { modelId: member.modelId, status: "verified", message: "No member policy to test.", latencyMs: 0 }
   try {
     const resolved = await resolveGatewayModel(member.modelId, member.sharedModelId)
-    const supported = resolved.reasoningCapability?.supportedEfforts?.map((value) => value.trim().toLowerCase()).filter(Boolean)
-    if (effort && resolved.reasoningCapability?.mode === "disabled") return { modelId: member.modelId, status: "invalid", message: "Reasoning overrides are disabled for this model.", latencyMs: Date.now() - started }
-    if (effort && supported?.length && !supported.includes(effort)) return { modelId: member.modelId, status: "invalid", message: `This model does not allow reasoning effort ${effort}.`, latencyMs: Date.now() - started }
 
     const testCustomPayload = customPayload ? structuredClone(customPayload) : undefined
     if (testCustomPayload) for (const key of ["max_tokens", "max_completion_tokens", "max_output_tokens", "n"]) delete testCustomPayload[key]

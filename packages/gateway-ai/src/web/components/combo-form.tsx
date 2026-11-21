@@ -15,7 +15,7 @@ import { EmptyState } from "@rawroute/ui/empty-state"
 import { Input } from "@rawroute/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
 import { Textarea } from "@rawroute/ui/textarea"
-import { comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, protectedComboPayloadFields, standardReasoningEfforts, supportedReasoningEfforts } from "../../contracts/combo-reasoning"
+import { comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, protectedComboPayloadFields, standardReasoningEfforts } from "../../contracts/combo-reasoning"
 import { cn } from "@rawroute/ui/utils"
 import type { ComboMember, Model, ModelCombo, Protocol, SharedModelView } from "../../contracts/domain"
 import { modelUnavailable } from "../../contracts/catalog"
@@ -95,7 +95,7 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
   const targets = useMemo(() => {
-    const enabledModels = models.filter((model) => model.enabled && !modelUnavailable(model)).map((model) => ({ id: model.gatewayModelId || model.id, label: model.gatewayModelId || model.id, detail: model.name, shared: false, protocol: model.providerProtocol, efforts: supportedReasoningEfforts(model) }))
+    const enabledModels = models.filter((model) => model.enabled && !modelUnavailable(model)).map((model) => ({ id: model.gatewayModelId || model.id, label: model.gatewayModelId || model.id, detail: model.name, shared: false, protocol: model.providerProtocol, efforts: [...standardReasoningEfforts] }))
     const shared = sharedModels.filter((model) => model.status === "active" || model.status === "paused").map((model) => ({ id: model.qualifiedModelId, label: model.qualifiedModelId, detail: model.status === "paused" ? `${model.sourceModelName} · Waiting for Unlimited Mode` : model.sourceModelName, shared: true, protocol: model.providerProtocol, efforts: [...standardReasoningEfforts] }))
     return [...enabledModels, ...shared].sort((left, right) => left.label.localeCompare(right.label))
   }, [models, sharedModels])

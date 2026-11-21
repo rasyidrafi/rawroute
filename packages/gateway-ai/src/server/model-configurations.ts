@@ -81,21 +81,12 @@ function applyPatch(model: Model, patch: ModelConfigurationPatch): Model {
       else delete next.requestDefaults
     }
   }
-  validateReasoningDefaults(next, patch.requestDefaults !== undefined)
   return next
-}
-
-function validateReasoningDefaults(next: Model, changed: boolean) {
-  const reasoning = next.requestDefaults?.reasoning
-  if (changed && reasoning?.mode === "override") {
-    const capability = next.reasoningCapability
-    if (capability?.mode === "disabled" || capability?.supportedEfforts?.length && !capability.supportedEfforts.some(effort => effort.trim().toLowerCase() === reasoning.effort)) throw new Error("Reasoning effort is not supported by this model.")
-  }
 }
 
 function normalizeIdentity(identity: ModelEditorIdentity, prefix: string, existing?: Model) {
   if (!object(identity)) throw new Error("Model identity is required.")
-  keys(identity, ["name", "upstreamModel", "gatewayModelId", "enabled", "reasoningCapability"])
+  keys(identity, ["name", "upstreamModel", "gatewayModelId", "enabled"])
   if (existing?.source === "discovered" && Object.keys(identity).some(key => key !== "enabled")) throw new Error("Discovered model identity is managed automatically.")
   const result: Partial<Model> = {}
   for (const field of ["name", "upstreamModel"] as const) {
@@ -110,14 +101,6 @@ function normalizeIdentity(identity: ModelEditorIdentity, prefix: string, existi
   } else if (!existing) throw new Error("Gateway model ID is required.")
   if (identity.enabled !== undefined && typeof identity.enabled !== "boolean") throw new Error("Model enabled value must be a boolean.")
   result.enabled = identity.enabled
-  if (identity.reasoningCapability !== undefined) {
-    const capability = identity.reasoningCapability
-    if (!object(capability)) throw new Error("Model reasoning capability is invalid.")
-    keys(capability, ["mode", "supportedEfforts"])
-    if (!["auto", "enabled", "disabled"].includes(capability.mode as string)) throw new Error("Model reasoning capability is invalid.")
-    if (capability.supportedEfforts !== undefined && (!Array.isArray(capability.supportedEfforts) || capability.supportedEfforts.some(effort => typeof effort !== "string" || !effort.trim() || effort.trim().length > 64))) throw new Error("Supported reasoning efforts are invalid.")
-    result.reasoningCapability = { mode: capability.mode as "auto" | "enabled" | "disabled", supportedEfforts: [...new Set((capability.supportedEfforts as string[] | undefined)?.map(effort => effort.trim().toLowerCase()) || [])] }
-  }
   return result
 }
 
@@ -136,7 +119,6 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
     if (existing && normalized.gatewayModelId && normalized.gatewayModelId !== existing.gatewayModelId && (memoryModelRoutingReferences(existing) || memoryModelHasActiveShare(existing.id))) throw new Error("Remove this model from aliases, fallback routes and shared workspaces before changing its gateway ID.")
     const prepared = prepareMemoryModelIdentity(providerId, { ...normalized, originalId: modelId })
     const model = applyPatch(prepared.model, patch)
-    validateReasoningDefaults(model, identity.reasoningCapability !== undefined)
     const versions = patch.pricing ? prepareMemoryModelPricing([{ modelId: model.id, ...patch.pricing }]) : []
     prepared.commit(model)
     commitMemoryModelPricing(versions)
@@ -154,7 +136,6 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
     if (existing && normalized.gatewayModelId && normalized.gatewayModelId !== existing.gatewayModelId && ((await modelRoutingReferencesInTransaction(transaction, existing)) || (await modelHasActiveShareInTransaction(transaction, existing.id)))) throw new Error("Remove this model from aliases, fallback routes and shared workspaces before changing its gateway ID.")
     const saved = await sqliteUpsertModelInTransaction(transaction, providerId, { ...normalized, originalId: modelId })
     const model = applyPatch(saved, patch)
-    validateReasoningDefaults(model, identity.reasoningCapability !== undefined)
     stageModelConfiguration(transaction, model)
     if (patch.pricing) await saveChangedModelPricingInTransaction(transaction, { modelId: model.id, ...patch.pricing }, model.id)
     stageAudit(transaction, audit)

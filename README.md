@@ -125,6 +125,11 @@ After service-tier pricing, stop all writers and preview `bun scripts/migrations
 In the production image (working directory `/app/dist`), use `bun migrations/model-owned-pricing.js --sqlite <file>`
 for preview. With all writers still stopped, append `--apply --writers-stopped --backup <new-file>`
 to apply; choose a new backup path on persistent storage, then rerun the preview command.
+After model-owned pricing, preview `bun scripts/migrations/model-reasoning-capability.ts --sqlite <file>`
+with writers stopped. Apply with `--apply --writers-stopped --backup <new-file>`, then
+repeat preview to confirm a no-op. In the production image use
+`bun migrations/model-reasoning-capability.js --sqlite <file>` with the same flags.
+This removes obsolete model reasoning capability fields without changing request defaults.
 Existing model shares require `bun scripts/migrations/model-share-conditions.ts
 --sqlite <file> --apply --writers-stopped --backup <new-file>` before upgrading to
 conditional sharing. Existing grants remain unconditional.

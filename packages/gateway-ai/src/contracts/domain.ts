@@ -69,16 +69,10 @@ export interface Model {
   /** User-owned mapping or automatically discovered route. */
   source?: ModelSource
   discovery?: { lastSeenAt?: string; accountIds: string[]; stale: boolean }
-  reasoningCapability?: ModelReasoningCapability
   catalogReference?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
   requestDefaults?: { reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
   providerProtocol?: Protocol
   createdAt: string
-}
-
-export interface ModelReasoningCapability {
-  mode: "auto" | "enabled" | "disabled"
-  supportedEfforts?: string[]
 }
 
 export interface ModelAlias {

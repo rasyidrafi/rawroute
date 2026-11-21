@@ -273,6 +273,29 @@ test("combo member probe uses the provider-default reasoning policy", async () =
   expect(forwarded.service_tier).toBe("priority")
 })
 
+test("combo probe forwards custom reasoning efforts", async () => {
+  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://api.example.com", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true }])
+  mocks.listModels.mockResolvedValue([{ id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true }])
+  mocks.listProviderApiKeys.mockResolvedValue([{ id: "key", providerId: "p", name: "Key", key: "secret", enabled: true }])
+  spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => new Response("data: {}\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })))
+  const result = await testComboMemberPolicy({ modelId: "p/a", reasoning: { mode: "override", effort: "custom" } })
+  expect(result.status).toBe("verified")
+  const forwarded = JSON.parse(String((globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]?.[1]?.body))
+  expect(forwarded.reasoning.effort).toBe("custom")
+})
+
+test("model default effort fills absent client reasoning but never overrides it", async () => {
+  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://api.example.com", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true }])
+  mocks.listModels.mockResolvedValue([{ id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true, requestDefaults: { reasoning: { mode: "override", effort: "custom" } } }])
+  mocks.listProviderApiKeys.mockResolvedValue([{ id: "key", providerId: "p", name: "Key", key: "secret", enabled: true }])
+  for (const [reasoning, expected] of [[undefined, "custom"], [{ effort: "low" }, "low"]] as const) {
+    const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", { method: "POST", headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" }, body: JSON.stringify({ model: "p/a", input: "hello", ...(reasoning ? { reasoning } : {}) }) }))
+    await response.text()
+    const forwarded = JSON.parse(String((globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls.at(-1)?.[1]?.body))
+    expect(forwarded.reasoning.effort).toBe(expected)
+  }
+})
+
 test("records structured request and completion events", async () => {
   const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
     method: "POST",
@@ -1215,9 +1238,7 @@ test("provider reasoning summaries opt-in appends summary auto unless request or
   expect(await forwarded()).toMatchObject({ reasoning: { summary: "auto" } })
   await (await send({ reasoning: { effort: "high", summary: "detailed" } })).text()
   expect(await forwarded()).toMatchObject({ reasoning: { effort: "high", summary: "detailed" } })
-  mocks.listModels.mockResolvedValue([{ id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true, createdAt: new Date().toISOString(), reasoningCapability: { mode: "disabled" } }])
-  await (await send({})).text()
-  expect((await forwarded()).reasoning?.summary).toBeUndefined()
+
 })
 
 test("chat clients receive upstream thinking summaries when the provider opts in", async () => {
