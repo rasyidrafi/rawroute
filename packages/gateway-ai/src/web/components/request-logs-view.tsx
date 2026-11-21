@@ -1,7 +1,7 @@
 import { useId, useState } from "react"
 import { useRequestLogs } from "../use-request-logs"
 import { LoadingSpinner } from "@rawroute/ui/loading-spinner"
-import { ListChecksIcon, RefreshCwIcon } from "lucide-react"
+import { ArrowLeftIcon, ArrowRightIcon, ListChecksIcon, RefreshCwIcon } from "lucide-react"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@rawroute/ui/card"
@@ -65,7 +65,7 @@ function RequestLogsWorkspace() {
             fetch and writes the old snapshot) must not strand skeleton rows. */}
         <RequestLogResults data={data} loading={isLoading || !workspaceId || (!data && !error && isValidating)} failed={!!error} />
       </CardContent>
-      <CardFooter><div className="flex w-full flex-wrap justify-between gap-2"><span className="text-xs text-muted-foreground">Newest first · 25 requests per page</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={!hasNewer || isLoading} onClick={newer}>Newer</Button><Button variant="outline" size="sm" disabled={!data?.nextCursor || !!error || isLoading} onClick={older}>Older</Button></div></div></CardFooter>
+      <CardFooter><div className="flex w-full flex-wrap justify-between gap-2"><span className="text-xs text-muted-foreground">Newest first · 25 requests per page</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={!hasNewer || isLoading} onClick={newer}><ArrowLeftIcon />Newer</Button><Button variant="outline" size="sm" disabled={!data?.nextCursor || !!error || isLoading} onClick={older}><ArrowRightIcon />Older</Button></div></div></CardFooter>
     </Card>
   </DashboardPage>
 }

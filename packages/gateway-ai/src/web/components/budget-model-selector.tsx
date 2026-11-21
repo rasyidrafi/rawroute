@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react"
-import { DatabaseIcon, SearchIcon } from "lucide-react"
+import { DatabaseIcon, SearchIcon, XIcon } from "lucide-react"
 import { Badge } from "@rawroute/ui/badge"
 import { Button } from "@rawroute/ui/button"
 import { Checkbox } from "@rawroute/ui/checkbox"
@@ -33,7 +33,7 @@ export function BudgetModelSelector({ title, description, modelIds, modelOptions
 
   return <FieldSet>
     <FieldLegend variant="label">{title}</FieldLegend>
-    <div className="flex items-center gap-2"><Badge variant="outline">{modelIds.length} selected</Badge>{modelIds.length > 0 && <Button size="sm" variant="ghost" disabled={pending} onClick={() => onChange([])}>Clear all</Button>}</div>
+    <div className="flex items-center gap-2"><Badge variant="outline">{modelIds.length} selected</Badge>{modelIds.length > 0 && <Button size="sm" variant="ghost" disabled={pending} onClick={() => onChange([])}><XIcon />Clear all</Button>}</div>
     <FieldDescription>{description}</FieldDescription>
     <Input aria-label={`Search ${title.toLowerCase()}`} placeholder="Search model name, ID, or provider" value={search} onChange={(event) => setSearch(event.target.value)} disabled={pending} />
     <div className="max-h-80 overflow-y-auto rounded-lg border p-3"><FieldGroup>

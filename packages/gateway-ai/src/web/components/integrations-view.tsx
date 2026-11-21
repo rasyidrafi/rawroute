@@ -1,4 +1,4 @@
-import { ArrowRightIcon, RouteIcon } from "lucide-react"
+import { ArrowRightIcon, BookOpenIcon, RouteIcon } from "lucide-react"
 import { Link } from "react-router"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { Badge } from "@rawroute/ui/badge"
@@ -58,6 +58,6 @@ function IntegrationCard({ integration }: { integration: Integration }) {
     <CardHeader><div className="mb-3 flex size-10 items-center justify-center rounded-lg border bg-muted/30"><Icon className="size-5" /></div><CardTitle><h4>{integration.name}</h4></CardTitle><CardDescription>{integration.category}</CardDescription></CardHeader>
     <CardContent className="flex-1"><p className="text-sm text-muted-foreground">{integration.description}</p></CardContent>
     <div className="px-4"><Separator /></div>
-    <CardContent>{integration.href ? <Button className="w-full justify-between" variant="outline" nativeButton={false} role="link" render={<Link to={integration.href} />} aria-label={`View ${integration.name} setup guide`}>View setup guide<ArrowRightIcon data-icon="inline-end" /></Button> : <Button className="w-full" variant="outline" disabled>Guide coming soon</Button>}</CardContent>
+    <CardContent>{integration.href ? <Button className="w-full justify-between" variant="outline" nativeButton={false} role="link" render={<Link to={integration.href} />} aria-label={`View ${integration.name} setup guide`}>View setup guide<ArrowRightIcon data-icon="inline-end" /></Button> : <Button className="w-full" variant="outline" disabled><BookOpenIcon />Guide coming soon</Button>}</CardContent>
   </Card>
 }

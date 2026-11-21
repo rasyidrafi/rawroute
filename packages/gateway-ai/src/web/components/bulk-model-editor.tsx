@@ -1,3 +1,4 @@
+import { ArrowLeftIcon, CheckIcon, ClipboardListIcon, XIcon } from "lucide-react"
 import { useState } from "react"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Button } from "@rawroute/ui/button"
@@ -70,5 +71,5 @@ export function BulkModelEditor({ models, providers, onCancel, onSaved }: { mode
       {action === "link" && <CanonicalModelPicker canonicalModel={link ?? null} canonicalModelId={link?.id || ""} setCanonicalModel={item => setLink(item ?? undefined)} />}</>}
       {review?.map(entry => <section key={entry.detail.model.id} className="space-y-1 rounded border p-3 text-sm"><h3 className="font-medium">{providerNames.get(entry.detail.model.providerId)} · {entry.detail.model.name} · {entry.detail.model.id}</h3><p>Catalog: {entry.detail.model.catalogReference?.id || "Not linked"}</p>{entry.changes.length ? entry.changes.map(line => <p key={line}>{line}</p>) : <p>No rate changes.</p>}</section>)}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    </div><DialogFooter><Button variant="outline" disabled={pending} onClick={onCancel}>Cancel</Button>{review && !stale && <Button variant="outline" disabled={pending} onClick={() => setReview(undefined)}>Back</Button>}{!review || stale ? <Button disabled={pending} onClick={() => void prepare()}>{stale ? "Reload review" : "Review changes"}</Button> : <Button disabled={pending} onClick={() => void apply()}>Apply {models.length} models</Button>}</DialogFooter></>
+    </div><DialogFooter><Button variant="outline" disabled={pending} onClick={onCancel}><XIcon />Cancel</Button>{review && !stale && <Button variant="outline" disabled={pending} onClick={() => setReview(undefined)}><ArrowLeftIcon />Back</Button>}{!review || stale ? <Button disabled={pending} onClick={() => void prepare()}><ClipboardListIcon />{stale ? "Reload review" : "Review changes"}</Button> : <Button disabled={pending} onClick={() => void apply()}><CheckIcon />Apply {models.length} models</Button>}</DialogFooter></>
 }

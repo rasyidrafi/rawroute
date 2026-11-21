@@ -1,3 +1,4 @@
+import { RefreshCwIcon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
 import { useWorkspace } from "./workspace-provider"
 import type { ReactNode } from "react"
@@ -31,7 +32,7 @@ export function DashboardPasswordGate({ children }: { children: ReactNode }) {
     return <DashboardRouteSkeleton />
   }
 
-  if (error) return <main className="p-6" role="alert"><p>Unable to check administrator password status.</p><Button onClick={() => void mutate()}>Retry</Button></main>
+  if (error) return <main className="p-6" role="alert"><p>Unable to check administrator password status.</p><Button onClick={() => void mutate()}><RefreshCwIcon />Retry</Button></main>
   if (data?.mustChangePassword) return <><DashboardRouteSkeleton /><PasswordDialog open onSave={savePassword} /></>
   return children
 }

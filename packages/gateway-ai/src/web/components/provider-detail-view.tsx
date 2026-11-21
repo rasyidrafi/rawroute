@@ -5,7 +5,7 @@ import { useCodexLogin } from "../use-codex-login"
 import { CodexLoginDialog } from "./codex-login-dialog"
 import { CodexResetCreditsInfo } from "./codex-reset-credits"
 import { useCallback, useState } from "react"
-import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon } from "lucide-react"
+import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Link, useNavigate } from "react-router"
 import useSWR, { useSWRConfig, type KeyedMutator } from "swr"
@@ -232,10 +232,10 @@ function CodexAutoRedeemCard({ accounts }: { accounts: ProviderApiKey[] }) {
             : "Uses a reset credit when weekly quota reaches 0%. If already exhausted, waits 1 minute. Turn off during that minute to cancel."}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={saving}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={saving}><XIcon />Cancel</AlertDialogCancel>
           <AlertDialogAction disabled={saving} onClick={async () => {
             if (enableSetting && await updateSetting({ [enableSetting]: true })) setEnableSetting(null)
-          }}>{saving && <LoadingSpinner />}Enable auto-redeem</AlertDialogAction>
+          }}>{saving ? <LoadingSpinner /> : <PowerIcon />}Enable auto-redeem</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -459,7 +459,7 @@ function CodexResetDialog({ resetAccount, setResetAccount, resetConfirmation, se
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>Redeem Codex reset credit?</AlertDialogTitle><AlertDialogDescription>This consumes one banked reset credit for {resetAccount?.name}. Type <code>use my codex reset</code> to confirm.</AlertDialogDescription></AlertDialogHeader>
           <Input value={resetConfirmation} onChange={(event) => setResetConfirmation(event.target.value)} placeholder="use my codex reset" autoFocus />
-          <AlertDialogFooter><AlertDialogCancel disabled={isPending(`reset:${resetAccount?.id}`)}>Cancel</AlertDialogCancel><AlertDialogAction aria-busy={isPending(`reset:${resetAccount?.id}`)} disabled={!resetConfirmation.toLowerCase().includes("use my codex reset") || isPending(`reset:${resetAccount?.id}`)} onClick={() => { if (resetAccount) void redeemReset(resetAccount) }}>{isPending(`reset:${resetAccount?.id}`) && <LoadingSpinner />}Redeem reset</AlertDialogAction></AlertDialogFooter>
+          <AlertDialogFooter><AlertDialogCancel disabled={isPending(`reset:${resetAccount?.id}`)}><XIcon />Cancel</AlertDialogCancel><AlertDialogAction aria-busy={isPending(`reset:${resetAccount?.id}`)} disabled={!resetConfirmation.toLowerCase().includes("use my codex reset") || isPending(`reset:${resetAccount?.id}`)} onClick={() => { if (resetAccount) void redeemReset(resetAccount) }}>{isPending(`reset:${resetAccount?.id}`) ? <LoadingSpinner /> : <RotateCcwIcon />}Redeem reset</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 }
@@ -475,7 +475,7 @@ function CredentialToggleDialog({ toggleAccount, setToggleAccount, isPending, on
   return <AlertDialog open={Boolean(toggleAccount)} onOpenChange={(open) => { if (!open && !isPending(pendingKey)) setToggleAccount(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>{toggleAccount?.enabled ? "Disable" : "Enable"} {isCodex ? "Codex account" : "API key"}?</AlertDialogTitle><AlertDialogDescription>{toggleAccount?.enabled ? `Requests will stop using ${toggleAccount.name} until you enable it again.` : `Requests can use ${toggleAccount?.name} again.`}</AlertDialogDescription></AlertDialogHeader>
-          <AlertDialogFooter><AlertDialogCancel disabled={isPending(pendingKey)}>Cancel</AlertDialogCancel><AlertDialogAction aria-busy={isPending(pendingKey)} disabled={isPending(pendingKey)} onClick={async () => { if (toggleAccount && await onToggle(toggleAccount)) setToggleAccount(null) }}>{isPending(pendingKey) && <LoadingSpinner />}{toggleAccount?.enabled ? (isCodex ? "Disable account" : "Disable key") : (isCodex ? "Enable account" : "Enable key")}</AlertDialogAction></AlertDialogFooter>
+          <AlertDialogFooter><AlertDialogCancel disabled={isPending(pendingKey)}><XIcon />Cancel</AlertDialogCancel><AlertDialogAction aria-busy={isPending(pendingKey)} disabled={isPending(pendingKey)} onClick={async () => { if (toggleAccount && await onToggle(toggleAccount)) setToggleAccount(null) }}>{isPending(pendingKey) ? <LoadingSpinner /> : <PowerIcon />}{toggleAccount?.enabled ? (isCodex ? "Disable account" : "Disable key") : (isCodex ? "Enable account" : "Enable key")}</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 }

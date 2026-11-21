@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { SearchIcon, Share2Icon } from "lucide-react"
+import { SaveIcon, SearchIcon, Share2Icon, XIcon } from "lucide-react"
 import useSWR from "swr"
 import { toast } from "sonner"
 
@@ -69,8 +69,8 @@ export function ModelShareButton({ modelId, modelName, disabled = false, onSaved
               : data && <EmptyState title="No other active workspaces" description="Model sharing requires at least one other active workspace." icon={SearchIcon} variant="compact" treatment="embedded" />}
         </div>
         <DialogFooter>
-          <Button variant="outline" disabled={saving} onClick={() => setOpen(false)}>Cancel</Button>
-          <Button aria-busy={saving} disabled={saving || isLoading || Boolean(error) || !data} onClick={() => void save()}>{saving && <LoadingSpinner />}Save sharing</Button>
+          <Button variant="outline" disabled={saving} onClick={() => setOpen(false)}><XIcon />Cancel</Button>
+          <Button aria-busy={saving} disabled={saving || isLoading || Boolean(error) || !data} onClick={() => void save()}>{saving ? <LoadingSpinner /> : <SaveIcon />}Save sharing</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

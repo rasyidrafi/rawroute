@@ -1,3 +1,4 @@
+import { RefreshCwIcon } from "lucide-react"
 import { useLocation } from "react-router"
 import { AppSidebar } from "./app-sidebar"
 import { DashboardPasswordGate } from "./password-gate"
@@ -27,7 +28,7 @@ function ScopedContent({ children }: { children: React.ReactNode }) {
   if (isLoading && !workspace) return <DashboardRouteSkeleton />
   if (!workspace || error) return <main className="flex flex-1 flex-col items-center justify-center gap-4 p-6" role="alert">
     <p>Workspace unavailable. Global pages remain available from the sidebar.</p>
-    <Button onClick={() => void refreshWorkspaces()}>Retry loading workspaces</Button>
+    <Button onClick={() => void refreshWorkspaces()}><RefreshCwIcon />Retry loading workspaces</Button>
   </main>
   return <DashboardApiProvider key={workspace.id} workspaceId={workspace.id}><DashboardSWRProvider>{children}</DashboardSWRProvider></DashboardApiProvider>
 }

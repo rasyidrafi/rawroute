@@ -1,3 +1,4 @@
+import { PlusIcon, Trash2Icon } from "lucide-react"
 import { useState } from "react"
 import { Button } from "@rawroute/ui/button"
 import { Input } from "@rawroute/ui/input"
@@ -60,7 +61,7 @@ function ContextRows({ rows, set, base }: { rows: PricingContextTier[]; set: (v:
                   onChange={(e) => update({ thresholdTokens: e.target.valueAsNumber })}
                 />
               </label>
-              <Button size="sm" type="button" variant="ghost" onClick={() => set(rows.filter((r) => r.id !== row.id))}>
+              <Button size="sm" type="button" variant="ghost" onClick={() => set(rows.filter((r) => r.id !== row.id))}><Trash2Icon />
                 Remove
               </Button>
             </div>
@@ -77,7 +78,7 @@ function ContextRows({ rows, set, base }: { rows: PricingContextTier[]; set: (v:
             { ...base, id: crypto.randomUUID(), thresholdTokens: Math.max(0, ...rows.map((r) => r.thresholdTokens)) + 32000 }
           ])
         }
-      >
+      ><PlusIcon />
         Add threshold
       </Button>
     </div>
@@ -130,7 +131,7 @@ export function TierPanels({
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-medium">{serviceTierLabel(t.serviceTier)}</h3>
-                <Button type="button" size="sm" variant="ghost" onClick={() => set(tiers.filter((x) => x !== t))}>
+                <Button type="button" size="sm" variant="ghost" onClick={() => set(tiers.filter((x) => x !== t))}><Trash2Icon />
                   Remove
                 </Button>
               </div>
@@ -220,12 +221,12 @@ export function TierPanels({
                 setId("")
                 setAdding(false)
               }}
-            >
+            ><PlusIcon />
               Add
             </Button>
           </div>
         ) : (
-          <Button type="button" variant="outline" onClick={() => setAdding(true)}>
+          <Button type="button" variant="outline" onClick={() => setAdding(true)}><PlusIcon />
             Add service tier
           </Button>
         )}

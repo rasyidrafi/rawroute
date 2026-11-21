@@ -1,4 +1,4 @@
-import { LinkIcon } from "lucide-react"
+import { CheckIcon, LinkIcon, XIcon } from "lucide-react"
 
 import { LoadingSpinner } from "@rawroute/ui/loading-spinner"
 import { Button } from "@rawroute/ui/button"
@@ -26,12 +26,12 @@ export function CodexLoginDialog({ login }: { login: ReturnType<typeof useCodexL
           <label htmlFor="codex-callback-url" className="text-sm font-medium">Redirect URL</label>
           <div className="flex gap-2">
             <Input id="codex-callback-url" value={callbackUrl} onChange={(event) => setCallbackUrl(event.target.value)} placeholder="http://localhost:1455/auth/callback?code=...&state=..." />
-            <Button aria-busy={submittingCallback} disabled={!callbackUrl.trim() || submittingCallback} onClick={() => void submitCallback()}>{submittingCallback && <LoadingSpinner />}Submit</Button>
+            <Button aria-busy={submittingCallback} disabled={!callbackUrl.trim() || submittingCallback} onClick={() => void submitCallback()}>{submittingCallback ? <LoadingSpinner /> : <CheckIcon />}Submit</Button>
           </div>
           <p className="text-xs text-muted-foreground">{polling ? "Waiting for the pasted callback…" : "Login paused."}</p>
         </div>
       </div>}
-      <DialogFooter><Button variant="outline" onClick={cancel}>Cancel</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" onClick={cancel}><XIcon />Cancel</Button></DialogFooter>
     </DialogContent>
   </Dialog>
 }

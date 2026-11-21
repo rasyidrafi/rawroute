@@ -1,6 +1,6 @@
 import { logPageClassName } from "@rawroute/ui/page-layout"
 import { useState } from "react"
-import { ClipboardIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
+import { ClipboardIcon, RefreshCwIcon, Trash2Icon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { useConsoleLogs } from "../use-console-logs"
 import { formatLog } from "@rawroute/observability/web/format"
@@ -58,6 +58,6 @@ export function LogPanel({ scope }: { scope: LogScope }) {
         <LogResults entries={visible} loading={isInitialLoading} hasError={Boolean(error)} />
       </CardContent>
     </Card></div>
-    <AlertDialog open={clearOpen} onOpenChange={setClearOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Clear {global ? "system" : "console"} logs?</AlertDialogTitle><AlertDialogDescription>This clears all retained {global ? "global" : "workspace"} entries for every administrator, including entries hidden by filters. Other scopes are unaffected.</AlertDialogDescription></AlertDialogHeader>{clearError && <p role="alert" className="text-sm text-destructive">{clearError}</p>}<AlertDialogFooter><AlertDialogCancel disabled={isClearing}>Cancel</AlertDialogCancel><AlertDialogAction variant="destructive" disabled={isClearing} onClick={event => { event.preventDefault(); void clearHistory() }}>{isClearing && <LoadingSpinner />}Clear logs</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+    <AlertDialog open={clearOpen} onOpenChange={setClearOpen}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Clear {global ? "system" : "console"} logs?</AlertDialogTitle><AlertDialogDescription>This clears all retained {global ? "global" : "workspace"} entries for every administrator, including entries hidden by filters. Other scopes are unaffected.</AlertDialogDescription></AlertDialogHeader>{clearError && <p role="alert" className="text-sm text-destructive">{clearError}</p>}<AlertDialogFooter><AlertDialogCancel disabled={isClearing}><XIcon />Cancel</AlertDialogCancel><AlertDialogAction variant="destructive" disabled={isClearing} onClick={event => { event.preventDefault(); void clearHistory() }}>{isClearing ? <LoadingSpinner /> : <Trash2Icon />}Clear logs</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
   </main>
 }
