@@ -221,7 +221,7 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
   await expect(page.getByText("No ungrouped models.")).toBeVisible()
   await expect(page.getByText("Repricing history")).toHaveCount(0)
   await page.getByRole("button", { name: "New group" }).click()
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Save group", exact: true })).toBeDisabled()
   await page.getByRole("button", { name: "Cancel" }).click()
 
   await page.goto("/dashboard/tools/catalog")
