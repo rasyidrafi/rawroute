@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react"
 import { standardReasoningEfforts } from "../../contracts/combo-reasoning"
-import { CanonicalModelPicker } from "./canonical-model-picker"
+import { CanonicalModelPicker, CanonicalPreviewSkeleton } from "./canonical-model-picker"
 import useSWR from "swr"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Button } from "@rawroute/ui/button"
@@ -35,10 +35,15 @@ function ModelEditorSkeleton({ model, onCancel }: { model: Model; onCancel: () =
       <TabsContent value="catalog" spacing="stack">
         {model.source !== "discovered" && <><div className="grid gap-4 sm:grid-cols-2">{field("Model name")}{field("Gateway model ID")}</div>{field("Upstream model ID")}</>}
         <div className="space-y-2"><div className="text-sm font-medium">Canonical upstream</div><div className="text-xs text-muted-foreground">Select a models.dev reference. Edit local rates in Pricing.</div><Skeleton className="h-12 w-full" /></div>
+        {model.catalogReference?.source === "models.dev" && <CanonicalPreviewSkeleton />}
       </TabsContent>
     </Tabs>
     <DialogFooter><Button variant="outline" onClick={onCancel}>Cancel</Button><Button disabled>Save</Button></DialogFooter>
   </div>
+}
+
+function linkedCatalogQuery(reference: Model["catalogReference"] | null, selected?: CanonicalModelSummary) {
+  return reference?.source === "models.dev" && reference.id !== selected?.id ? `/api/admin/model-pricing?${new URLSearchParams({ catalog: "models.dev", modelId: reference.id })}` : null
 }
 
 function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provider; detail?: ModelEditorDetail; onCancel: () => void; onSaved: () => Promise<void> }) {
@@ -54,12 +59,12 @@ function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provid
   const [pricing, setPricing] = useState(() => initialPricing(detail))
   const pricingOrigin = useRef<"none" | "prefill" | "edited">("none")
   const [selectedCatalog, setSelectedCatalog] = useState<CanonicalModelSummary>()
-  const { data: linkedCatalog } = useSWR<{ models: CanonicalModelSummary[] }>(reference?.source === "models.dev" ? `/api/admin/model-pricing?${new URLSearchParams({ catalog: "models.dev", modelId: reference.id })}` : null, fetcher)
+  const { data: linkedCatalog, isLoading: loadingPreview } = useSWR<{ models: CanonicalModelSummary[] }>(linkedCatalogQuery(reference, selectedCatalog), fetcher)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   return <form className="grid gap-4" onSubmit={event => void submitModelEditor(event, { provider, model, discovered, name, gateway, upstream, reference, reasoning, payload, pricing, ratesChanged: pricingOrigin.current === "edited" || pricingOrigin.current === "prefill" && isCompletePricing(pricing), apiPost, onSaved, setError, setPending })}><DialogHeader><DialogTitle>{model ? "Configure model" : "Add model"}</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader><Tabs defaultValue="catalog" spacing="comfortable"><TabsList><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="pricing">Pricing</TabsTrigger><TabsTrigger value="defaults">Request defaults</TabsTrigger></TabsList><TabsContent value="catalog" spacing="stack">
     <IdentityFields {...{ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix: provider.prefix }} />
-    <CanonicalModelPicker canonicalModel={reference ? (selectedCatalog?.id === reference.id ? selectedCatalog : linkedCatalog?.models[0]) ?? null : null} canonicalModelId={reference?.id || ""} setCanonicalModel={item => { setReference(item ? { id: item.id, source: "models.dev", name: item.name, provider: item.provider } : null); setSelectedCatalog(item ?? undefined); if (!item && pricingOrigin.current === "prefill") { setPricing(initialPricing(detail)); pricingOrigin.current = "none" } else if (item && !detail?.currentVersion && pricingOrigin.current !== "edited") { setPricing(item.pricingInput ? importCatalog(item.pricingInput, initialPricing(detail)) : initialPricing(detail)); pricingOrigin.current = item.pricingInput ? "prefill" : "none" } }} />
+    <CanonicalModelPicker linkedName={reference?.name} loadingPreview={loadingPreview} canonicalModel={reference ? (selectedCatalog?.id === reference.id ? selectedCatalog : linkedCatalog?.models[0]) ?? null : null} canonicalModelId={reference?.id || ""} setCanonicalModel={item => { setReference(item ? { id: item.id, source: "models.dev", name: item.name, provider: item.provider } : null); setSelectedCatalog(item ?? undefined); if (!item && pricingOrigin.current === "prefill") { setPricing(initialPricing(detail)); pricingOrigin.current = "none" } else if (item && !detail?.currentVersion && pricingOrigin.current !== "edited") { setPricing(item.pricingInput ? importCatalog(item.pricingInput, initialPricing(detail)) : initialPricing(detail)); pricingOrigin.current = item.pricingInput ? "prefill" : "none" } }} />
     </TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor draft={pricing} onChange={value => { setPricing(value); pricingOrigin.current = "edited" }} catalog={selectedCatalog?.id === reference?.id ? selectedCatalog : linkedCatalog?.models[0]} detail={detail} /></TabsContent><TabsContent value="defaults" spacing="stack"><ReasoningDefault reasoning={reasoning} setReasoning={setReasoning} /><FormField label="Additional request defaults (JSON)"><Textarea aria-label="Additional request defaults (JSON)" value={payload} onChange={event => setPayload(event.target.value)} placeholder="{}" /></FormField></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<DialogFooter><Button type="button" variant="outline" disabled={pending} onClick={onCancel}>Cancel</Button><Button type="submit" disabled={pending}>{pending ? "Saving…" : "Save"}</Button></DialogFooter></form>
 }
 

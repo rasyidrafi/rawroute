@@ -18,9 +18,23 @@ test("provider model configuration saves once and cancel does not write", async 
   const { model } = await added.json()
   await page.goto(`/dashboard/ai/providers/${providerId}`)
   let writes = 0
+  let releaseEditor!: () => void, releaseCatalog!: () => void
+  const editorWait = new Promise<void>(resolve => { releaseEditor = resolve })
+  const catalogWait = new Promise<void>(resolve => { releaseCatalog = resolve })
+  await page.route("**/api/admin/model-editor?**", async route => { await editorWait; await route.continue() }, { times: 1 })
+  await page.route("**/api/admin/model-pricing?*modelId=*", async route => { await catalogWait; await route.fulfill({ json: { models: [{ id: "vendor/full-id", name: "Linked model", provider: "vendor", contextLimit: 32000 }] } }) })
   page.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/api/admin/model-editor")) writes++ })
   await page.getByRole("button", { name: "Configure Editor model" }).click()
   const dialog = page.getByRole("dialog")
+  const skeleton = dialog.getByLabel("Loading linked model details")
+  try {
+    await expect(skeleton).toBeVisible()
+    releaseEditor()
+    await expect(dialog.getByRole("button", { name: /vendor\// })).toBeEnabled()
+    await expect(skeleton).toBeVisible()
+  } finally { releaseEditor(); releaseCatalog() }
+  await expect(dialog.getByText(/Context limit:/)).toBeVisible()
+  await expect(skeleton).toHaveCount(0)
   await dialog.getByRole("button", { name: /vendor\// }).click()
   await page.getByRole("option", { name: "Clear canonical link" }).click()
   await dialog.getByRole("button", { name: "Cancel" }).click()

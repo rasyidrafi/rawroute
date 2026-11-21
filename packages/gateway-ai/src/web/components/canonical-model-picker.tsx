@@ -10,9 +10,11 @@ import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Skeleton } from "@rawroute/ui/skeleton"
 import type { CanonicalModelSummary } from "../../contracts/domain"
 function formatCanonicalRate(v:number|undefined){return v==null?"Not provided":formatCost(v)}
-export function CanonicalModelPicker({ canonicalModel, canonicalModelId, setCanonicalModel }: {
+export function CanonicalModelPicker({ canonicalModel, canonicalModelId, linkedName, loadingPreview, setCanonicalModel }: {
   canonicalModel: CanonicalModelSummary | null
   canonicalModelId: string
+  linkedName?: string
+  loadingPreview?: boolean
   setCanonicalModel: (model: CanonicalModelSummary | null) => void
 }) {
   const { apiFetch } = useDashboardApi()
@@ -22,7 +24,7 @@ export function CanonicalModelPicker({ canonicalModel, canonicalModelId, setCano
       <div className="text-sm font-medium">Canonical upstream</div>
       <div className="text-xs text-muted-foreground">Select a models.dev reference. Edit local rates in Pricing.</div>
       <Popover open={catalog.open} onOpenChange={catalog.onOpenChange}>
-        <PopoverTrigger render={<Button variant="outline" size="picker" className="min-h-10 w-full justify-between text-left"><span className="min-w-0"><span className="block truncate font-medium">{canonicalModel?.name || canonicalModelId || "Select pricing reference model"}</span><span className="block truncate text-xs text-muted-foreground">{canonicalModel?.id || "Search model ID, name, or provider"}</span></span><ChevronsUpDownIcon className="size-4 shrink-0 opacity-50" /></Button>} />
+        <PopoverTrigger render={<Button variant="outline" size="picker" className="min-h-10 w-full justify-between text-left"><span className="min-w-0"><span className="block truncate font-medium">{canonicalModel?.name || linkedName || canonicalModelId || "Select pricing reference model"}</span><span className="block truncate text-xs text-muted-foreground">{canonicalModelId || "Search model ID, name, or provider"}</span></span><ChevronsUpDownIcon className="size-4 shrink-0 opacity-50" /></Button>} />
         <PopoverContent side="bottom" align="start" sideOffset={6} padding="none" className="w-(--anchor-width) min-w-0 max-w-[calc(100vw-2rem)] overflow-hidden">
           <div className="flex h-72 max-h-[calc(100vh-8rem)] min-h-0">
             <Command variant="embedded" className="min-h-0 flex-1" shouldFilter={false}>
@@ -36,7 +38,15 @@ export function CanonicalModelPicker({ canonicalModel, canonicalModelId, setCano
         </PopoverContent>
       </Popover>
     </div>
-    {canonicalModel && <CanonicalModelPreview model={canonicalModel} />}
+    {canonicalModel ? <CanonicalModelPreview model={canonicalModel} /> : loadingPreview ? <CanonicalPreviewSkeleton /> : null}
+  </div>
+}
+
+export function CanonicalPreviewSkeleton() {
+  return <div className="rounded-lg border bg-muted/20 p-3" aria-busy="true" aria-label="Loading linked model details">
+    <div className="flex items-start justify-between gap-3"><div className="grid gap-1"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-40" /></div><Skeleton className="h-5 w-16" /></div>
+    <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">{["Input", "Output", "Cache read", "Cache creation"].map(label => <div key={label} className="text-xs text-muted-foreground">{label}<Skeleton className="h-4 w-12" /></div>)}</div>
+    <Skeleton className="mt-2 h-4 w-40" />
   </div>
 }
 
