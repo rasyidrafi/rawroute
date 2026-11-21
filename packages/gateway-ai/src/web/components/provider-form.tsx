@@ -116,7 +116,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
         </div>}
         <details className="rounded-md border bg-background">
           <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium"><BracesIcon className="size-4" />Static headers (JSON){Object.keys(provider?.headers || {}).length > 0 && <span className="text-xs font-normal text-muted-foreground">Configured</span>}<ChevronDownIcon className="ml-auto size-4" /></summary>
-          <div className="border-t p-3"><Textarea name="headers" defaultValue={JSON.stringify(provider?.headers || {}, null, 2)} variant="code" /></div>
+          <div className="border-t p-3"><Textarea name="headers" placeholder='{"X-Client-Name": "rawroute"}' defaultValue={JSON.stringify(provider?.headers || {}, null, 2)} variant="code" /></div>
         </details>
       </div>
       <DialogFooter><FormSubmitButton pending={pending} idleLabel={provider ? "Update provider" : "Save provider"} pendingLabel={provider ? "Updating provider..." : "Saving provider..."} /></DialogFooter>

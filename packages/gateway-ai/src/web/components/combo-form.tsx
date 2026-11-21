@@ -209,7 +209,7 @@ function MemberPolicyEditor({ panelId, member, effortOptions, protocol, payloadD
 
       <details className="rounded-md border bg-background" open={Boolean(payloadError)}>
         <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium"><BracesIcon className="size-4" />Custom payload{member.customPayload && <span className="text-xs font-normal text-muted-foreground">Configured</span>}<ChevronDownIcon className="ml-auto size-4" /></summary>
-        <div className="grid gap-2 border-t p-3"><Textarea aria-label={`Custom payload for ${member.modelId}`} value={payloadDraft} onChange={(event) => onPayloadChange(event.target.value)} variant="code"
+        <div className="grid gap-2 border-t p-3"><Textarea aria-label={`Custom payload for ${member.modelId}`} placeholder='{"temperature": 0.3}' value={payloadDraft} onChange={(event) => onPayloadChange(event.target.value)} variant="code"
                 className="min-h-32" spellCheck={false} /><div className="flex flex-wrap items-center justify-between gap-2"><p className={payloadError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{payloadError || `Protected: ${protectedComboPayloadFields.join(", ")}. Nested objects merge; arrays and values replace.`}</p><div className="flex gap-2"><Button type="button" size="sm" variant="ghost" onClick={() => onPayloadChange("{}")}>Clear</Button><Button type="button" size="sm" variant="outline" onClick={onFormatPayload}>Format JSON</Button></div></div></div>
       </details>
       {member.validation?.message && configured && <p className="text-xs text-muted-foreground">{member.validation.message}</p>}

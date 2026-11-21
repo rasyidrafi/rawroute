@@ -37,13 +37,13 @@ export function ProviderApiKeyForm({ providers, apiKey, onSave }: { providers: P
     </DialogHeader>
     <div className="grid gap-4 py-4">
       <FormField label="Provider">
-        {scopedProvider ? <><Input value={scopedProvider.name} readOnly variant="muted" /><input type="hidden" name="providerId" value={scopedProvider.id} /></> : <Select name="providerId" defaultValue={apiKey?.providerId || providers[0]?.id} itemToStringLabel={(value) => providers.find((provider) => provider.id === value)?.name || String(value)}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}</SelectContent></Select>}
+        {scopedProvider ? <><Input value={scopedProvider.name} readOnly variant="muted" /><input type="hidden" name="providerId" value={scopedProvider.id} /></> : <Select name="providerId" defaultValue={apiKey?.providerId || providers[0]?.id} itemToStringLabel={(value) => providers.find((provider) => provider.id === value)?.name || String(value)}><SelectTrigger className="w-full"><SelectValue placeholder="Select a provider" /></SelectTrigger><SelectContent>{providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}</SelectContent></Select>}
       </FormField>
       <FormField label="Key name"><Input name="name" defaultValue={apiKey?.name} maxLength={80} placeholder="Production key A" required /></FormField>
       <FormField label="API key"><Input name="key" type="password" autoComplete="off" placeholder={apiKey ? "Leave blank to keep the current key" : "Enter upstream API key"} required={!apiKey} /></FormField>
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormField label="Requests / minute (local limit)"><Input name="rpmLimit" type="number" min={1} step={1} defaultValue={apiKey?.rpmLimit ?? ""} /></FormField>
-        <FormField label="Concurrency (local limit)"><Input name="maxConcurrency" type="number" min={1} step={1} defaultValue={apiKey?.maxConcurrency ?? ""} /></FormField>
+        <FormField label="Requests / minute (local limit)"><Input name="rpmLimit" placeholder="No local limit" type="number" min={1} step={1} defaultValue={apiKey?.rpmLimit ?? ""} /></FormField>
+        <FormField label="Concurrency (local limit)"><Input name="maxConcurrency" placeholder="No local limit" type="number" min={1} step={1} defaultValue={apiKey?.maxConcurrency ?? ""} /></FormField>
       </div>
       <p className="text-xs text-muted-foreground">Leave blank for no local limit. Limits and session affinity are local to this RawRoute process; RPM counts and session routing reset on restart. Sessions reuse an available key; otherwise routing favors current load, with key order breaking ties. These limits do not change your provider quota.</p>
     </div>
