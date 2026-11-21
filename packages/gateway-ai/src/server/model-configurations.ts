@@ -4,9 +4,9 @@ import { isMemoryBackend } from "@rawroute/platform/server/storage-config"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 
 import { cleanReasoningEffort, normalizeModelDefaultPayload } from "../contracts/combo-reasoning"
-import type { Model } from "../contracts/domain"
+import { protocolPaths, type Model } from "../contracts/domain"
 import type { ModelConfigurationPatch, ModelConfigurationTarget, ModelEditorIdentity, ReviewedModelConfiguration } from "../contracts/model-editor"
-import { activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
+import { prepareRepricingTargets, stageRepricingJob, repricingCommitted, activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
 import { bumpRoutingRevision, commitMemoryModelConfigurations, invalidateRoutingCaches, memoryModelConfiguration, memoryModelRoutingReferences, memoryProviderConfiguration, modelInTransaction, modelRoutingReferencesInTransaction, prepareMemoryModelIdentity, providerInTransaction, sqliteUpsertModelInTransaction, stageModelConfiguration } from "./store"
 import { gatewayModelId } from "./model-identifiers"
 import { memoryModelHasActiveShare, modelHasActiveShareInTransaction } from "./model-shares"
@@ -22,8 +22,12 @@ function keys(value: Record<string, unknown>, allowed: string[]) {
 
 function normalizePatch(patch: ModelConfigurationPatch): ModelConfigurationPatch {
   if (!object(patch)) throw new Error("Model configuration is required.")
-  keys(patch, ["catalogReference", "requestDefaults", "pricing"])
+  keys(patch, ["catalogReference", "requestDefaults", "pricing", "protocolOverride"])
   const result: ModelConfigurationPatch = {}
+  if (patch.protocolOverride !== undefined) {
+    if (patch.protocolOverride !== null && (typeof patch.protocolOverride !== "string" || !Object.hasOwn(protocolPaths, patch.protocolOverride))) throw new Error("Invalid upstream protocol.")
+    result.protocolOverride = patch.protocolOverride as ModelConfigurationPatch["protocolOverride"]
+  }
   if (patch.catalogReference !== undefined) {
     const reference = patch.catalogReference
     if (reference === null) result.catalogReference = null
@@ -65,6 +69,8 @@ function normalizePatch(patch: ModelConfigurationPatch): ModelConfigurationPatch
 
 function applyPatch(model: Model, patch: ModelConfigurationPatch): Model {
   const next = { ...model }
+  if (patch.protocolOverride === null) delete next.protocolOverride
+  else if (patch.protocolOverride) next.protocolOverride = patch.protocolOverride
   if (patch.catalogReference !== undefined) {
     if (patch.catalogReference === null) delete next.catalogReference
     else next.catalogReference = patch.catalogReference
@@ -105,26 +111,32 @@ function normalizeIdentity(identity: ModelEditorIdentity, prefix: string, existi
 }
 
 /** Add or edit identity and configuration in a single commit. */
-export async function saveModelEditor(providerId: string, modelId: string | undefined, identity: ModelEditorIdentity, input: ModelConfigurationPatch) {
+export async function saveModelEditor(providerId: string, modelId: string | undefined, identity: ModelEditorIdentity, input: ModelConfigurationPatch, repriceFromVersion?: string | null) {
   const workspaceId = currentWorkspaceId()
   if (typeof providerId !== "string" || !providerId || modelId !== undefined && (typeof modelId !== "string" || !modelId)) throw new Error("Model target is invalid.")
   const patch = normalizePatch(input)
+  if (repriceFromVersion !== undefined && (!modelId || !patch.pricing || repriceFromVersion !== null && typeof repriceFromVersion !== "string")) throw new Error("Select a model and change its pricing first.")
+  const job = repriceFromVersion !== undefined && modelId ? await prepareRepricingTargets(modelId) : undefined
   const audit = { action: "config.update", resource: "model", result: "success", workspaceId } as const
   if (isMemoryBackend()) {
     const provider = memoryProviderConfiguration(providerId)
     if (!provider) throw new Error("Provider is missing.")
     const existing = modelId ? memoryModelConfiguration(providerId, modelId) : undefined
     if (modelId && !existing) throw new Error("Local model not found.")
+    if (provider.prefix === "codex" && patch.protocolOverride) throw new Error("Codex manages its upstream protocol.")
     const normalized = normalizeIdentity(identity, provider.prefix, existing)
     if (existing && normalized.gatewayModelId && normalized.gatewayModelId !== existing.gatewayModelId && (memoryModelRoutingReferences(existing) || memoryModelHasActiveShare(existing.id))) throw new Error("Remove this model from aliases, fallback routes and shared workspaces before changing its gateway ID.")
     const prepared = prepareMemoryModelIdentity(providerId, { ...normalized, originalId: modelId })
     const model = applyPatch(prepared.model, patch)
     const versions = patch.pricing ? prepareMemoryModelPricing([{ modelId: model.id, ...patch.pricing }]) : []
+    if (job && (activeMemoryModelPricingId(model.id) !== repriceFromVersion || !versions[0])) throw new Error("Pricing is unchanged or was updated since this editor opened.")
+    if (job) stageRepricingJob(model.id, versions[0].id, job)
     prepared.commit(model)
     commitMemoryModelPricing(versions)
     appendMemoryAudit(audit)
     invalidateRoutingCaches()
     modelPricingCommitted()
+    if (job) repricingCommitted()
     return model
   }
   return getSqliteDatabase().runTransaction(async transaction => {
@@ -132,15 +144,21 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
     if (!provider) throw new Error("Provider is missing.")
     const existing = modelId ? await modelInTransaction(transaction, providerId, modelId) : undefined
     if (modelId && !existing) throw new Error("Local model not found.")
+    if (provider.prefix === "codex" && patch.protocolOverride) throw new Error("Codex manages its upstream protocol.")
     const normalized = normalizeIdentity(identity, provider.prefix, existing)
     if (existing && normalized.gatewayModelId && normalized.gatewayModelId !== existing.gatewayModelId && ((await modelRoutingReferencesInTransaction(transaction, existing)) || (await modelHasActiveShareInTransaction(transaction, existing.id)))) throw new Error("Remove this model from aliases, fallback routes and shared workspaces before changing its gateway ID.")
     const saved = await sqliteUpsertModelInTransaction(transaction, providerId, { ...normalized, originalId: modelId })
     const model = applyPatch(saved, patch)
     stageModelConfiguration(transaction, model)
-    if (patch.pricing) await saveChangedModelPricingInTransaction(transaction, { modelId: model.id, ...patch.pricing }, model.id)
+    if (job && await activeModelPricingIdInTransaction(transaction, model.id) !== repriceFromVersion) throw new Error("Pricing changed since this editor opened.")
+    const version = patch.pricing && await saveChangedModelPricingInTransaction(transaction, { modelId: model.id, ...patch.pricing }, model.id)
+    if (job) {
+      if (!version) throw new Error("Change pricing before repricing history.")
+      stageRepricingJob(model.id, version.id, job, transaction)
+    }
     stageAudit(transaction, audit)
     return model
-  }, () => { invalidateRoutingCaches(); modelPricingCommitted() })
+  }, () => { invalidateRoutingCaches(); modelPricingCommitted(); if (job) repricingCommitted() })
 }
 
 /** Apply one reviewed patch to existing local model documents, atomically. */
@@ -174,6 +192,7 @@ function checkReviewedState(model: Model, versionId: string | null, expected: Re
 }
 
 async function saveConfigurations(targets: ModelConfigurationTarget[], patches: ModelConfigurationPatch[], expected?: ReviewedModelConfiguration["expected"][]) {
+  if (patches.some(patch => patch.protocolOverride !== undefined)) throw new Error("Edit upstream protocol on an individual model.")
   const workspaceId = currentWorkspaceId()
   if (!Array.isArray(targets) || !targets.length) throw new Error("Select at least one model.")
   const seen = new Set<string>()

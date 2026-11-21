@@ -39,8 +39,8 @@ export async function POST(request: Request) {
       if (keys.some(key => !["targets", "patch"].includes(key))) throw new Error("Unexpected model editor field.")
       return Response.json({ models: await saveModelConfigurations(body.targets, body.patch) })
     }
-    if (keys.some(key => !["providerId", "modelId", "identity", "patch"].includes(key))) throw new Error("Unexpected model editor field.")
-    return Response.json({ model: await saveModelEditor(body.providerId, body.modelId, body.identity, body.patch) })
+    if (keys.some(key => !["providerId", "modelId", "identity", "patch", "repriceFromVersion"].includes(key))) throw new Error("Unexpected model editor field.")
+    return Response.json({ model: await saveModelEditor(body.providerId, body.modelId, body.identity, body.patch, body.repriceFromVersion) })
   } catch (error) {
     return jsonError(error instanceof Error ? error.message : "Unable to save model.", 400)
   }

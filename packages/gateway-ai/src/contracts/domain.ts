@@ -59,6 +59,7 @@ export type ProviderApiKeyInput = Omit<Partial<ProviderApiKey>, "rpmLimit" | "ma
 export type ModelSource = "custom" | "discovered"
 
 export interface Model {
+  protocolOverride?: Protocol
   id: string
   providerId: string
   // The user-facing model name used by gateway requests; `id` is the document ID.

@@ -808,19 +808,32 @@ export async function createModelRepricingJob(modelId: string, versionId: string
   if (!modelId || !versionId) throw new Error("Model and pricing version are required.")
   if (!(await listModels()).some(model => model.id === modelId)) throw new Error("Local model not found.")
   if (!(await listModelPricingVersions(modelId)).some(version => version.id === versionId)) throw new Error("Model pricing version not found.")
+  const prepared = await prepareRepricingTargets(modelId)
+  if (isMemory()) stageRepricingJob(modelId, versionId, prepared)
+  else await db().runTransaction(async tx => { stageRepricingJob(modelId, versionId, prepared, tx) })
+  repricingCommitted()
+  return (await getPricingJob(prepared.id))!
+}
+
+export async function prepareRepricingTargets(modelId: string) {
   const cutoff = new Date().toISOString()
   const { listUsageEvents } = await import("./analytics")
   const ownership = isMemory() ? new Set<string>() : new Set((await ownershipRef().where("modelId", "==", modelId).get()).docs.map(doc => doc.id))
   const targets: RepricingTarget[] = (await listUsageEvents(undefined, cutoff)).filter(event => (event.providerModelId === modelId || event.pricingModelId === modelId || ownership.has(event.id)) && event.sharedUsage?.role !== "consumer").map(event => ({ eventId: event.id, modelId, ...(ownership.has(event.id) ? { migrationProven: true } : {}) }))
-  const job: StoredPricingJob = { id: crypto.randomUUID(), modelId, groupId: "", versionId, status: "queued", totalEvents: targets.length, processedEvents: 0, repricingCheckpoint: 0, updatedAt: cutoff }
+  return { targets, cutoff, id: crypto.randomUUID() }
+}
+
+export function stageRepricingJob(modelId: string, versionId: string, prepared: Awaited<ReturnType<typeof prepareRepricingTargets>>, transaction?: Transaction) {
+  const { targets, cutoff, id } = prepared
+  const job: StoredPricingJob = { id, modelId, groupId: "", versionId, status: "queued", totalEvents: targets.length, processedEvents: 0, repricingCheckpoint: 0, updatedAt: cutoff }
   const manifest: RepricingManifest = { kind: "model", frozenTargets: targets, frozenVersions: [{ modelId, versionId }], frozenCutoff: cutoff }
-  if (isMemory()) { workspaceState().manifests.set(job.id, manifest); await writeJob(job) }
-  else {
-    await db().runTransaction(async transaction => { transaction.create(manifestsRef().doc(job.id), manifest); transaction.create(jobsRef().doc(job.id), job) })
-    invalidatePricingJobs()
-  }
+  if (transaction) { transaction.create(manifestsRef().doc(id), manifest); transaction.create(jobsRef().doc(id), job) }
+  else { workspaceState().manifests.set(id, manifest); workspaceState().jobs.set(id, job) }
+}
+
+export function repricingCommitted() {
+  invalidatePricingJobs()
   scheduleRepricingJobs()
-  return publicPricingJob(job)
 }
 
 function pendingRepricingJobs() {

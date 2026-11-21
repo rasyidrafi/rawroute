@@ -59,21 +59,22 @@ function modelNotFound(model: string): never {
 }
 
 async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders>>[number], target: Awaited<ReturnType<typeof listModels>>[number]) {
+  const protocol = provider.prefix === "codex" ? provider.protocol : target.protocolOverride ?? provider.protocol
   return {
     upstreamModel: target.upstreamModel || modelGatewayId(target),
-    upstreamProtocol: provider.protocol,
+    upstreamProtocol: protocol,
     pricingGatewayModelId: modelGatewayId(target),
     modelName: target.name.trim() || modelGatewayId(target),
     providerModelId: target.id,
     providerId: provider.id,
     providerName: provider.name,
     providerPrefix: provider.prefix,
-    promptCacheKey: provider.prefix === "codex" || provider.protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true,
-    reasoningSummaries: provider.protocol === "openai-responses" && provider.reasoningSummaries === true,
+    promptCacheKey: provider.prefix === "codex" || protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true,
+    reasoningSummaries: protocol === "openai-responses" && provider.reasoningSummaries === true,
     requestDefaults: target.requestDefaults,
     upstream: {
       baseUrl: provider.baseUrl,
-      protocol: provider.protocol,
+      protocol,
       authType: provider.authType,
       headers: provider.headers || {},
       apiKeys: await listProviderApiKeys(provider.id),

@@ -3,9 +3,10 @@ import { queryAudit } from "@rawroute/platform/server/audit"
 import { closeLocalDatabase, getDatabase } from "@rawroute/platform/server/database"
 import { runInWorkspace, runWithoutWorkspace } from "@rawroute/platform/server/workspace-context"
 
-import { saveModelConfigurations } from "../../packages/gateway-ai/src/server/model-configurations"
+import { saveModelConfigurations, saveModelEditor } from "../../packages/gateway-ai/src/server/model-configurations"
+import { resolveGatewayModel } from "../../packages/gateway-ai/src/server/gateway/model-resolution"
 import { createGatewayUsageEvent, getBudgetRequestState, getPricingForModel, resetAnalyticsForTests } from "../../packages/gateway-ai/src/server/analytics"
-import { getModelPricingGeneration, listModelPricingVersions } from "../../packages/gateway-ai/src/server/model-pricing"
+import { getModelPricingGeneration, listModelPricingVersions, listPricingJobs } from "../../packages/gateway-ai/src/server/model-pricing"
 import { _resetMemoryBackend, listProviderModels, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { testsInWorkspace } from "../helpers/workspace-test"
 
@@ -23,6 +24,29 @@ afterEach(async () => {
 })
 
 for (const backend of ["memory", "sqlite"] as const) describe(`${backend} model configuration transaction`, () => {
+  test("model protocol overrides are local and stale or failed repricing never commits a draft", async () => {
+    process.env.STORAGE_BACKEND = backend
+    if (backend === "sqlite") process.env.SQLITE_PATH = ":memory:"
+    const provider = await upsertProvider({ name: "Mixed", prefix: "mixed", baseUrl: "https://example.com/v1", protocol: "openai-chat", authType: "bearer" })
+    const model = await saveModelEditor(provider.id, undefined, { name: "First", gatewayModelId: "first", upstreamModel: "first" }, { protocolOverride: "openai-responses", pricing })
+    const sibling = await saveModelEditor(provider.id, undefined, { name: "Second", gatewayModelId: "second", upstreamModel: "second" }, {})
+    expect((await resolveGatewayModel(model.id)).upstream?.protocol).toBe("openai-responses")
+    expect((await resolveGatewayModel(sibling.id)).upstreamProtocol).toBe("openai-chat")
+    const [version] = await listModelPricingVersions(model.id)
+    const changed = { pricing: { ...pricing, rates: { ...rates, inputMicrosPerMillion: 7 } } }
+    await expect(saveModelEditor(provider.id, model.id, { name: "Wrong" }, changed, "stale")).rejects.toThrow()
+    await expect(saveModelEditor(provider.id, model.id, { name: "Wrong" }, { pricing }, version.id)).rejects.toThrow()
+    if (backend === "sqlite") {
+      getDatabase().run("CREATE TRIGGER reject_job BEFORE INSERT ON rawroute_documents WHEN NEW.collection_path LIKE '%modelPricingJobs' BEGIN SELECT RAISE(ABORT, 'job unavailable'); END")
+      try { await expect(saveModelEditor(provider.id, model.id, { name: "Wrong" }, changed, version.id)).rejects.toThrow("job unavailable") }
+      finally { getDatabase().run("DROP TRIGGER reject_job") }
+    }
+    expect((await listPricingJobs()).filter(job => job.modelId === model.id)).toHaveLength(0)
+    expect(await listModelPricingVersions(model.id)).toHaveLength(1)
+    expect((await listProviderModels(provider.id)).find(entry => entry.id === model.id)?.name).toBe("First")
+    await saveModelEditor(provider.id, model.id, {}, { protocolOverride: null })
+    expect((await resolveGatewayModel(model.id)).upstreamProtocol).toBe("openai-chat")
+  })
   test("editor pricing immediately controls estimates and measured spend independently", async () => {
     process.env.STORAGE_BACKEND = backend
     if (backend === "sqlite") process.env.SQLITE_PATH = ":memory:"

@@ -1,6 +1,7 @@
 import type { Model, ModelOwnedPricingVersion, ModelPricingGroup, PricingContextTier, PricingRates, PricingServiceTier, Provider } from "./domain"
 
 export interface ModelConfigurationPatch {
+  protocolOverride?: Model["protocolOverride"] | null
   catalogReference?: Model["catalogReference"] | null
   /** Omit to retain; null clears both. Within an object, omit a field to retain it, null clears it; an empty payload also clears payload. */
   requestDefaults?: { reasoning?: NonNullable<Model["requestDefaults"]>["reasoning"] | null; payload?: Record<string, unknown> | null } | null
@@ -21,6 +22,6 @@ export interface ModelEditorIdentity {
 export type ModelEditorSave =
   | { targets: ModelConfigurationTarget[]; patch: ModelConfigurationPatch }
   | { reviewedTargets: ReviewedModelConfiguration[] }
-  | { providerId: string; modelId?: string; identity: ModelEditorIdentity; patch: ModelConfigurationPatch }
+  | { providerId: string; modelId?: string; repriceFromVersion?: string | null; identity: ModelEditorIdentity; patch: ModelConfigurationPatch }
 export interface ModelEditorList { providers: Provider[]; models: Model[]; groups: ModelPricingGroup[]; prices: Record<string, Pick<PricingRates, "inputMicrosPerMillion" | "outputMicrosPerMillion">> }
 export interface ModelEditorDetail { model: Model; versions: ModelOwnedPricingVersion[]; currentVersion: ModelOwnedPricingVersion | null }
