@@ -13,7 +13,7 @@ export function ModelsToolbar({ children }: { children: ReactNode }) {
 export function ModelsTable({ children }: { children: ReactNode }) {
   return <Table aria-label="Models" scrollable={false} className="table-fixed"><TableColumns columns={[
     { id: "select", label: <span className="sr-only">Select</span>, className: "w-8" },
-    { id: "model", label: "Model" }, { id: "id", label: "Gateway ID", className: "hidden sm:table-cell" },
+    { id: "model", label: "Model", className: "sm:w-[30%]" }, { id: "id", label: "Gateway ID", className: "hidden sm:table-cell sm:w-[22%]" },
     { id: "price", label: <>Input / Output<span className="block text-xs font-normal text-muted-foreground">per 1M tokens</span></>, className: "hidden sm:table-cell" },
     { id: "actions", label: "Actions", className: "w-16 text-right sm:w-20" },
   ]} />{children}</Table>
@@ -29,16 +29,15 @@ function GatewayIdSkeleton() {
 }
 
 export function CombosTable({ children }: { children: ReactNode }) {
-  // The Model column includes the 2rem selection gutter from the Models table.
   return <Table aria-label="Combos" className="min-w-lg table-fixed"><TableColumns columns={[
-    { id: "model", label: "Model", className: "w-[calc((100%-7rem)/3+2rem)] pl-10" },
-    { id: "gateway", label: "Gateway ID" }, { id: "members", label: "Models / fallback order", className: "whitespace-normal" },
+    { id: "model", label: "Model", className: "w-[30%]" },
+    { id: "gateway", label: "Gateway ID", className: "w-[22%]" }, { id: "members", label: "Models / fallback order", className: "whitespace-normal" },
     { id: "actions", label: "Actions", className: "w-20 text-right" },
   ]} />{children}</Table>
 }
 
 export function CombosTableSkeleton() {
-  return <CombosTable><TableBody>{[0, 1].map(i => <TableRow key={i}><TableCell><div className="pl-8"><Skeleton className="h-4 w-2/3" /></div></TableCell><TableCell><GatewayIdSkeleton /></TableCell><TableCell><Skeleton className="h-3 w-3/4" /><Skeleton className="mt-1 h-3 w-1/2" /></TableCell><TableCell><div className="flex justify-end gap-1"><Skeleton className="size-7" /><Skeleton className="size-7" /></div></TableCell></TableRow>)}</TableBody></CombosTable>
+  return <CombosTable><TableBody>{[0, 1].map(i => <TableRow key={i}><TableCell><Skeleton className="h-4 w-2/3" /></TableCell><TableCell><GatewayIdSkeleton /></TableCell><TableCell><Skeleton className="h-3 w-3/4" /><Skeleton className="mt-1 h-3 w-1/2" /></TableCell><TableCell><div className="flex justify-end gap-1"><Skeleton className="size-7" /><Skeleton className="size-7" /></div></TableCell></TableRow>)}</TableBody></CombosTable>
 }
 
 export function ModelsTableSkeleton() {

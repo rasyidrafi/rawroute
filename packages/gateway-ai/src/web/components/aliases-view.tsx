@@ -100,7 +100,7 @@ export function AliasesView() {
           const visibleMembers = members.filter((member, index) => index < 3 || missingLocal(member))
           const hiddenCount = members.length - visibleMembers.length
           return <TableRow key={combo.id}>
-            <TableCell text="label" className="whitespace-normal wrap-anywhere"><span className="block pl-8">{combo.name || combo.combo}</span></TableCell>
+            <TableCell text="label" className="whitespace-normal wrap-anywhere">{combo.name || combo.combo}</TableCell>
             <TableCell><CopyableGatewayId id={combo.combo} /></TableCell>
             <TableCell><ol className="flex flex-col gap-1 text-xs">{visibleMembers.map((member, index) => <li key={member.modelId} className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="truncate font-mono">{member.modelId}</span>

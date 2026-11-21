@@ -104,6 +104,11 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await expect(dialog).toBeHidden()
   const comboTable = page.getByRole("table", { name: "Combos", exact: true })
   await expect(comboTable.getByRole("columnheader")).toHaveText(["Model", "Gateway ID", "Models / fallback order", "Actions"])
+  for (const [table, detail] of [["Combos", "Models / fallback order"], ["Models", "Input / Output"]]) {
+    const headers = page.getByRole("table", { name: table, exact: true })
+    const width = (name: string) => headers.getByRole("columnheader", { name }).evaluate(el => el.getBoundingClientRect().width)
+    expect(await width(detail)).toBeGreaterThan(await width("Gateway ID"))
+  }
   const cells = comboTable.getByRole("row").nth(1).getByRole("cell")
   await expect(cells.nth(0)).toHaveText("My Cool Model")
   await expect(cells.nth(1).getByRole("button", { name: "Copy gateway ID my-cool-model" })).toBeVisible()
