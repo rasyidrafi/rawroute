@@ -22,7 +22,7 @@ export function IntegrationDetailView({ integration }: { integration: Integratio
     <CardContent><ol className="list-decimal space-y-6 pl-6 marker:font-medium">
       <li><h3 className="font-medium">Get a workspace key</h3><div className="mt-2"><IntegrationKeyLink /></div></li>
       <li><h3 className="font-medium">Configure your provider</h3>
-        <p className="my-2 text-sm text-muted-foreground">Merge this example into <code>{guide.configPath}</code>. {guide.configHint} <Link className="underline" to={pagePaths.aliases}>Open Models & routing</Link></p>
+        <p className="my-2 text-sm text-muted-foreground">Merge this example into <code>{guide.configPath}</code>. {guide.configHint} <Link className="underline" to={pagePaths.aliases}>Open Model & Combos</Link></p>
         {config && <IntegrationSnippet {...config} />}
       </li>
       <li><h3 className="font-medium">Start {guide.name}</h3><p className="my-2 text-sm text-muted-foreground">{guide.launchHint}</p>{terminal && <IntegrationSnippet {...terminal} />}</li>

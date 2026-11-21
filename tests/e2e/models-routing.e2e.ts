@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-test("canonical routing page opens the model provider in a new tab", async ({ page }) => {
+test("canonical routing page opens the model provider in a new tab", async ({ page, context }) => {
   let login = await page.request.post("/api/auth/login", { data: { password: "123456" } })
   if (!login.ok()) login = await page.request.post("/api/auth/login", { data: { password: "private-password" } })
   expect(login.ok()).toBe(true)
@@ -12,11 +12,15 @@ test("canonical routing page opens the model provider in a new tab", async ({ pa
   const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name: "Routing model", gatewayModelId: "model", upstreamModel: "model" }, patch: {} } })
   expect(added.ok(), await added.text()).toBe(true)
   await page.goto("/dashboard/ai/routing")
-  await expect(page.getByRole("link", { name: "Models & routing" }).first()).toBeVisible()
+  await expect(page.getByRole("link", { name: "Model & Combos" }).first()).toBeVisible()
   await expect(page.getByText("Combos", { exact: true })).toBeVisible()
   const search = page.getByRole("textbox", { name: "Search models and providers" })
   const table = page.getByRole("table", { name: "Models", exact: true })
   await expect(table.locator("thead")).toHaveCount(1)
+  const copy = table.getByRole("button", { name: "Copy gateway ID routingeditor/model", exact: true })
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  await copy.click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("routingeditor/model")
   const group = table.locator("tbody").filter({ has: page.getByRole("link", { name: "Open provider for Routing model in a new tab" }) })
   await group.getByRole("checkbox", { name: /Routing model/ }).check()
   await group.locator("button[aria-expanded]").click()
@@ -34,7 +38,9 @@ test("canonical routing page opens the model provider in a new tab", async ({ pa
   await search.fill("Routing model")
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(table.getByRole("columnheader", { name: "Gateway ID" })).toHaveCount(0)
-  await expect(table.getByText(/routingeditor\/model · Not priced/)).toBeVisible()
+  await page.evaluate(() => navigator.clipboard.writeText(""))
+  await copy.click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("routingeditor/model")
   const [providerTab] = await Promise.all([page.waitForEvent("popup"), edit.click()])
   expect(new URL(providerTab.url()).pathname).toBe(`/dashboard/ai/providers/${providerId}`)
   expect(new URL(providerTab.url()).searchParams.get("modelId")).toBe((await added.json()).model.id)

@@ -1,10 +1,11 @@
+import { CopyableGatewayId } from "./copyable-gateway-id"
 import { Link } from "react-router"
 import { ArrowUpRightIcon, ChevronDownIcon, ChevronRightIcon, PencilIcon, PlusIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Button, buttonVariants } from "@rawroute/ui/button"
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@rawroute/ui/card"
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { Checkbox } from "@rawroute/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
 import { Input } from "@rawroute/ui/input"
@@ -13,7 +14,7 @@ import { TableBody, TableCell, TableHead, TableRow } from "@rawroute/ui/table"
 import type { Model, ModelPricingGroup } from "../../contracts/domain"
 import type { ModelEditorList } from "../../contracts/model-editor"
 import { formatCost } from "../../contracts/usage-display"
-import { modelsPerPage, ModelPagination, ModelsTable, ModelsToolbar } from "./routing-table-layout"
+import { modelsDescription, modelsPerPage, ModelPagination, ModelsTable, ModelsToolbar } from "./routing-table-layout"
 import { providerPagePath } from "../../contracts/pages"
 import { GroupMembershipPicker } from "./group-membership-picker"
 import { BulkModelEditor } from "./bulk-model-editor"
@@ -22,8 +23,8 @@ function ModelRow({ model, provider, price, checked, onSelect }: { model: Model;
   const id = model.gatewayModelId || model.id
   const rates = price ? `${formatCost(price.inputMicrosPerMillion)} / ${formatCost(price.outputMicrosPerMillion)}` : "Not priced"
   return <TableRow><TableCell><Checkbox aria-label={`Select ${provider} ${model.name}`} checked={checked} onCheckedChange={onSelect} /></TableCell>
-    <TableCell className="whitespace-normal wrap-anywhere"><span className="font-medium">{model.name}</span><div className="text-xs text-muted-foreground">{provider}</div><div className="text-xs text-muted-foreground sm:hidden">{id} · {rates}{price && " per 1M"}</div></TableCell>
-    <TableCell className="hidden whitespace-normal wrap-anywhere sm:table-cell">{id}</TableCell><TableCell className="hidden whitespace-normal sm:table-cell">{rates}</TableCell>
+    <TableCell className="whitespace-normal wrap-anywhere"><span className="font-medium">{model.name}</span><div className="text-xs text-muted-foreground">{provider}</div><div className="text-xs text-muted-foreground sm:hidden"><CopyableGatewayId id={id} />{rates}{price && " per 1M"}</div></TableCell>
+    <TableCell className="hidden whitespace-normal wrap-anywhere sm:table-cell"><CopyableGatewayId id={id} /></TableCell><TableCell className="hidden whitespace-normal sm:table-cell">{rates}</TableCell>
     <TableCell className="text-right"><Link className={buttonVariants({ size: "icon-sm", variant: "outline" })} aria-label={`Open provider for ${model.name} in a new tab`} title={`Open ${provider} in a new tab`} to={`${providerPagePath(model.providerId)}?${new URLSearchParams({ modelId: model.id })}`} target="_blank" rel="noopener noreferrer"><ArrowUpRightIcon /></Link></TableCell></TableRow>
 }
 
@@ -78,7 +79,7 @@ export function RoutingModels({ data, refresh }: { data: ModelEditorList; refres
   }
   const rows = (models: Model[]) => models.map(model => { const provider = providers.get(model.providerId); return provider && <ModelRow key={model.id} model={model} provider={provider.name} price={data.prices[model.id]} checked={bulkIds.has(model.id)} onSelect={() => setBulkSelected(current => bulkIds.has(model.id) ? current.filter(id => id !== model.id) : [...current, model.id])} /> })
   return <>
-    <Card><CardHeader><CardTitle>Models</CardTitle><CardAction><Button onClick={() => openGroup("new")}><PlusIcon />New group</Button></CardAction></CardHeader><CardContent><ModelsToolbar>
+    <Card><CardHeader><CardTitle>Models</CardTitle><CardDescription>{modelsDescription}</CardDescription><CardAction><Button onClick={() => openGroup("new")}><PlusIcon />New group</Button></CardAction></CardHeader><CardContent><ModelsToolbar>
       <Input aria-label="Search models and providers" placeholder="Search models and providers" value={search} onChange={event => { setSearch(event.target.value); setPage(0) }} />
       <Button variant="outline" disabled={data.models.filter(model => bulkIds.has(model.id)).length < 2} onClick={() => setBulkModels(data.models.filter(model => bulkIds.has(model.id)))}><PencilIcon />Edit selected ({bulkSelected.length})</Button>
     </ModelsToolbar><ModelsTable>

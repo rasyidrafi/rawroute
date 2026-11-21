@@ -4,6 +4,8 @@ import type { ReactNode } from "react"
 import { Table, TableBody, TableCell, TableColumns, TableRow } from "@rawroute/ui/table"
 import { Skeleton } from "@rawroute/ui/skeleton"
 
+export const modelsDescription = "Organize models into groups, or open a model’s provider to edit its settings."
+
 export function ModelsToolbar({ children }: { children: ReactNode }) {
   return <div className="mb-4 flex flex-wrap items-center gap-2 [&_input]:w-full sm:[&_input]:max-w-sm">{children}</div>
 }
@@ -22,6 +24,10 @@ export function ModelPagination({ page = 0, total, onPage }: { page?: number; to
   return <nav aria-label="Model pagination" className="mt-4 flex flex-wrap items-center justify-between gap-2"><div className="text-xs text-muted-foreground" aria-live="polite">{total === undefined ? <Skeleton className="h-4 w-24" /> : total ? `${page * modelsPerPage + 1}–${Math.min(total, (page + 1) * modelsPerPage)} of ${total} models` : "0 models"}</div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={!page} onClick={() => onPage?.(page - 1)}><ChevronLeftIcon />Previous</Button><Button size="sm" variant="outline" disabled={!total || (page + 1) * modelsPerPage >= total} onClick={() => onPage?.(page + 1)}>Next<ChevronRightIcon /></Button></div></nav>
 }
 
+function GatewayIdSkeleton() {
+  return <div className="flex items-center justify-between gap-2"><Skeleton className="h-4 w-2/3" /><Skeleton className="size-7 shrink-0" /></div>
+}
+
 export function ModelsTableSkeleton() {
-  return <><ModelsTable><TableBody><TableRow variant="group"><TableCell colSpan={5}><Skeleton className="h-5 w-32" /></TableCell></TableRow>{[0, 1].map(i => <TableRow key={i}><TableCell><Skeleton className="size-4" /></TableCell><TableCell><Skeleton className="h-4 w-2/3" /><Skeleton className="mt-1 h-3 w-1/2" /><Skeleton className="mt-1 h-3 w-full sm:hidden" /></TableCell><TableCell className="hidden sm:table-cell"><Skeleton className="h-4 w-2/3" /></TableCell><TableCell className="hidden sm:table-cell"><Skeleton className="h-4 w-1/2" /></TableCell><TableCell><Skeleton className="ml-auto size-7" /></TableCell></TableRow>)}</TableBody></ModelsTable><ModelPagination /></>
+  return <><ModelsTable><TableBody><TableRow variant="group"><TableCell colSpan={5}><Skeleton className="h-5 w-32" /></TableCell></TableRow>{[0, 1].map(i => <TableRow key={i}><TableCell><Skeleton className="size-4" /></TableCell><TableCell><Skeleton className="h-4 w-2/3" /><Skeleton className="mt-1 h-3 w-1/2" /><div className="sm:hidden"><GatewayIdSkeleton /><Skeleton className="h-3 w-1/2" /></div></TableCell><TableCell className="hidden sm:table-cell"><GatewayIdSkeleton /></TableCell><TableCell className="hidden sm:table-cell"><Skeleton className="h-4 w-1/2" /></TableCell><TableCell><Skeleton className="ml-auto size-7" /></TableCell></TableRow>)}</TableBody></ModelsTable><ModelPagination /></>
 }

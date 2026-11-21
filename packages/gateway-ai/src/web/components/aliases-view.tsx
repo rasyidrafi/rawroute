@@ -1,3 +1,4 @@
+import { CopyableGatewayId } from "./copyable-gateway-id"
 import { useState } from "react"
 import { CopyIcon, ListOrderedIcon, PencilIcon, PlusIcon, Share2Icon, Trash2Icon } from "lucide-react"
 import useSWR from "swr"
@@ -99,7 +100,7 @@ export function AliasesView() {
           const visibleMembers = members.filter((member, index) => index < 3 || missingLocal(member))
           const hiddenCount = members.length - visibleMembers.length
           return <TableRow key={combo.id}>
-            <TableCell><div className="flex items-center justify-between gap-2"><span className="min-w-0 break-all font-mono text-xs font-medium">{combo.combo}</span><Button aria-label={`Copy gateway ID ${combo.combo}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(combo.combo, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
+            <TableCell><CopyableGatewayId id={combo.combo} /></TableCell>
             <TableCell>{combo.name}</TableCell>
             <TableCell><ol className="flex flex-col gap-1 text-xs">{visibleMembers.map((member, index) => <li key={member.modelId} className="flex min-w-0 items-center gap-2">
               <span className="truncate font-mono">{member.modelId}</span>

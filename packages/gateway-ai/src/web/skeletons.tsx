@@ -1,5 +1,5 @@
 import { HistoryCard } from "./components/provider-repricing-history"
-import { ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
+import { modelsDescription, ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
 import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PencilIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
@@ -32,7 +32,7 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
   const content = {
     "endpoint-key": <EndpointKeySkeleton />,
     "providers": <ProvidersSkeleton />,
-    "aliases": <><LoadingCard title="Models" action={<Button disabled><PlusIcon />New group</Button>}><ModelsToolbar><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled><PencilIcon />Edit selected (0)</Button></ModelsToolbar><ModelsTableSkeleton /></LoadingCard><AliasesSkeleton /></>,
+    "aliases": <><LoadingCard title="Models" description={modelsDescription} action={<Button disabled><PlusIcon />New group</Button>}><ModelsToolbar><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled><PencilIcon />Edit selected (0)</Button></ModelsToolbar><ModelsTableSkeleton /></LoadingCard><AliasesSkeleton /></>,
     "provider-detail": <ProviderDetailSkeleton codex={false} />,
     "codex-detail": <ProviderDetailSkeleton codex />,
     "budgets": <BudgetsSkeleton />,

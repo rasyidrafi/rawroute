@@ -90,7 +90,7 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await authenticate(page)
   await seedProviderAndModel(page)
   await page.goto("/dashboard/ai/routing")
-  await expect(page.getByRole("link", { name: "Models & routing" })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Model & Combos" })).toBeVisible()
   await expect(page.getByText("No combos yet.", { exact: false })).toBeVisible()
 
   await page.getByRole("button", { name: "Add combo" }).click()
