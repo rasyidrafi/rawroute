@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react"
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable"
-import { BoxesIcon, BracesIcon, ChevronDownIcon, GripVerticalIcon, PlusIcon, SearchIcon, TestTube2Icon, Trash2Icon, XIcon } from "lucide-react"
+import { BoxesIcon, ChevronDownIcon, GripVerticalIcon, PlusIcon, SearchIcon, TestTube2Icon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
@@ -14,7 +14,7 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@raw
 import { EmptyState } from "@rawroute/ui/empty-state"
 import { Input } from "@rawroute/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
-import { Textarea } from "@rawroute/ui/textarea"
+import { AdditionalPayload } from "./additional-payload"
 import { comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, protectedComboPayloadFields } from "../../contracts/combo-reasoning"
 import { cn } from "@rawroute/ui/utils"
 import type { ComboMember, Model, ModelCombo, SharedModelView } from "../../contracts/domain"
@@ -43,24 +43,23 @@ type MemberCardProps = {
   onRemove: () => void
   onUpdate: (update: (member: ComboMember) => ComboMember) => void
   onPayloadChange: (value: string) => void
-  onFormatPayload: () => void
   onTest: () => void
 }
 
-function SortableMemberCard({ member, index, open, policy, payloadDraft, payloadError, testing, onToggle, onRemove, onUpdate, onPayloadChange, onFormatPayload, onTest }: MemberCardProps) {
+function SortableMemberCard({ member, index, open, policy, payloadDraft, payloadError, testing, onToggle, onRemove, onUpdate, onPayloadChange, onTest }: MemberCardProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: member.modelId })
   const mode = member.reasoning?.mode || "provider-default"
   const panelId = `combo-member-${index}`
   const configured = memberIsConfigured(member, mode)
 
-  return <div ref={setNodeRef} style={{ "--sort-transform": transform ? `translateY(${transform.y}px)` : "none", "--sort-transition": transition } as React.CSSProperties} className={cn("sortable-member rounded-lg border bg-background shadow-sm", isDragging && "relative z-20 shadow-lg ring-2 ring-ring/30")}>
+  return <div ref={setNodeRef} style={{ "--sort-transform": transform ? `translateY(${transform.y}px)` : "none", "--sort-transition": transition } as React.CSSProperties} className={cn("sortable-member rounded-lg border", isDragging && "relative z-20 shadow-lg ring-2 ring-ring/30")}>
     <div className="flex min-h-12 items-center gap-2 px-2 py-2 sm:px-3">
       <Button {...attributes} {...listeners} type="button" size="icon-sm" variant="muted-ghost" className="cursor-grab touch-none active:cursor-grabbing" aria-label={`Drag ${member.modelId} to reorder`}><GripVerticalIcon /></Button>
       <span className="w-5 shrink-0 text-center text-xs tabular-nums text-muted-foreground">{index + 1}</span>
       <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={open} aria-controls={panelId} onClick={onToggle}>
         <span className="min-w-0 truncate font-mono text-xs font-semibold">{member.modelId}</span>
         {mode === "override" && <Badge variant="outline">{member.reasoning?.effort}</Badge>}
-        {member.serviceTier && member.serviceTier !== "provider-default" && <Badge variant="outline">{member.serviceTier}</Badge>}
+        {member.serviceTier && member.serviceTier !== "provider-default" && <Badge variant="outline">{member.serviceTier.replace(/^tier:/, "")}</Badge>}
         {member.customPayload && <Badge variant="outline">Custom</Badge>}
         {!configured && <span className="hidden text-xs text-muted-foreground sm:inline">No overrides</span>}
         {configured && <ValidationWarning validation={member.validation} />}
@@ -69,7 +68,7 @@ function SortableMemberCard({ member, index, open, policy, payloadDraft, payload
       <Button type="button" size="icon-sm" variant="ghost" aria-label={`Remove ${member.modelId}`} onClick={onRemove}><Trash2Icon /></Button>
     </div>
 
-    {open && <MemberPolicyEditor panelId={panelId} member={member} policy={policy} payloadDraft={payloadDraft} payloadError={payloadError} testing={testing} onUpdate={onUpdate} onPayloadChange={onPayloadChange} onFormatPayload={onFormatPayload} onTest={onTest} />}
+    {open && <MemberPolicyEditor panelId={panelId} member={member} policy={policy} payloadDraft={payloadDraft} payloadError={payloadError} testing={testing} onUpdate={onUpdate} onPayloadChange={onPayloadChange} onTest={onTest} />}
   </div>
 }
 
@@ -138,11 +137,6 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
     }
   }
 
-  function formatCustomPayload(modelId: string) {
-    try { updateCustomPayload(modelId, JSON.stringify(JSON.parse(payloadDrafts[modelId] || "{}"), null, 2)) }
-    catch { setPayloadErrors((current) => ({ ...current, [modelId]: "Custom payload is not valid JSON." })) }
-  }
-
   function reorderMembers(event: DragEndEvent) {
     if (!event.over || event.active.id === event.over.id) return
     setMembers((current) => {
@@ -183,7 +177,7 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
       {members.length > 1 && <p className="text-xs text-muted-foreground">Drag to reorder.</p>}
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={reorderMembers}>
         <SortableContext items={members.map((member) => member.modelId)} strategy={verticalListSortingStrategy}>
-          <div className="grid gap-2">{members.map((member, index) => <SortableMemberCard key={member.modelId} member={member} index={index} open={openMembers.has(member.modelId)} policy={targetById.get(member.modelId)} payloadDraft={payloadDrafts[member.modelId] ?? JSON.stringify(member.customPayload || {}, null, 2)} payloadError={payloadErrors[member.modelId]} testing={testing.has(member.modelId)} onToggle={() => toggleMember(member.modelId)} onRemove={() => removeMember(member.modelId)} onUpdate={(update) => updateMember(member.modelId, update)} onPayloadChange={(value) => updateCustomPayload(member.modelId, value)} onFormatPayload={() => formatCustomPayload(member.modelId)} onTest={() => void testMember(member.modelId)} />)}{!members.length && <EmptyState title="No models selected" description="Choose a model above, then add it. One model creates an alias; additional models provide fallback." icon={BoxesIcon} variant="compact" treatment="embedded" />}</div>
+          <div className="grid gap-2">{members.map((member, index) => <SortableMemberCard key={member.modelId} member={member} index={index} open={openMembers.has(member.modelId)} policy={targetById.get(member.modelId)} payloadDraft={payloadDrafts[member.modelId] ?? JSON.stringify(member.customPayload || {}, null, 2)} payloadError={payloadErrors[member.modelId]} testing={testing.has(member.modelId)} onToggle={() => toggleMember(member.modelId)} onRemove={() => removeMember(member.modelId)} onUpdate={(update) => updateMember(member.modelId, update)} onPayloadChange={(value) => updateCustomPayload(member.modelId, value)} onTest={() => void testMember(member.modelId)} />)}{!members.length && <EmptyState title="No models selected" description="Choose a model above, then add it. One model creates an alias; additional models provide fallback." icon={BoxesIcon} variant="compact" treatment="embedded" />}</div>
         </SortableContext>
       </DndContext>
     </div>
@@ -191,16 +185,12 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
   </form>
 }
 
-function MemberPolicyEditor({ panelId, member, policy, payloadDraft, payloadError, testing, onUpdate, onPayloadChange, onFormatPayload, onTest }: Pick<MemberCardProps, "member" | "policy" | "payloadDraft" | "payloadError" | "testing" | "onUpdate" | "onPayloadChange" | "onFormatPayload" | "onTest"> & { panelId: string }) {
+function MemberPolicyEditor({ panelId, member, policy, payloadDraft, payloadError, testing, onUpdate, onPayloadChange, onTest }: Pick<MemberCardProps, "member" | "policy" | "payloadDraft" | "payloadError" | "testing" | "onUpdate" | "onPayloadChange" | "onTest"> & { panelId: string }) {
   const mode = member.reasoning?.mode || "provider-default"
   const configured = memberIsConfigured(member, mode)
-  return <div id={panelId} className="grid gap-3 border-t bg-muted/10 p-3 sm:p-4">
+  return <div id={panelId} className="grid gap-3 border-t p-3 sm:p-4">
       <RequestPolicyFields combo reasoning={member.reasoning} tier={member.serviceTier} tiers={policy?.tiers||[]} modelEffort={policy?.modelEffort} modelTier={policy?.modelTier} onReasoning={reasoning=>onUpdate(m=>({...m,reasoning}))} onTier={serviceTier=>onUpdate(m=>({...m,serviceTier}))}/>
-      <details className="rounded-md border bg-background" open={Boolean(payloadError)}>
-        <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium"><BracesIcon className="size-4" />Additional payload{member.customPayload && <span className="text-xs font-normal text-muted-foreground">Configured</span>}<ChevronDownIcon className="ml-auto size-4" /></summary>
-        <div className="grid gap-2 border-t p-3"><Textarea aria-label={`Custom payload for ${member.modelId}`} placeholder='{"temperature": 0.3}' value={payloadDraft} onChange={(event) => onPayloadChange(event.target.value)} variant="code"
-                className="min-h-32" spellCheck={false} /><div className="flex flex-wrap items-center justify-between gap-2"><p className={payloadError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{payloadError || `Protected: ${protectedComboPayloadFields.join(", ")}. Nested objects merge; arrays and values replace.`}</p><div className="flex gap-2"><Button type="button" size="sm" variant="ghost" onClick={() => onPayloadChange("{}")}><XIcon />Clear</Button><Button type="button" size="sm" variant="outline" onClick={onFormatPayload}><BracesIcon />Format JSON</Button></div></div></div>
-      </details>
+      <AdditionalPayload label={`Custom payload for ${member.modelId}`} value={payloadDraft} onChange={onPayloadChange} error={payloadError} hint={`Protected: ${protectedComboPayloadFields.join(", ")}. Nested objects merge; arrays and values replace.`} />
       <div className="flex justify-end"><Button type="button" variant="outline" disabled={Boolean(payloadError)||testing} onClick={onTest}>{testing?<LoadingSpinner/>:<TestTube2Icon/>}Test model</Button></div>
       {member.validation?.message && configured && <p className="text-xs text-muted-foreground">{member.validation.message}</p>}
     </div>

@@ -44,6 +44,14 @@ describe("combo reasoning policies", () => {
     expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "provider-default" } }).reasoningPolicy).toBeUndefined()
   })
 
+  test("literal tier identifiers are distinct from policy modes", () => {
+    for (const tier of ["inherit", "provider-default"]) {
+      expect(applyComboMemberPolicy({}, { modelId: "p/a", serviceTier: `tier:${tier}` }, "flex").serviceTierOverride).toBe(tier)
+    }
+    expect(applyComboMemberPolicy({}, { modelId: "p/a", serviceTier: "inherit" }, "flex").serviceTierOverride).toBeUndefined()
+    expect(applyComboMemberPolicy({}, { modelId: "p/a", serviceTier: "provider-default" }, "flex").serviceTierOverride).toBe("flex")
+  })
+
   test("combo Fast override replaces client and custom tier fields", () => {
     expect(applyComboMemberPolicy({ service_tier: "flex", speed: "standard", extra_body: { service_tier: "flex" } }, {
       modelId: "p/a",

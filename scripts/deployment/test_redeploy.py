@@ -307,6 +307,23 @@ class TransactionTests(unittest.TestCase):
     def test_migration_interruption_restores_before_old_start(self):
         self.migration_failure(True)
 
+    def test_schema_helper_interruption_is_removed_before_restore(self):
+        original_run = self.runner.run
+        def run(*args, **kwargs):
+            if args[:2] == ("docker", "run") and "migrations/request-log-groups.js" in args:
+                name = args[args.index("--name") + 1]
+                label = args[args.index("--label") + 1].split("=", 1)[1]
+                self.runner.containers[name] = {"Id": name, "Name": "/" + name,
+                    "Config": {"Labels": {r.LABEL: label}}, "State": {"Running": True}}
+                r.interrupted(r.signal.SIGTERM, None)
+            return original_run(*args, **kwargs)
+        self.runner.run = run
+        with patch.object(r, "convert_schemas", usage_upgrade.convert_schemas):
+            self.assertEqual(r.run_transaction(self.deployment), 1)
+        self.assert_recovered()
+        self.assertNotIn(self.deployment.m["helper"], self.runner.containers)
+        self.assertIn(("docker", "rm", "--force", self.deployment.m["helper"]), self.runner.calls)
+
     def test_migrated_data_restored_when_candidate_never_starts(self):
         def migrate(deployment, *_):
             deployment.save(data_may_changed=True, phase="migration-intent")

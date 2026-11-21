@@ -42,6 +42,16 @@ for (const backend of ["memory", "sqlite"] as const) test(`${backend}: editor HT
   const added = await call(owner.id, { providerId: provider.id, identity: { name: "First", gatewayModelId: "first", upstreamModel: "first" }, patch: { catalogReference: { id: "vendor/full-id", source: "models.dev" }, requestDefaults: { payload: { temperature: 0.3 } }, pricing } })
   expect(added.status).toBe(200)
   const first = (await added.json() as { model: Model }).model
+  const tierResponse = await call(owner.id, { providerId: provider.id, identity: { name: "Tier model", gatewayModelId: "tier-model", upstreamModel: "tier-model" }, patch: {} })
+  const tierModel = (await tierResponse.json() as { model: Model }).model
+  for (const tier of ["inherit", "provider-default"]) {
+    const configured = { ...pricing, serviceTiers: [{ serviceTier: tier, ...pricing.rates, contextTiers: [] }] }
+    const saved = await call(owner.id, { providerId: provider.id, modelId: tierModel.id, identity: {}, patch: { pricing: configured, requestDefaults: { serviceTier: tier } } })
+    expect(saved.status).toBe(200)
+    expect((await saved.json() as { model: Model }).model.requestDefaults?.serviceTier).toBe(tier)
+  }
+  expect((await call(owner.id, { providerId: provider.id, modelId: tierModel.id, identity: {}, patch: { pricing, requestDefaults: { serviceTier: null } } })).status).toBe(200)
+  await runInWorkspace(owner, async () => { const { deleteModel } = await import("../../packages/gateway-ai/src/server/store"); await deleteModel(provider.id, tierModel.id) })
   const secondResponse = await call(owner.id, { providerId: provider.id, identity: { name: "Second", gatewayModelId: "second", upstreamModel: "second" }, patch: {} })
   expect(secondResponse.status).toBe(200)
   const second = (await secondResponse.json() as { model: Model }).model

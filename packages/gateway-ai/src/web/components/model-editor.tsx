@@ -12,7 +12,7 @@ import { Input } from "@rawroute/ui/input"
 import { FormField } from "@rawroute/ui/resource-feedback"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@rawroute/ui/tabs"
-import { Textarea } from "@rawroute/ui/textarea"
+import { AdditionalPayload } from "./additional-payload"
 import {protocolLabels,protocolPaths,type Protocol} from "../../contracts/domain"
 import type { CanonicalModelSummary, Model, Provider } from "../../contracts/domain"
 import type { ModelEditorDetail, ModelEditorSave } from "../../contracts/model-editor"
@@ -61,7 +61,7 @@ function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provid
   const [upstream, setUpstream] = useState(model?.upstreamModel || "")
   const [reference, setReference] = useState(model?.catalogReference || null)
   const [reasoning, setReasoning] = useState(model?.requestDefaults?.reasoning ?? null)
-  const [tier,setTier]=useState(model?.requestDefaults?.serviceTier||"inherit")
+  const [tier,setTier]=useState(model?.requestDefaults?.serviceTier ? `tier:${model.requestDefaults.serviceTier}` : "inherit")
   const [payload, setPayload] = useState(model?.requestDefaults?.payload ? JSON.stringify(model.requestDefaults.payload, null, 2) : "")
   const {pricing,setDraft,selectCatalog,pricingOrigin,catalog,loadingPreview} = usePricingSelection(detail,reference,setReference)
   const [pending, setPending] = useState(false)
@@ -73,7 +73,7 @@ function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provid
     <IdentityFields {...{ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix: provider.prefix }} />
     {provider.prefix !== 'codex' && <ProtocolField value={protocol} inherited={provider.protocol} onChange={setProtocol}/>}
     <CanonicalModelPicker linkedName={reference?.name} loadingPreview={loadingPreview} canonicalModel={catalog ?? null} canonicalModelId={reference?.id || ""} setCanonicalModel={selectCatalog} />
-    </TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor effective={effective} reference={reference ? `${reference.source} · ${reference.id}` : undefined} loading={loadingPreview} draft={pricing} onChange={setDraft} catalog={catalog} /></TabsContent><TabsContent value="defaults" spacing="stack"><div className="grid gap-3 rounded-lg border bg-muted/10 p-3"><RequestPolicyFields reasoning={reasoning} tier={tier} tiers={pricing.serviceTiers.map(t=>t.serviceTier)} onReasoning={setReasoning} onTier={setTier}/><details className="rounded-md border bg-background"><summary className="cursor-pointer px-3 py-2 text-sm font-medium">Additional payload</summary><div className="p-3"><Textarea aria-label="Additional request defaults (JSON)" value={payload} onChange={event=>setPayload(event.target.value)} placeholder='{"temperature": 0.3}'/></div></details><ModelTest model={model} reasoning={reasoning} tier={tier} payload={payload}/></div></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<EditorActions existing={Boolean(model)} changed={changed} pricing={pricing} pending={pending} onCancel={onCancel} reprice={()=>void submit(true)}/></form>
+    </TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor effective={effective} reference={reference ? `${reference.source} · ${reference.id}` : undefined} loading={loadingPreview} draft={pricing} onChange={setDraft} catalog={catalog} /></TabsContent><TabsContent value="defaults" spacing="stack"><div className="grid gap-3 rounded-lg border p-3"><RequestPolicyFields reasoning={reasoning} tier={tier} tiers={pricing.serviceTiers.map(t=>t.serviceTier)} onReasoning={setReasoning} onTier={v=>setTier(v === 'inherit' ? v : `tier:${v.replace(/^tier:/, '')}`)}/><AdditionalPayload label="Additional request defaults (JSON)" value={payload} onChange={setPayload} hint="Defaults fill fields omitted by the client." /><ModelTest model={model} reasoning={reasoning} tier={tier} payload={payload}/></div></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<EditorActions existing={Boolean(model)} changed={changed} pricing={pricing} pending={pending} onCancel={onCancel} reprice={()=>void submit(true)}/></form>
 }
 
 function ModelTest({model,reasoning,tier,payload}:{model?:Model;reasoning:NonNullable<Model['requestDefaults']>['reasoning']|null;tier:string;payload:string}) {
@@ -112,7 +112,7 @@ async function submitModelEditor({ protocol, repriceFromVersion, provider, model
       let parsed: unknown = null
       if (payload.trim()) { try { parsed = JSON.parse(payload) } catch { throw new Error("Enter valid JSON for request defaults.") } }
       if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) throw new Error("Request defaults must be a JSON object.")
-      const patch: ModelEditorSave & { providerId: string } = { providerId: provider.id, repriceFromVersion, ...(model ? { modelId: model.id } : {}), identity: discovered ? {} : { name, gatewayModelId: `${provider.prefix}/${gateway}`, upstreamModel: upstream }, patch: {protocolOverride:protocol==="inherit"?null:protocol, catalogReference: reference, requestDefaults: { reasoning, serviceTier:tier==="inherit"?null:tier, payload: parsed as Record<string, unknown> | null } } }
+      const patch: ModelEditorSave & { providerId: string } = { providerId: provider.id, repriceFromVersion, ...(model ? { modelId: model.id } : {}), identity: discovered ? {} : { name, gatewayModelId: `${provider.prefix}/${gateway}`, upstreamModel: upstream }, patch: {protocolOverride:protocol==="inherit"?null:protocol, catalogReference: reference, requestDefaults: { reasoning, serviceTier:tier==="inherit"?null:tier.replace(/^tier:/, ""), payload: parsed as Record<string, unknown> | null } } }
       if (ratesChanged) {
         validatePricingDraft(pricing)
         patch.patch.pricing = pricing

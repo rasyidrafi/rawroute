@@ -62,9 +62,14 @@ function useCanonicalModelCatalog(apiFetch: ReturnType<typeof useDashboardApi>["
 
   useEffect(() => {
     if (!open) return
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250)
+    if (search.trim() === debouncedSearch) return
+    const timer = setTimeout(() => {
+      setLoading(true)
+      setError(null)
+      setDebouncedSearch(search.trim())
+    }, 250)
     return () => clearTimeout(timer)
-  }, [open, search])
+  }, [open, search, debouncedSearch])
 
   useEffect(() => {
     if (!open) return
@@ -88,11 +93,9 @@ function useCanonicalModelCatalog(apiFetch: ReturnType<typeof useDashboardApi>["
 
   function onSearchChange(value: string) {
     setSearch(value)
-    setLoading(true)
-    setError(null)
   }
 
-  return { open, search, models, loading, error, onOpenChange, onSearchChange }
+  return { open, search, models, loading: loading || search.trim() !== debouncedSearch, error, onOpenChange, onSearchChange }
 }
 
 function CanonicalModelResults({ catalog, selectedModelId, onSelect }: { catalog: CanonicalModelCatalog; selectedModelId: string; onSelect: (model: CanonicalModelSummary) => void }) {

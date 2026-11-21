@@ -469,6 +469,27 @@ test("shutdown drains workspace coordinators even when no HTTP request remains a
   expect(await repo.getWorkspace(selected.id)).toBeUndefined()
 })
 
+test("shutdown drains an in-flight deletion recovery callback", async () => {
+  process.env.STORAGE_BACKEND = "sqlite"
+  const repo = repository([{ id: "cleanup", cleanup: async () => { throw new Error("cleanup failed") } }])
+  const selected = await workspace(repo, "Recovery drain")
+  await expect(repo.deleteWorkspace(selected.id, selected.name)).rejects.toThrow("cleanup failed")
+  const entered = deferred()
+  const gate = deferred()
+  const recovery = repo.runDeletionRecovery(selected.id, "cleanup", async () => {
+    entered.resolve()
+    await gate.promise
+  })
+  await entered.promise
+  let drained = false
+  const drain = drainWorkspaceDeletions().then(() => { drained = true })
+  await tick()
+  expect(drained).toBe(false)
+  gate.resolve()
+  await Promise.all([recovery, drain])
+  expect(drained).toBe(true)
+})
+
 test("concrete AI cleanup removes Codex OAuth account and pending login state", async () => {
   const repo = repository()
   const selected = await workspace(repo, "Codex cleanup")

@@ -28,7 +28,7 @@ function normalizedMembers(input: Partial<ModelCombo>) {
     const serviceTier = member.serviceTier
     if (!["provider-default", "override"].includes(mode)) throw new Error("Combo reasoning mode is invalid.")
     if (mode === "override" && !effort) throw new Error("Reasoning effort is required when override is enabled.")
-    if (member.serviceTier !== undefined && (typeof serviceTier !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(serviceTier))) throw new Error("Combo service tier is invalid.")
+    if (member.serviceTier !== undefined && (typeof serviceTier !== "string" || !/^(?:tier:)?[a-z][a-z0-9_-]{0,63}$/.test(serviceTier))) throw new Error("Combo service tier is invalid.")
     const customPayload = normalizeComboCustomPayload(member.customPayload)
     const sharedModelId = typeof member.sharedModelId === "string" ? member.sharedModelId.trim() : undefined
     return { modelId, ...(sharedModelId ? { sharedModelId } : {}), reasoning: { mode, ...(effort ? { effort } : {}) }, ...(serviceTier ? { serviceTier } : {}), ...(customPayload ? { customPayload } : {}), validation: member.validation }
@@ -75,14 +75,15 @@ async function validateCombo(input: Partial<ModelCombo> & { originalId?: string 
   const localModels = new Map(models.map(model => [model.gatewayModelId || model.id, model]))
   await Promise.all(members.map(async (member) => {
     let configured:string[]=[]
-    const explicitTier=member.serviceTier && !["provider-default","inherit"].includes(member.serviceTier) ? member.serviceTier:undefined
+    const explicitTier=member.serviceTier && !["provider-default","inherit"].includes(member.serviceTier) ? member.serviceTier.replace(/^tier:/, ""):undefined
+    const previous = combos.find(entry => entry.id === input.originalId)?.members.find(entry => entry.modelId === member.modelId && entry.sharedModelId === member.sharedModelId)
     if (member.sharedModelId) {
       const shared = await getSharedModelForRecipient(member.sharedModelId)
       if (!shared || (shared.status !== "active" && shared.status !== "paused") || shared.qualifiedModelId !== member.modelId) throw new Error("Shared model is no longer available.")
       configured=shared.configuredTiers||[]
     } else if (!availableModelIds.has(member.modelId)) throw new Error("One or more combo models are unavailable.")
     else if(explicitTier) configured=await configuredModelTiers(localModels.get(member.modelId)!.id)
-    if(explicitTier && !configured.includes(explicitTier)) throw new Error("Select a configured service tier.")
+    if(explicitTier && !configured.includes(explicitTier) && !(previous?.serviceTier === member.serviceTier && ["fast", "priority"].includes(explicitTier))) throw new Error("Select a configured service tier.")
   }))
   if (availableModelIds.has(combo) || combos.some((entry) => cleanAliasId(entry.combo) === combo && entry.id !== input.originalId)) throw new Error("Combo gateway ID is already in use.")
   const expectedLocalModels = members.filter(member => !member.sharedModelId).map(member => localModels.get(member.modelId)!)

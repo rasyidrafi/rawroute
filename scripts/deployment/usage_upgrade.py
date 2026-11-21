@@ -91,7 +91,8 @@ def convert_schemas(deployment, volume, catalog, *, production=True, preview_onl
         scratch = "rawroute-schema-preview-" + secrets.token_hex(12)
         d.runner.run("docker", "volume", "create", scratch, timeout=300)
         try:
-            d.runner.run("docker", "run", "--rm", "--network", "none", "--user", "0",
+            d.runner.run("docker", "run", "--rm", "--name", d.m["helper"], "--label",
+                         f"local.rawroute.redeploy={d.m['transaction']}", "--network", "none", "--user", "0",
                          "--mount", f"type=volume,src={volume},dst=/src,volume-nocopy,readonly",
                          "--mount", f"type=volume,src={scratch},dst=/dst,volume-nocopy",
                          "--entrypoint", "sh", d.m["new_image"], "-ec", "cp -a /src/. /dst/", timeout=300)
@@ -100,7 +101,8 @@ def convert_schemas(deployment, volume, catalog, *, production=True, preview_onl
             d.runner.run("docker", "volume", "rm", scratch, timeout=300)
     for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing", "model-reasoning-capability", "request-policies"):
         def invoke(apply=False):
-            args = ["docker", "run", "--rm", "--network", "none", "--user", "0",
+            args = ["docker", "run", "--rm", "--name", d.m["helper"], "--label",
+                    f"local.rawroute.redeploy={d.m['transaction']}", "--network", "none", "--user", "0",
                     "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy",
                     "--entrypoint", "bun"]
             if name == "service-tier-pricing":

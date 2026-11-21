@@ -4,8 +4,11 @@ import { readFileSync } from "node:fs"
 test("combos expose copyable gateway IDs and shared models", () => {
   const view = readFileSync(new URL("../../packages/gateway-ai/src/web/components/aliases-view.tsx", import.meta.url), "utf8")
 
-  expect(view).toContain('id: "Gateway ID", label: "Gateway ID"')
-  expect(view).toContain('copy(combo.combo, "Gateway ID copied")')
+  const layout = readFileSync(new URL("../../packages/gateway-ai/src/web/components/routing-table-layout.tsx", import.meta.url), "utf8")
+  const copyControl = readFileSync(new URL("../../packages/gateway-ai/src/web/components/copyable-gateway-id.tsx", import.meta.url), "utf8")
+  expect(layout).toContain('id: "gateway", label: "Gateway ID"')
+  expect(view).toContain('<CopyableGatewayId id={combo.combo}')
+  expect(copyControl).toContain('copy(id, "Gateway ID copied")')
   expect(view).toContain('variant="outline"')
   expect(view).toContain('id: "Status", label: "Status"')
   expect(view).toContain("Shared Models")

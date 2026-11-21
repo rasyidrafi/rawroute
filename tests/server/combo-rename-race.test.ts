@@ -28,9 +28,9 @@ for (const backend of ["memory", "sqlite"] as const) test(`${backend}: combo sav
     const started = new Promise<void>(resolve => { probeStarted = resolve })
     const release = new Promise<void>(resolve => { releaseProbe = resolve })
     globalThis.fetch = Object.assign(async () => { probeStarted(); await release; return new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } }) }, { preconnect: originalFetch.preconnect })
-    const pending = saveCombo(new Request("http://localhost/api/admin/combos", { method: "POST", body: JSON.stringify({ combo: { combo: "race-combo", name: "Race", members: [{ modelId: "race/old", serviceTier: "fast" }] } }) }))
+    const pending = saveCombo(new Request("http://localhost/api/admin/combos", { method: "POST", body: JSON.stringify({ combo: { combo: "race-combo", name: "Race", members: [{ modelId: "race/old", reasoning: { mode: "override", effort: "high" } }] } }) }))
     try {
-      await started
+      await Promise.race([started, pending.then(response => { throw new Error(`Expected a pending probe; got HTTP ${response.status}`) })])
       const renamed = await saveEditor(new Request("http://localhost/api/admin/model-editor", { method: "POST", body: JSON.stringify({ providerId: provider.id, modelId: model.id, identity: { gatewayModelId: "new" }, patch: {} }) }))
       expect(renamed.status).toBe(200)
     } finally { releaseProbe() }

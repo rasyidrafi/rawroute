@@ -763,8 +763,8 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   }
   const defaultReasoning = resolved.requestDefaults?.reasoning
   const useDefaultReasoning = !resolved.reasoningPolicy && !hasReasoning(clientPayload) && !hasReasoning(converted)
-  if (forcedModelEffort) converted = applyReasoningOverride(converted, forcedModelEffort, upstream)
   converted = mergeComboCustomPayload(converted, resolved.customPayload)
+  if (forcedModelEffort) converted = applyReasoningOverride(converted, forcedModelEffort, upstream)
   converted = applyReasoningOverride(converted, resolved.reasoningEffort, upstream)
   converted = applyServiceTierOverride(converted, resolved.serviceTierOverride, upstream)
   converted.model = resolved.upstreamModel

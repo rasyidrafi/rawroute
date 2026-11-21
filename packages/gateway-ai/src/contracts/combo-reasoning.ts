@@ -144,7 +144,7 @@ export function applyComboMemberPolicy(payload: Record<string, unknown>, member:
   let customPayload = normalizeComboCustomPayload(member.customPayload)
   let merged = mergeComboCustomPayload(payload, customPayload)
   const selected=member.serviceTier ?? "provider-default"
-  const serviceTierOverride=selected === "provider-default" ? modelTier : selected === "inherit" ? undefined : selected
+  const serviceTierOverride=selected === "provider-default" ? modelTier : selected === "inherit" ? undefined : selected.startsWith("tier:") ? selected.slice(5) : selected
   if (serviceTierOverride) {
     merged = stripServiceTierFields(merged)
     if (customPayload) customPayload = stripServiceTierFields(customPayload)

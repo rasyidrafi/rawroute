@@ -45,7 +45,7 @@ class SchemaRehearsal(unittest.TestCase):
             dockerfile = temporary / "Dockerfile"
             dockerfile.write_text(f"FROM {os.environ['RAWROUTE_TEST_BASE_IMAGE']}\nCOPY --chown=bun:bun dist/ /app/dist/\n")
             shutil.copytree(root / "dist", temporary / "dist")
-            adapter = SimpleNamespace(runner=runner, m={"transaction": token, "new_image": image}, save=lambda **_: None)
+            adapter = SimpleNamespace(runner=runner, m={"transaction": token, "new_image": image, "helper": "schema-helper-" + token}, save=lambda **_: None)
             def volume_command(volume, program):
                 return run("docker", "run", "--rm", "--network", "none", "--user", "0", "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy", "--entrypoint", "bun", image, "-e", program).stdout.decode().strip()
             def copy_volume(src, dst):

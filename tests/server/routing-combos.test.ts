@@ -2,8 +2,9 @@ import "../../apps/console/src/server/composition"
 import { beforeEach, expect, test } from "bun:test"
 import { testsInWorkspace } from "../helpers/workspace-test"
 const workspaceTest = testsInWorkspace("routing-tests")
+import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { POST } from "../../packages/gateway-ai/src/server/routes/api/admin/combos/index"
-import { _resetMemoryBackend, listCombos, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
+import { _resetMemoryBackend, listCombos, upsertCombo, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { createWorkspace, listWorkspaces, resetWorkspacesForTests } from "../../packages/platform/src/server/runtime"
 import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
 import { listSharedModelsForRecipient, resetModelSharesForTests, setModelShareTargets } from "../../packages/gateway-ai/src/server/model-shares"
@@ -38,19 +39,41 @@ workspaceTest("one-model aliases can grow into fallback combos and reject empty 
   expect((await listCombos())[0].members).toHaveLength(2)
 })
 
-workspaceTest("saves and verifies a combo service-tier override", async () => {
+workspaceTest("preserves a legacy unconfigured tier on ordinary save without allowing new selections", async () => {
   const provider = await upsertProvider({ name: "Fast provider", prefix: "fast", baseUrl: "https://example.test/v1", protocol: "openai-chat", authType: "none", enabled: true })
   const model = await upsertModel(provider.id, { name: "Fast model", gatewayModelId: "fast/model", upstreamModel: "model", enabled: true })
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () => new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch
   try {
-    const response = await save([{ modelId: model.gatewayModelId, serviceTier: "fast" }])
+    expect((await save([{ modelId: model.gatewayModelId, serviceTier: "fast" }])).status).toBe(400)
+    const existing = await upsertCombo({ combo: "my-model", name: "My model", members: [{ modelId: model.gatewayModelId, serviceTier: "fast" }] })
+    const response = await save(existing.members, existing.id)
     expect(response.status).toBe(200)
     const { combo } = await response.json() as { combo: ModelCombo }
     expect(combo.members[0]).toMatchObject({ serviceTier: "fast", validation: { status: "verified" } })
+    const priority = await upsertCombo({ combo: "my-model", name: "My model", originalId: combo.id, members: [{ modelId: model.gatewayModelId, serviceTier: "priority" }] })
+    expect((await save(priority.members, priority.id)).status).toBe(200)
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+workspaceTest("configured tier names matching policy modes save and reach the provider", async () => {
+  const provider = await upsertProvider({ name: "Tiers", prefix: "tiers", baseUrl: "https://example.test/v1", protocol: "openai-chat", authType: "none", enabled: true })
+  const model = await upsertModel(provider.id, { name: "Model", gatewayModelId: "tiers/model", upstreamModel: "model", enabled: true })
+  const rates = { inputMicrosPerMillion: 1, outputMicrosPerMillion: 1, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
+  await saveModelPricingVersion({ modelId: model.id, rates, contextTiers: [], serviceTiers: ["inherit", "provider-default"].map(serviceTier => ({ serviceTier, ...rates, contextTiers: [] })) })
+  const originalFetch = globalThis.fetch
+  const sent: string[] = []
+  globalThis.fetch = (async (_input, init) => { sent.push(JSON.parse(String(init?.body)).service_tier); return new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } }) }) as typeof fetch
+  try {
+    for (const tier of ["inherit", "provider-default"]) {
+      const response = await save([{ modelId: model.gatewayModelId, serviceTier: `tier:${tier}` }], (await listCombos())[0]?.id)
+      expect(response.status).toBe(200)
+      expect(sent.at(-1)).toBe(tier)
+      expect((await listCombos())[0].members[0].serviceTier).toBe(`tier:${tier}`)
+    }
+  } finally { globalThis.fetch = originalFetch }
 })
 
 test("shared-only combos resolve and appear in the catalog only with an active recipient grant", async () => {

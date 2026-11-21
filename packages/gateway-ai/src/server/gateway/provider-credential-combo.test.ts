@@ -142,6 +142,12 @@ test("direct, alias, shared and member probe requests use saved owner defaults",
   expect(bodies[4]).toMatchObject({temperature:0.7,reasoning_effort:"custom",service_tier:"flex"})
   expect((await runInWorkspace(owner,()=>request(target.modelId))).status).toBe(200)
   expect(bodies[5]!.temperature).toBe(0.3)
+  for (const tier of ["inherit", "provider-default"]) {
+    expect((await runInWorkspace(recipient, () => testComboMemberPolicy({ modelId: target.modelId, sharedModelId: share!.id, serviceTier: `tier:${tier}` }))).status).toBe("verified")
+    expect(bodies.at(-1)!.service_tier).toBe(tier)
+    expect((await runInWorkspace(owner, () => testComboMemberPolicy({ modelId: target.modelId, serviceTier: `tier:${tier}` }, true))).status).toBe("verified")
+    expect(bodies.at(-1)!.service_tier).toBe(tier)
+  }
 })
 
 test("classifies original provider failures before conversion and tries combo alternatives", async () => {

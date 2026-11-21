@@ -72,7 +72,7 @@ class SchemaConversionTests(unittest.TestCase):
         from usage_upgrade import convert_schemas
         calls = []
         converted = set()
-        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"}, save=lambda **_: self.fail("production intent"))
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image", "helper": "test-helper"}, save=lambda **_: self.fail("production intent"))
         def run(*args, **_kwargs):
             calls.append(args)
             if "migrations/" in " ".join(args):
@@ -88,11 +88,14 @@ class SchemaConversionTests(unittest.TestCase):
         self.assertIn("src=source,dst=/src,volume-nocopy,readonly", " ".join(calls[1]))
         for call in calls[2:-1]:
             self.assertIn(f"src={scratch},dst=/data", " ".join(call))
+        for call in calls[1:-1]:
+            self.assertEqual(call[call.index("--name") + 1], "test-helper")
+            self.assertEqual(call[call.index("--label") + 1], "local.rawroute.redeploy=test")
 
     def test_preview_removes_copy_after_failure(self):
         from usage_upgrade import convert_schemas
         calls = []
-        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"})
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image", "helper": "test-helper"})
         def run(*args, **_kwargs):
             calls.append(args)
             if "cp -a /src/. /dst/" in args:
@@ -110,7 +113,7 @@ class SchemaConversionTests(unittest.TestCase):
                         {"required": True}, {"applied": True, "required": False}, {"required": False},
                         {"required": True}, {"applied": True, "required": False}, {"required": False},
                         {"required": True}, {"applied": True, "required": False}, {"required": False}, {"required": True}, {"applied": True, "required": False}, {"required": False}])
-        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"})
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image", "helper": "test-helper"})
         d.save = lambda **changes: d.m.update(changes)
         def run(*args, **_kwargs):
             calls.append(args)
@@ -119,6 +122,9 @@ class SchemaConversionTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, json.dumps(next(reports)).encode(), b"")
         d.runner = SimpleNamespace(run=run)
         convert_schemas(d, "volume", "/catalog")
+        for call in calls:
+            self.assertEqual(call[call.index("--name") + 1], "test-helper")
+            self.assertEqual(call[call.index("--label") + 1], "local.rawroute.redeploy=test")
         self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 5)
         self.assertIn("migrations/request-log-groups.js", calls[0])
         self.assertIn("migrations/service-tier-pricing.js", calls[3])
@@ -128,7 +134,7 @@ class SchemaConversionTests(unittest.TestCase):
     def test_failed_validation_does_not_succeed(self):
         from usage_upgrade import convert_schemas
         reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": True}])
-        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"}, save=lambda **_: None)
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image", "helper": "test-helper"}, save=lambda **_: None)
         d.runner = SimpleNamespace(run=lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(next(reports)).encode(), b""))
         with self.assertRaisesRegex(ValueError, "did not validate"):
             convert_schemas(d, "volume", "/catalog")
