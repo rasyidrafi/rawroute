@@ -1,4 +1,4 @@
-import { PencilIcon, PlusIcon, RefreshCwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
+import { ChevronDownIcon, ChevronRightIcon, PencilIcon, PlusIcon, RefreshCwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
 import { useState } from "react"
 import useSWR from "swr"
 import { toast } from "sonner"
@@ -9,22 +9,32 @@ import { Checkbox } from "@rawroute/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
 import { Input } from "@rawroute/ui/input"
 import { ConfirmAction } from "@rawroute/ui/resource-feedback"
-import { Table, TableBody, TableCell, TableColumns, TableRow } from "@rawroute/ui/table"
+import { TableBody, TableCell, TableHead, TableRow } from "@rawroute/ui/table"
 import type { Model, ModelPricingGroup, PricingJob } from "../../contracts/domain"
 import type { ModelEditorList } from "../../contracts/model-editor"
 import { formatCost } from "../../contracts/usage-display"
+import { ModelsTable, ModelsToolbar } from "./routing-table-layout"
 import { ModelEditor } from "./model-editor"
 import { BulkModelEditor } from "./bulk-model-editor"
 
 function ModelRow({ model, provider, price, checked, onSelect, onEdit }: { model: Model; provider: string; price: ModelEditorList["prices"][string] | undefined; checked: boolean; onSelect: () => void; onEdit: () => void }) {
-  return <TableRow><TableCell><Checkbox aria-label={`Select ${provider} ${model.name}`} checked={checked} onCheckedChange={onSelect} /></TableCell><TableCell>{model.name}<div className="text-xs text-muted-foreground">{provider}</div></TableCell><TableCell>{model.gatewayModelId || model.id}</TableCell><TableCell>{price ? `Input ${formatCost(price.inputMicrosPerMillion)} / 1M · Output ${formatCost(price.outputMicrosPerMillion)} / 1M` : "Not priced"}</TableCell><TableCell className="text-right"><Button size="icon-sm" variant="outline" aria-label={`Configure ${model.name}`} title={`Configure ${model.name}`} onClick={onEdit}><PencilIcon /></Button></TableCell></TableRow>
+  const id = model.gatewayModelId || model.id
+  const rates = price ? `${formatCost(price.inputMicrosPerMillion)} / ${formatCost(price.outputMicrosPerMillion)}` : "Not priced"
+  return <TableRow><TableCell><Checkbox aria-label={`Select ${provider} ${model.name}`} checked={checked} onCheckedChange={onSelect} /></TableCell>
+    <TableCell className="whitespace-normal wrap-anywhere"><span className="font-medium">{model.name}</span><div className="text-xs text-muted-foreground">{provider}</div><div className="text-xs text-muted-foreground sm:hidden">{id} · {rates}{price && " per 1M"}</div></TableCell>
+    <TableCell className="hidden whitespace-normal wrap-anywhere sm:table-cell">{id}</TableCell><TableCell className="hidden whitespace-normal sm:table-cell">{rates}</TableCell>
+    <TableCell className="text-right"><Button size="icon-sm" variant="outline" aria-label={`Configure ${model.name}`} title={`Configure ${model.name}`} onClick={onEdit}><PencilIcon /></Button></TableCell></TableRow>
 }
 
-function Ungrouped({ models, assigned, query, rows }: { models: Model[]; assigned: Set<string>; query: string; rows: (models: Model[]) => React.ReactNode }) {
-  if (query && !models.length) return <p className="text-sm text-muted-foreground">No matching models.</p>
-  const ungrouped = models.filter(model => !assigned.has(model.id))
-  if (query && !ungrouped.length) return null
-  return <section className="space-y-2"><h3 className="font-medium">Ungrouped</h3>{ungrouped.length ? rows(ungrouped) : <p className="text-sm text-muted-foreground">No ungrouped models.</p>}</section>
+function ModelGroup({ group, models, searching, rows, edit, remove }: { group?: ModelPricingGroup; models: Model[]; searching: boolean; rows: (models: Model[]) => React.ReactNode; edit: (group: ModelPricingGroup) => void; remove: (group: ModelPricingGroup) => Promise<boolean> }) {
+  const [collapsed, setCollapsed] = useState(false)
+  if (searching && !models.length) return null
+  const expanded = searching || !collapsed
+  const name = group?.name ?? "Ungrouped"
+  return <TableBody aria-label={name}><TableRow variant="group"><TableHead scope="rowgroup" colSpan={5}><div className="flex items-center justify-between gap-2">
+    <button type="button" className="flex min-w-0 items-center gap-2 py-2 text-left" aria-expanded={expanded} disabled={searching} onClick={() => setCollapsed(!collapsed)}>{expanded ? <ChevronDownIcon className="size-4 shrink-0" /> : <ChevronRightIcon className="size-4 shrink-0" />}<span className="whitespace-normal wrap-anywhere">{name}</span><span className="text-xs text-muted-foreground">{models.length}</span></button>
+    {group && <div className="flex shrink-0 gap-1"><Button size="icon-sm" variant="ghost" aria-label={`Edit group ${name}`} title={`Edit group ${name}`} onClick={() => edit(group)}><PencilIcon /></Button>{group.kind === "custom" && <ConfirmAction title={`Delete ${name}?`} description="Models and their prices are not affected." pending={false} onConfirm={() => remove(group)}><Trash2Icon /></ConfirmAction>}</div>}
+  </div></TableHead></TableRow>{expanded && (models.length ? rows(models) : <TableRow><TableCell colSpan={5} tone="muted">{group ? "No models in this group." : "No ungrouped models."}</TableCell></TableRow>)}</TableBody>
 }
 
 export function RoutingModels({ data, refresh }: { data: ModelEditorList; refresh: () => Promise<unknown> }) {
@@ -56,14 +66,16 @@ export function RoutingModels({ data, refresh }: { data: ModelEditorList; refres
     try { await apiPost("/api/admin/model-pricing", { action: "delete-group", groupId: item.id }); await refresh(); return true }
     catch (error) { toast.error(error instanceof Error ? error.message : "Unable to delete group"); return false }
   }
-  const rows = (models: Model[]) => <Table><TableColumns columns={[{ id: "select", label: "Select" }, { id: "model", label: "Model" }, { id: "id", label: "Gateway ID" }, { id: "price", label: "Current pricing" }, { id: "actions", label: "Actions", className: "text-right" }]} /><TableBody>{models.map(model => { const provider = providers.get(model.providerId); return provider && <ModelRow key={model.id} model={model} provider={provider.name} price={data.prices[model.id]} checked={bulkIds.has(model.id)} onSelect={() => setBulkSelected(current => bulkIds.has(model.id) ? current.filter(id => id !== model.id) : [...current, model.id])} onEdit={() => setEditing(model)} /> })}</TableBody></Table>
+  const rows = (models: Model[]) => models.map(model => { const provider = providers.get(model.providerId); return provider && <ModelRow key={model.id} model={model} provider={provider.name} price={data.prices[model.id]} checked={bulkIds.has(model.id)} onSelect={() => setBulkSelected(current => bulkIds.has(model.id) ? current.filter(id => id !== model.id) : [...current, model.id])} onEdit={() => setEditing(model)} /> })
   return <>
-    <Card><CardHeader><CardTitle>Models</CardTitle><CardAction><Button onClick={() => openGroup("new")}><PlusIcon />New group</Button></CardAction></CardHeader><CardContent><div className="space-y-6">
+    <Card><CardHeader><CardTitle>Models</CardTitle><CardAction><Button onClick={() => openGroup("new")}><PlusIcon />New group</Button></CardAction></CardHeader><CardContent><ModelsToolbar>
       <Input aria-label="Search models and providers" placeholder="Search models and providers" value={search} onChange={event => setSearch(event.target.value)} />
       <Button variant="outline" disabled={!bulkSelected.length} onClick={() => setBulkModels(data.models.filter(model => bulkIds.has(model.id)))}><PencilIcon />Edit selected ({bulkSelected.length})</Button>
-      {data.groups.filter(item => !query || visibleModels.some(model => item.memberModelIds.includes(model.id))).map(item => <section key={item.id} className="space-y-2"><div className="flex items-center justify-between gap-2"><h3 className="font-medium">{item.name}</h3><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => openGroup(item)}><PencilIcon />Edit group</Button>{item.kind === "custom" && <ConfirmAction title={`Delete ${item.name}?`} description="Models and their prices are not affected." pending={false} onConfirm={() => removeGroup(item)}><Trash2Icon /></ConfirmAction>}</div></div>{rows(visibleModels.filter(model => item.memberModelIds.includes(model.id)))}</section>)}
-      <Ungrouped models={visibleModels} assigned={assigned} query={query} rows={rows} />
-    </div></CardContent></Card>
+    </ModelsToolbar><ModelsTable>
+      {data.groups.map(group => <ModelGroup key={group.id} group={group} searching={Boolean(query)} models={visibleModels.filter(model => group.memberModelIds.includes(model.id))} rows={rows} edit={openGroup} remove={removeGroup} />)}
+      <ModelGroup searching={Boolean(query)} models={visibleModels.filter(model => !assigned.has(model.id))} rows={rows} edit={openGroup} remove={removeGroup} />
+      {query && !visibleModels.length && <TableBody><TableRow><TableCell colSpan={5}>No matching models.</TableCell></TableRow></TableBody>}
+    </ModelsTable></CardContent></Card>
     <Card><CardHeader><CardTitle>Repricing history</CardTitle></CardHeader><CardContent>{historyError ? <div role="alert" className="flex items-center gap-2 text-sm">Unable to load repricing history. <Button size="sm" variant="outline" onClick={() => void retryHistory()}><RefreshCwIcon />Retry</Button></div> : history?.jobs.length ? history.jobs.map(job => <div key={job.id} className="flex justify-between gap-2 text-sm"><span>{data.models.find(model => model.id === job.modelId)?.name || "Historical job"}</span><span>{job.status} {job.processedEvents}/{job.totalEvents}{job.error ? ` · ${job.error}` : ""}</span></div>) : <p className="text-sm text-muted-foreground">{history ? "No repricing history." : "Loading…"}</p>}</CardContent></Card>
     <Dialog open={Boolean(editing)} onOpenChange={open => { if (!open) setEditing(null) }}><DialogContent>{editing && providers.get(editing.providerId) && <ModelEditor key={editing.id} model={editing} provider={providers.get(editing.providerId)!} onCancel={() => setEditing(null)} onSaved={async () => { setEditing(null); await refresh() }} />}</DialogContent></Dialog>
     <Dialog open={Boolean(bulkModels)} onOpenChange={open => { if (!open) setBulkModels(null) }}><DialogContent>{bulkModels && <BulkModelEditor models={bulkModels} providers={data.providers} onCancel={() => setBulkModels(null)} onSaved={async () => { setBulkModels(null); setBulkSelected([]); await refresh() }} />}</DialogContent></Dialog>
