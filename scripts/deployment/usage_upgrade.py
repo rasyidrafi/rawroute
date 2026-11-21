@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 
 
 def convert(deployment, volume, prefix, timezone, report_name="usage", *, preview_only=False):
@@ -84,12 +85,23 @@ def convert_codex_credentials(deployment, volume, report_name="codex-credentials
 
 
 def convert_schemas(deployment, volume, catalog, *, production=True, preview_only=False):
-    """Preview and apply the two AI schema conversions against stopped data."""
+    """Convert in order; preview on a disposable copy so later plans see earlier conversions."""
     d = deployment
-    for name in ("request-log-groups", "service-tier-pricing"):
+    if preview_only:
+        scratch = "rawroute-schema-preview-" + secrets.token_hex(12)
+        d.runner.run("docker", "volume", "create", scratch, timeout=300)
+        try:
+            d.runner.run("docker", "run", "--rm", "--network", "none", "--user", "0",
+                         "--mount", f"type=volume,src={volume},dst=/src,volume-nocopy,readonly",
+                         "--mount", f"type=volume,src={scratch},dst=/dst,volume-nocopy",
+                         "--entrypoint", "sh", d.m["new_image"], "-ec", "cp -a /src/. /dst/", timeout=300)
+            return convert_schemas(d, scratch, catalog, production=False)
+        finally:
+            d.runner.run("docker", "volume", "rm", scratch, timeout=300)
+    for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing"):
         def invoke(apply=False):
             args = ["docker", "run", "--rm", "--network", "none", "--user", "0",
-                    "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy" + (",readonly" if preview_only else ""),
+                    "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy",
                     "--entrypoint", "bun"]
             if name == "service-tier-pricing":
                 args += ["--mount", f"type=bind,src={catalog},dst=/catalog.json,readonly"]
@@ -102,8 +114,6 @@ def convert_schemas(deployment, volume, catalog, *, production=True, preview_onl
             return json.loads(d.runner.run(*args, timeout=300).stdout)
 
         before = invoke()
-        if preview_only:
-            continue
         if before["required"]:
             if production:
                 d.save(data_may_changed=True, phase="migration-intent")

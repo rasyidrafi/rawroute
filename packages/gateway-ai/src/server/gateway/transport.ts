@@ -664,6 +664,104 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
       throw new ProtocolConversionError(error instanceof Error ? error.message : "This request cannot be converted to the selected provider protocol.")
     }
   }
+  // The converter may drop explicit nulls. Track client presence separately,
+  // including protocol spellings that map to different upstream fields.
+  const presence = structuredClone(clientPayload)
+  const markMapped = (source: string, target: string) => {
+    const sourcePath = source.split(".")
+    let current: unknown = clientPayload
+    for (const [index, part] of sourcePath.entries()) {
+      const object = objectValue(current)
+      if (!object) {
+        if (index > 0) break
+        return
+      }
+      if (!Object.hasOwn(object, part)) return
+      current = object[part]
+    }
+    const parts = target.split(".")
+    let object = presence
+    for (const part of parts.slice(0, -1)) {
+      if (Object.hasOwn(object, part) && !objectValue(object[part])) return
+      object = (object[part] ??= {}) as Record<string, unknown>
+    }
+    object[parts[parts.length - 1]!] = null
+  }
+  if (upstream === "openai-responses") {
+    for (const source of ["max_tokens", "max_completion_tokens"]) markMapped(source, "max_output_tokens")
+    if (client === "openai-chat") {
+      markMapped("response_format", "text.format")
+      markMapped("verbosity", "text.verbosity")
+    } else if (client === "anthropic-messages") {
+      markMapped("output_config.format", "text.format")
+      markMapped("system", "instructions")
+    }
+    if (client === "anthropic-messages") markMapped("tool_choice.disable_parallel_tool_use", "parallel_tool_calls")
+    if (client === "openai-chat") {
+      markMapped("functions", "tools")
+      markMapped("web_search_options", "tools")
+      markMapped("function_call", "tool_choice")
+      markMapped("top_logprobs", "include")
+      if (Array.isArray(clientPayload.messages) && clientPayload.messages.some(message => ["system", "developer"].includes(String(objectValue(message)?.role)))) presence.instructions = null
+    }
+  } else if (upstream === "openai-chat") {
+    markMapped(client === "openai-responses" ? "max_output_tokens" : "max_tokens", "max_completion_tokens")
+    if (client === "anthropic-messages") markMapped("stop_sequences", "stop")
+    if (client === "openai-responses") {
+      markMapped("text.format", "response_format")
+      markMapped("text.verbosity", "verbosity")
+    } else if (client === "anthropic-messages") markMapped("output_config.format", "response_format")
+    if (client === "anthropic-messages") {
+      markMapped("metadata.user_id", "user")
+      markMapped("tool_choice.disable_parallel_tool_use", "parallel_tool_calls")
+    }
+    if (client === "openai-responses") {
+      markMapped("include", "top_logprobs")
+      markMapped("tools", "web_search_options")
+    }
+    if (client === "anthropic-messages") markMapped("tools", "web_search_options")
+  } else {
+    for (const source of client === "openai-responses" ? ["max_output_tokens"] : ["max_tokens", "max_completion_tokens"]) markMapped(source, "max_tokens")
+    if (client === "openai-chat") markMapped("stop", "stop_sequences")
+    if (client === "openai-chat") markMapped("response_format", "output_config.format")
+    if (client === "openai-responses") markMapped("text.format", "output_config.format")
+    if (client === "openai-chat") markMapped("user", "metadata.user_id")
+    markMapped("parallel_tool_calls", "tool_choice")
+    if (client === "openai-responses") markMapped("instructions", "system")
+    if (client === "openai-chat") markMapped("web_search_options", "tools")
+    const messages = client === "openai-chat" ? clientPayload.messages : clientPayload.input
+    if (Array.isArray(messages) && messages.some(message => {
+      const item = objectValue(message)
+      return (item?.role === "system" || item?.role === "developer") && (client === "openai-chat" || !item.type || item.type === "message")
+    })) presence.system = null
+  }
+  const fillAbsent = (base: Record<string, unknown>, defaults: Record<string, unknown>, present: Record<string, unknown>) => {
+    for (const [key, value] of Object.entries(defaults)) {
+      const nested = objectValue(value)
+      const clientNested = objectValue(present[key])
+      if (Object.hasOwn(present, key) && !clientNested) continue
+      if (!Object.hasOwn(base, key) && !clientNested) base[key] = structuredClone(value)
+      else if (nested) {
+        const existing = objectValue(base[key])
+        if (existing) fillAbsent(existing, nested, clientNested || {})
+        else if (!Object.hasOwn(base, key)) {
+          const added: Record<string, unknown> = {}
+          fillAbsent(added, nested, clientNested || {})
+          if (Object.keys(added).length) base[key] = added
+        }
+      }
+    }
+  }
+  if (resolved.requestDefaults?.payload) fillAbsent(converted, resolved.requestDefaults.payload, presence)
+  const hasReasoning = (value: Record<string, unknown>): boolean => {
+    if (["reasoning", "reasoning_effort", "thinking", "thinking_config"].some(key => Object.hasOwn(value, key))) return true
+    if (Object.hasOwn(objectValue(value.output_config) || {}, "effort") || Object.hasOwn(objectValue(value.google) || {}, "thinking_config") || Object.hasOwn(objectValue(value.generationConfig) || {}, "thinkingConfig")) return true
+    const extra = objectValue(value.extra_body)
+    return extra ? hasReasoning(extra) : false
+  }
+  const defaultReasoning = resolved.requestDefaults?.reasoning
+  const useDefaultReasoning = !resolved.reasoningPolicy && !hasReasoning(clientPayload) && !hasReasoning(converted) && resolved.reasoningCapability?.mode !== "disabled"
+  if (useDefaultReasoning && defaultReasoning?.mode === "override") converted = applyReasoningOverride(converted, defaultReasoning.effort, upstream)
   converted = mergeComboCustomPayload(converted, resolved.customPayload)
   converted = applyReasoningOverride(converted, resolved.reasoningEffort, upstream)
   converted = applyServiceTierOverride(converted, resolved.serviceTierOverride, upstream)
@@ -676,9 +774,9 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
     resolved.reasoningSummaries &&
     resolved.reasoningCapability?.mode !== "disabled" &&
     !resolved.reasoningPolicy &&
+    !(useDefaultReasoning && defaultReasoning?.mode === "provider-default") &&
     !Object.hasOwn(converted, "reasoning") &&
-    !Object.hasOwn(clientPayload, "reasoning") &&
-    !Object.hasOwn(clientPayload, "reasoning_effort")
+    !hasReasoning(clientPayload)
   ) {
     converted.reasoning = { summary: "auto" }
   }

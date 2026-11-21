@@ -1,7 +1,8 @@
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
-import { PlusIcon, Clock3Icon, BoxesIcon, DollarSignIcon, KeyRoundIcon, LinkIcon, ListOrderedIcon, RouteIcon, Share2Icon, WalletCardsIcon, RefreshCwIcon } from "lucide-react"
+import { PlusIcon, Clock3Icon, BoxesIcon, KeyRoundIcon, LinkIcon, ListOrderedIcon, RouteIcon, Share2Icon, WalletCardsIcon, RefreshCwIcon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
+import { Input } from "@rawroute/ui/input"
 import { IntegrationsView } from "./components/integrations-view"
 import { IntegrationDetailView } from "./components/integrations/detail-view"
 import { Skeleton } from "@rawroute/ui/skeleton"
@@ -29,13 +30,12 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
   const content = {
     "endpoint-key": <EndpointKeySkeleton />,
     "providers": <ProvidersSkeleton />,
-    "aliases": <AliasesSkeleton />,
+    "aliases": <><LoadingCard title="Models" action={<Button disabled>New group</Button>}><div className="space-y-6"><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled>Edit selected (0)</Button><LoadingTable columns={["Select", "Model", "Gateway ID", "Current pricing", "Actions"]} /></div></LoadingCard><LoadingCard title="Repricing history"><Skeleton className="h-4 w-40" /></LoadingCard><AliasesSkeleton /></>,
     "provider-detail": <ProviderDetailSkeleton codex={false} />,
     "codex-detail": <ProviderDetailSkeleton codex />,
     "budgets": <BudgetsSkeleton />,
-    "model-pricing": <LoadingCard title={<><DollarSignIcon />Model pricing</>} description="Group compatible gateway models, version their rates, and optionally apply a replacement rate to all stored usage."><div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><div className="font-medium">Model groups</div><div className="text-sm text-muted-foreground">Fixed groups are refreshed from configured models; custom groups collect models you choose.</div></div><Skeleton className="h-8 w-36" /></div><LoadingTable columns={["Group", "Type", "Models", "Current pricing", ""]} /><div className="space-y-3 rounded-lg border p-4"><div className="font-medium">Repricing history</div><div className="text-sm text-muted-foreground">Replacing a current version recalculates historical events in the background.</div><Skeleton className="h-4 w-40" /></div></LoadingCard>,
   }
-  const normal = ["budgets", "model-pricing"].includes(variant)
+  const normal = ["budgets"].includes(variant)
   return <DashboardPage spacing={normal ? "normal" : "wide"} width="default" aria-busy="true" aria-label="Loading dashboard" data-slot="dashboard-content-skeleton" data-variant={variant}>
     {content[variant]}
   </DashboardPage>

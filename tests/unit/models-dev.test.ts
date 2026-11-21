@@ -22,11 +22,17 @@ describe("models.dev canonical catalog", () => {
       provider: "openai",
       family: "gpt",
       pricing: { inputMicrosPerMillion: 1_250_000, outputMicrosPerMillion: 10_000_000, cacheReadMicrosPerMillion: 125_000, cacheCreationMicrosPerMillion: 2_500_000 },
+      pricingInput: { pricing: { inputMicrosPerMillion: 1_250_000, outputMicrosPerMillion: 10_000_000, cacheReadMicrosPerMillion: 125_000, cacheCreationMicrosPerMillion: 2_500_000 }, contextTiers: [], serviceTiers: [] },
       contextLimit: 400000,
       contextTiers: [],
       serviceTiers: [],
       source: "models.dev",
     }])
+  })
+
+  test("preserves absent pricing rates separately from explicit zero rates", () => {
+    const [model] = buildModelsDevCanonicalModels({ provider: { models: { model: { cost: { text: { input: { price: 0 } } } } } } })
+    expect(model!.pricingInput).toEqual({ pricing: { inputMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
   })
 
   test("imports v2 context conditions with exact boundaries and inherited cache rates", () => {

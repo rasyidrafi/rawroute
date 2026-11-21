@@ -11,7 +11,7 @@ import { localCacheSetIfAbsent } from "@rawroute/platform/server/local-cache"
 import { listAliases, listApiKeys, listDeletedApiKeyNames, listIndexedApiKeyNames, listModels } from "./store"
 import { listCodexAccounts } from "./codex/oauth"
 import { getCodexUsageForAccount } from "./codex/usage"
-import { getModelPricingGeneration, getPricingForModelAt as getModernPricingForModelAt, getPricingJob, listPricingGroups, listPricingVersions, resetModelPricingForTests, updatePricingJob } from "./model-pricing"
+import { getModelPricingGeneration, getModelOwnedPricingAt as getModernPricingForModelAt, listModelPricingVersions, listPricingGroups, resetModelPricingForTests } from "./model-pricing"
 import { calculateCostMicros, normalizeUsageMetrics, type UsageMetrics } from "./usage-metrics"
 import { selectServiceTierPricing } from "./service-tier-pricing"
 import { requestServiceTier, serviceTierProfile } from "../contracts/service-tier"
@@ -19,7 +19,7 @@ import { isOpenAiCodexModel, predictPayloadCalibratedCost, type PayloadUsageSamp
 import { addZonedDays, addZonedMonths, formatAppTrendBucket, getAppTimeZone, mondayInAppTimeZone, startOfZonedDay, startOfZonedMonth, startOfZonedYear, startOfZonedHour, zonedDateStringToDate } from "@rawroute/platform/server/timezone"
 import { recordLog } from "./logging"
 import { listSharedModelsForRecipient } from "./model-shares"
-import type { BudgetBeyondLimitsSettings, BudgetBypassSession, BudgetUnlimitedSettings, BudgetWindow, BudgetWindowAnchor, DashboardPayload, DashboardQuery, GatewayKeyBudget, ModelPricingVersion, UsageEvent } from "../contracts/domain"
+import type { BudgetBeyondLimitsSettings, BudgetBypassSession, BudgetUnlimitedSettings, BudgetWindow, BudgetWindowAnchor, DashboardPayload, DashboardQuery, GatewayKeyBudget, ModelOwnedPricingVersion, ModelPricingVersion, UsageEvent } from "../contracts/domain"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
 
@@ -77,15 +77,12 @@ const budgetInputBytesPerToken = 3
 const estimatedCacheReadRatio = 0.5
 const missingUsageEstimateMaxCostMicros = 2_000_000
 const missingUsageQuantile = 0.25
-const predictionPriorStrength = 500
-const predictionBaselineMinimumSamples = 30
 const usagePredictionSampleLimit = 2_048
 const payloadPredictionMinimumSamples = 3
 const payloadPredictionMaximumNeighbors = 31
 
 interface UsagePredictionSamples {
   outputs: number[]
-  costs: number[]
   payloads: PayloadUsageSample[]
 }
 
@@ -98,6 +95,7 @@ interface ExpectedCostPrediction {
 }
 
 const usagePredictionSamples = new Map<string, UsagePredictionSamples>()
+const usageCostSamples = new Map<string, number[]>()
 const budgetConfigCache = new Map<string, TimedValue<GatewayKeyBudget | null>>()
 const budgetConfigInflight = new Map<string, Promise<GatewayKeyBudget | undefined>>()
 type BudgetUsageValue = { spentMicros: number; lastUsedAt: string | null; available: boolean }
@@ -146,6 +144,10 @@ function predictionSampleKeys(workspaceId: string, gatewayKeyId: string | undefi
   return keys
 }
 
+function costPredictionKey(workspaceId: string, gatewayKeyId: string, modelId: string, versionId: string) {
+  return JSON.stringify([workspaceId, gatewayKeyId, modelId, versionId])
+}
+
 function rememberUsagePrediction(event: UsageEvent, workspaceId = currentWorkspaceId()) {
   if (event.status < 200 || event.status >= 300 || event.pricingConfidence !== "exact" || event.usageCompleteness === "partial" || event.usageCompleteness === "missing") return
   const output = Number.isSafeInteger(event.outputTokens) && event.outputTokens > 0 ? event.outputTokens : undefined
@@ -168,14 +170,19 @@ function rememberUsagePrediction(event: UsageEvent, workspaceId = currentWorkspa
   if (payload) {
     payload.cacheCreationTokens = Math.max(0, Math.min(payload.inputTokens - payload.cacheReadTokens, event.cacheCreationTokens))
   }
-  if (output === undefined && cost === undefined && payload === undefined) return
+  if (cost !== undefined && event.pricingModelId && event.pricingVersionId) {
+    const key = costPredictionKey(workspaceId, event.gatewayKeyId, event.pricingModelId, event.pricingVersionId)
+    const costs = usageCostSamples.get(key) || []
+    costs.push(cost)
+    if (costs.length > usagePredictionSampleLimit) costs.splice(0, costs.length - usagePredictionSampleLimit)
+    boundedSet(usageCostSamples, key, costs)
+  }
+  if (output === undefined && payload === undefined) return
   for (const key of predictionSampleKeys(workspaceId, event.gatewayKeyId, event.gatewayModelId)) {
-    const samples = usagePredictionSamples.get(key) || { outputs: [], costs: [], payloads: [] }
+    const samples = usagePredictionSamples.get(key) || { outputs: [], payloads: [] }
     if (output !== undefined) samples.outputs.push(output)
-    if (cost !== undefined) samples.costs.push(cost)
     if (payload !== undefined) samples.payloads.push(payload)
     if (samples.outputs.length > usagePredictionSampleLimit) samples.outputs.splice(0, samples.outputs.length - usagePredictionSampleLimit)
-    if (samples.costs.length > usagePredictionSampleLimit) samples.costs.splice(0, samples.costs.length - usagePredictionSampleLimit)
     if (samples.payloads.length > usagePredictionSampleLimit) samples.payloads.splice(0, samples.payloads.length - usagePredictionSampleLimit)
     usagePredictionSamples.set(key, samples)
   }
@@ -195,8 +202,8 @@ function median(values: number[]) {
   return quantile(values, 0.5)
 }
 
-function predictionValues(scope: "local" | "default" | "global", workspaceId: string, gatewayKeyId: string | undefined, gatewayModelId: string, field: "costs" | "outputs") {
-  return usagePredictionSamples.get(predictionKey(scope, scope === "global" ? "*" : scope === "default" ? "default" : workspaceId, scope === "local" ? gatewayKeyId : undefined, gatewayModelId))?.[field] || []
+function predictionValues(scope: "local" | "default" | "global", workspaceId: string, gatewayKeyId: string | undefined, gatewayModelId: string) {
+  return usagePredictionSamples.get(predictionKey(scope, scope === "global" ? "*" : scope === "default" ? "default" : workspaceId, scope === "local" ? gatewayKeyId : undefined, gatewayModelId))?.outputs || []
 }
 
 function payloadPredictionValues(scope: "local" | "default" | "global", workspaceId: string, gatewayKeyId: string | undefined, gatewayModelId: string) {
@@ -213,33 +220,16 @@ function payloadPredictionSamples(gatewayKeyId: string | undefined, gatewayModel
   return candidates.find((samples) => samples.length >= payloadPredictionMinimumSamples) || []
 }
 
-function historicalCostPrediction(gatewayKeyId: string | undefined, gatewayModelId: string) {
-  const localValues = predictionValues("local", currentWorkspaceId(), gatewayKeyId, gatewayModelId, "costs")
-  const defaultValues = predictionValues("default", "default", undefined, gatewayModelId, "costs")
-  const globalValues = predictionValues("global", "*", undefined, gatewayModelId, "costs")
-  const baselineValues = defaultValues.length >= predictionBaselineMinimumSamples
-    ? defaultValues
-    : globalValues.length >= predictionBaselineMinimumSamples ? globalValues : undefined
-  const localValue = localValues.length >= 3 ? quantile(localValues, missingUsageQuantile) : 0
-  if (baselineValues) {
-    const baselineValue = quantile(baselineValues, missingUsageQuantile)
-    const localWeight = Math.min(0.35, localValues.length / (localValues.length + predictionPriorStrength))
-    const value = Math.max(1, Math.round(baselineValue * (1 - localWeight) + (localValue || baselineValue) * localWeight))
-    return {
-      value,
-      method: localValue ? "default-model-shrunk-p25" as const : "pooled-model-p25" as const,
-      sampleCount: baselineValues.length + (localValue ? localValues.length : 0),
-    }
-  }
-  if (localValue > 0) return { value: localValue, method: "same-key-model-p25" as const, sampleCount: localValues.length }
-  if (globalValues.length >= 3) return { value: quantile(globalValues, missingUsageQuantile), method: "pooled-model-p25" as const, sampleCount: globalValues.length }
-  return undefined
+function historicalCostPrediction(gatewayKeyId: string, pricing: ResolvedModelPricing) {
+  const values = usageCostSamples.get(costPredictionKey(currentWorkspaceId(), gatewayKeyId, pricing.modelId, pricing.id)) || []
+  if (values.length < 3) return undefined
+  return { value: quantile(values, missingUsageQuantile), method: "same-key-model-p25" as const, sampleCount: values.length }
 }
 
 function historicalOutputPrediction(gatewayKeyId: string | undefined, gatewayModelId: string) {
-  const localValues = predictionValues("local", currentWorkspaceId(), gatewayKeyId, gatewayModelId, "outputs")
-  const defaultValues = predictionValues("default", "default", undefined, gatewayModelId, "outputs")
-  const globalValues = predictionValues("global", "*", undefined, gatewayModelId, "outputs")
+  const localValues = predictionValues("local", currentWorkspaceId(), gatewayKeyId, gatewayModelId)
+  const defaultValues = predictionValues("default", "default", undefined, gatewayModelId)
+  const globalValues = predictionValues("global", "*", undefined, gatewayModelId)
   const values = localValues.length >= 3 ? localValues : defaultValues.length >= 3 ? defaultValues : globalValues
   if (!values.length) return undefined
   return { value: median(values), sampleCount: values.length }
@@ -571,11 +561,11 @@ export interface GatewayUsageInput {
   predictionSampleCount?: number
 }
 
-export async function createGatewayUsageEvent(input: GatewayUsageInput, resolvedPricing?: ResolvedModelPricing): Promise<UsageEvent> {
+export async function createGatewayUsageEvent(input: GatewayUsageInput, resolvedPricing?: ResolvedModelPricing | null): Promise<UsageEvent> {
   const requestMetadata = normalizeRequestLogMetadata({ ...input, effectiveServiceTier: input.metrics?.effectiveServiceTier })
   const normalized = normalizeUsageMetrics(input.metrics)
-  let pricing = resolvedPricing
-  if (!pricing) {
+  let pricing = resolvedPricing || undefined
+  if (resolvedPricing === undefined) {
     try { pricing = await getPricingForModel(input.gatewayModelId, input.providerModelId) }
     catch { pricing = undefined }
   }
@@ -628,8 +618,7 @@ export async function createGatewayUsageEvent(input: GatewayUsageInput, resolved
       : pricing && calculated.pricingConfidence !== "unpriced"
         ? { costSource: "configured-pricing" as const }
         : {}),
-    ...(pricing && "pricingGroupId" in pricing && pricing.pricingGroupId ? { pricingGroupId: pricing.pricingGroupId } : {}),
-    ...(pricing && "pricingVersionId" in pricing && pricing.pricingVersionId ? { pricingVersionId: pricing.pricingVersionId } : {}),
+    ...(pricing ? { pricingModelId: pricing.modelId, pricingVersionId: pricing.id } : {}),
     ...(calculated.pricingContextTier ? { pricingContextTier: calculated.pricingContextTier } : {}),
     ...(calculated.pricingServiceTier || assumedCostMicros !== undefined ? { pricingServiceTier: calculated.pricingServiceTier || tierPricing.serviceTier } : {}),
   }
@@ -1241,7 +1230,7 @@ function estimateExpectedCostMicros(
   pricing: Parameters<typeof calculateCostMicros>[1],
   gatewayKeyId: string,
   gatewayModelId: string,
-  providerModelId?: string,
+  resolvedPricing: ResolvedModelPricing,
   requestBodyBytes?: number,
   protocol: UsageEvent["protocol"] = "openai-chat",
   allowHistoricalCost = true,
@@ -1258,7 +1247,7 @@ function estimateExpectedCostMicros(
       }
     }
   }
-  const historicalCost = allowHistoricalCost ? historicalCostPrediction(gatewayKeyId, gatewayModelId) : undefined
+  const historicalCost = allowHistoricalCost ? historicalCostPrediction(gatewayKeyId, resolvedPricing) : undefined
   if (historicalCost) {
     return {
       costMicros: historicalCost.value,
@@ -1320,7 +1309,7 @@ export async function getBudgetRequestState(
   const requestedServiceTier = requestServiceTier(payload || {}, tierProfile)
   const selectedPricing = selectServiceTierPricing(pricing, { requestedServiceTier }).rates
   const estimatedCost = selectedPricing
-    ? estimateExpectedCostMicros(payload, selectedPricing, apiKeyId, gatewayModelId, providerModelId, requestBodyBytes, protocol, !requestedServiceTier && !pricing?.serviceTiers?.length)
+    ? estimateExpectedCostMicros(payload, selectedPricing, apiKeyId, gatewayModelId, pricing!, requestBodyBytes, protocol, !requestedServiceTier && !pricing?.serviceTiers?.length)
     : undefined
   const estimatedState = estimatedCost
     ? {
@@ -1823,7 +1812,7 @@ type RepricingBudgetContext = {
   window: BudgetWindow
 }
 
-function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingVersion): RepricedEvent {
+function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingVersion | ModelOwnedPricingVersion): RepricedEvent {
   // Old documents do not reliably preserve whether a zero token side was
   // absent or genuinely zero. Only an explicit complete marker (or an event
   // already marked exact by the original provider calculation) is safe to
@@ -1866,6 +1855,61 @@ function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingV
   return { after }
 }
 
+/** Reprice one frozen workspace-local event. Missing owner evidence is accepted only
+ * for targets whose mapping was proven by the offline migration. */
+export async function repriceExactUsageEvent(input: { eventId: string; modelId: string; versionId: string; migrationProven?: boolean }): Promise<"updated" | "unchanged" | "shared-consumer"> {
+  const version = (await listModelPricingVersions(input.modelId)).find(entry => entry.id === input.versionId)
+  if (!version) throw new Error("Model pricing version not found.")
+  const budgetContext = await repricingBudgetContext()
+  const calculate = (event: UsageEvent | undefined) => {
+    if (!event || event.id !== input.eventId) throw new Error("Usage event not found.")
+    if (event.sharedUsage?.role === "consumer") return { status: "shared-consumer" as const }
+    if ((event.providerModelId && event.providerModelId !== input.modelId) || (event.pricingModelId && event.pricingModelId !== input.modelId)) throw new Error("Usage event model ownership conflicts.")
+    if (!event.providerModelId && !event.pricingModelId && !input.migrationProven) throw new Error("Usage event model ownership missing.")
+    const after = repriceEvent(event, event.pricingGroupId || "", version).after
+    if (!event.pricingGroupId) delete after.pricingGroupId
+    after.pricingModelId = input.modelId
+    return JSON.stringify(after) === JSON.stringify(event) ? { status: "unchanged" as const } : { status: "updated" as const, after }
+  }
+  let status: "updated" | "unchanged" | "shared-consumer"
+  if (isMemory()) {
+    const memory = memoryState()
+    const before = memory.events.get(input.eventId)
+    const result = calculate(before)
+    status = result.status
+    if (result.after) {
+      memory.projection = projectMemoryUsage(memory.projection, currentWorkspaceId(), before ? { ...before } : undefined, { ...result.after })
+      memory.events.set(input.eventId, result.after)
+      if (budgetContext) {
+        const window = memory.window || budgetContext.window
+        memory.window = nextBudgetRevision(window)
+      }
+    }
+  } else {
+    status = await db().runTransaction(async transaction => {
+      const reference = eventsRef().doc(input.eventId)
+      const snapshot = await transaction.get(reference)
+      const result = calculate(snapshot.exists ? snapshot.data() as UsageEvent : undefined)
+      if (result.after) {
+        if (budgetContext) {
+          const windowReference = windowRef()
+          const window = await transaction.get(windowReference)
+          transaction.set(windowReference, nextBudgetRevision(window.exists ? window.data() as BudgetWindow : budgetContext.window))
+        }
+        transaction.set(reference, result.after)
+      }
+      return result.status
+    })
+  }
+  if (status === "updated") {
+    const workspacePrefix = `${JSON.stringify(currentWorkspaceId()).slice(0, -1)}",`
+    for (const key of usageCostSamples.keys()) if (key.startsWith(`[${workspacePrefix}`)) usageCostSamples.delete(key)
+    invalidateUsageReadCaches()
+    invalidateBudgetReadCaches()
+  }
+  return status
+}
+
 async function repricingBudgetContext(): Promise<RepricingBudgetContext | null> {
   const budgets = await listBudgets()
   if (!budgets.length) return null
@@ -1873,81 +1917,10 @@ async function repricingBudgetContext(): Promise<RepricingBudgetContext | null> 
   return { window }
 }
 
-async function bumpBudgetStateRevision(context: RepricingBudgetContext | null) {
-  if (!context) return
-  const withNextRevision = (window: BudgetWindow) => {
+function nextBudgetRevision(window: BudgetWindow) {
     const previousUpdatedAt = Date.parse(window.updatedAt)
     const updatedAt = new Date(Math.max(Date.now(), Number.isFinite(previousUpdatedAt) ? previousUpdatedAt + 1 : 0)).toISOString()
     return { ...window, updatedAt }
-  }
-  if (isMemory()) {
-    memoryState().window = withNextRevision(memoryState().window || context.window)
-    return
-  }
-  await db().runTransaction(async (transaction) => {
-    const reference = windowRef()
-    const snapshot = await transaction.get(reference)
-    const current = snapshot.exists ? snapshot.data() as BudgetWindow : context.window
-    transaction.set(reference, withNextRevision(current))
-  })
-}
-
-
-
-async function applyRepricingChunk(updates: RepricedEvent[]) {
-  if (isMemory()) {
-    const memory = memoryState()
-    let projection = memory.projection
-    for (const update of updates) projection = projectMemoryUsage(projection, currentWorkspaceId(), memory.events.get(update.after.id) ? { ...memory.events.get(update.after.id)! } : undefined, { ...update.after })
-    memory.projection = projection
-    for (const update of updates) memory.events.set(update.after.id, update.after)
-    invalidateUsageReadCaches()
-    return
-  }
-  const batch = db().batch()
-  for (const update of updates) batch.set(eventsRef().doc(update.after.id), update.after)
-  await batch.commit()
-  invalidateUsageReadCaches()
-}
-
-export async function repriceUsageForGroup(jobId: string) {
-  const job = await getPricingJob(jobId)
-  if (!job) return
-  if (job.status === "completed") return job
-  const group = (await listPricingGroups()).find((entry) => entry.id === job.groupId)
-  if (!group) throw new Error("Pricing group not found for repricing job.")
-  const version = (await listPricingVersions(group.id)).find((entry) => entry.id === job.versionId)
-  if (!version) throw new Error("Pricing version not found for repricing job.")
-  const modelIds = new Set<string>(group.memberModelIds)
-  const groupModels = await listModels()
-  const gatewayModelIds = new Set<string>(groupModels.filter((model) => modelIds.has(model.id)).map((model) => model.gatewayModelId))
-  const suffixOwners = new Map<string, string>()
-  for (const gatewayModelId of gatewayModelIds) {
-    const suffix = gatewayModelId.split("/").at(-1)
-    if (!suffix) continue
-    suffixOwners.set(suffix, suffixOwners.has(suffix) ? "" : gatewayModelId)
-  }
-  const eventsPromise = listUsageEvents().then((allEvents) => allEvents.filter((event) => {
-    if (event.providerModelId && modelIds.has(event.providerModelId)) return true
-    if (gatewayModelIds.has(event.gatewayModelId)) return true
-    const suffixOwner = suffixOwners.get(event.gatewayModelId)
-    return Boolean(suffixOwner)
-  }))
-  const [events, budgetContext] = await Promise.all([eventsPromise, repricingBudgetContext()])
-  let currentJob = await updatePricingJob(jobId, { status: "running", totalEvents: events.length, processedEvents: 0, startedAt: new Date().toISOString() }, job)
-  if (!currentJob) return
-  for (let index = 0; index < events.length; index += 100) {
-    const chunk = events.slice(index, index + 100)
-    await applyRepricingChunk(chunk.map((event) => repriceEvent(event, group.id, version)))
-    currentJob = await updatePricingJob(jobId, { processedEvents: Math.min(index + chunk.length, events.length) }, currentJob)
-    if (!currentJob) return
-  }
-  // Cache budget aggregates are versioned by the budget/window timestamps.
-  // Repricing changes persisted spend, so advance the shared revision once to
-  // invalidate any previously issued admission identity without reserving spend.
-  await bumpBudgetStateRevision(budgetContext)
-  invalidateBudgetReadCaches()
-  return updatePricingJob(jobId, { status: "completed", processedEvents: events.length, completedAt: new Date().toISOString() }, currentJob)
 }
 
 export function resetAnalyticsForTests() {
@@ -1958,6 +1931,7 @@ export function resetAnalyticsForTests() {
 
 function clearWorkspaceAnalyticsCaches() {
   usagePredictionSamples.clear()
+  usageCostSamples.clear()
   pricingCache.clear()
   pricingInflight.clear()
   budgetConfigCache.clear()

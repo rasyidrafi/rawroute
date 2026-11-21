@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test"
 
-import { applyComboMemberPolicy, applyReasoningOverride, comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, stripReasoningFields, supportedReasoningEfforts } from "../../packages/gateway-ai/src/contracts/combo-reasoning"
+import { applyComboMemberPolicy, applyReasoningOverride, comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, normalizeModelDefaultPayload, stripReasoningFields, supportedReasoningEfforts } from "../../packages/gateway-ai/src/contracts/combo-reasoning"
 
 describe("combo reasoning policies", () => {
+  test("model default payload rejects transport and policy fields, including extra body", () => {
+    expect(normalizeModelDefaultPayload({ temperature: 0.2, extra_body: { top_p: 0.9 } })).toEqual({ extra_body: { top_p: 0.9 }, temperature: 0.2 })
+    for (const payload of [{ model: "other" }, { extra_body: { stream: true } }, { reasoning: {} }, { extra_body: { service_tier: "fast" } }, { extra_body: { google: { thinking_config: {} } } }, { generationConfig: { thinkingConfig: {} } }, JSON.parse('{"__proto__":{}}')]) {
+      expect(() => normalizeModelDefaultPayload(payload)).toThrow()
+    }
+  })
   test("preserves current combo member policies", () => {
     expect(comboMembers({ members: ["p/a", "p/b"].map(modelId => ({ modelId, reasoning: { mode: "inherit" as const } })) })).toEqual([
       { modelId: "p/a", reasoning: { mode: "inherit" } },

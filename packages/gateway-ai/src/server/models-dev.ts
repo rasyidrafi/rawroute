@@ -1,5 +1,5 @@
 import type { CanonicalModelSummary } from "../contracts/domain"
-import { modelsDevPricing } from "./models-dev-pricing"
+import { modelsDevPricing, modelsDevPricingInput } from "./models-dev-pricing"
 
 export const MODELS_DEV_URL = "https://models.dev/experimental/v2.0/api.json"
 const MODELS_DEV_TTL_MS = 60 * 60 * 1000
@@ -28,7 +28,7 @@ function toCatalogModel(provider: string, modelId: string, value: unknown): Cata
   const id = `${provider}/${modelId}`
   const name = typeof detail.name === "string" && detail.name.trim() ? detail.name.trim() : id
   const family = typeof detail.family === "string" && detail.family.trim() ? detail.family.trim() : null
-  return { id, name, provider, family, ...modelsDevPricing(detail), contextLimit: contextLimit(detail), source: "models.dev" }
+  return { id, name, provider, family, ...modelsDevPricing(detail), pricingInput: modelsDevPricingInput(detail), contextLimit: contextLimit(detail), source: "models.dev" }
 }
 
 function buildCatalogModels(catalog: RawCatalog) {

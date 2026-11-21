@@ -3,6 +3,7 @@ import type { Provider, ProviderApiKey } from "../../../packages/gateway-ai/src/
 import type { ResolvedGatewayModel } from "../../../packages/gateway-ai/src/server/gateway/model-resolution"
 
 const fetchTarget: { fetch: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch> } = globalThis
+const actualStore = await import("../../../packages/gateway-ai/src/server/store")
 
 const mocks = {
   authenticateProxyKey: mock(),
@@ -46,6 +47,7 @@ mock.module("../../../packages/gateway-ai/src/server/analytics", () => ({
 mock.module("../../../packages/gateway-ai/src/server/logging", () => ({ recordLog: mocks.recordLog }))
 mock.module("../../../packages/gateway-ai/src/server/codex/model-refresh", () => ({ scheduleCodexModelRefresh: mock() }))
 mock.module("../../../packages/gateway-ai/src/server/store", () => ({
+  ...actualStore,
   isMemoryBackend: () => true,
   listAliases: mocks.listAliases,
   listCombos: mocks.listCombos,

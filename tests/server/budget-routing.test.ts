@@ -5,7 +5,7 @@ const workspaceTest = testsInWorkspace("default")
 import { _resetMemoryBackend, createApiKey, upsertAlias, upsertCombo, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { getBudgetRequestState, getBudgetRows, listRequestLogs, recordGatewayUsage, resetAnalyticsForTests, setBudgetBeyondLimitsSettings, setBudgetBypassEnabled, setBudgetUnlimitedSettings, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
 import { proxyGatewayRequest } from "../../packages/gateway-ai/src/server/gateway/gateway"
-import { listPricingVersions, savePricingVersion, syncModelPricingGroups } from "../../packages/gateway-ai/src/server/model-pricing"
+import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { createWorkspace, listWorkspaces, resetWorkspacesForTests } from "../../packages/platform/src/server/runtime"
 import { listSharedModelsForRecipient, resetModelSharesForTests, setModelShareTargets } from "../../packages/gateway-ai/src/server/model-shares"
 import { groupRequestLogEvents } from "../../packages/gateway-ai/src/contracts/request-logs"
@@ -30,8 +30,7 @@ afterEach(() => upstream.mockRestore())
 async function pricedModel(id: string) {
   const provider = await upsertProvider({ name: id, prefix: id, baseUrl: "https://example.test/v1", protocol: "openai-responses", authType: "none", enabled: true })
   const model = await upsertModel(provider.id, { name: id, gatewayModelId: `${id}/model`, upstreamModel: id, enabled: true })
-  const group = (await syncModelPricingGroups()).find((entry) => entry.memberModelIds.includes(model.id))!
-  await savePricingVersion({ groupId: group.id, mode: (await listPricingVersions(group.id)).length ? "replace" : "new", rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })
+  await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
   return model
 }
 async function exhaust(keyId: string, model: Awaited<ReturnType<typeof pricedModel>>) {
@@ -239,6 +238,10 @@ test("consumer fallback remains grouped while shared owner sees only its executi
   const ownerLogs = await runInWorkspace(owner, () => listRequestLogs(logQuery()))
   expect(ownerLogs.events).toHaveLength(1)
   expect(ownerLogs.events[0]).toMatchObject({ requestId: consumerLogs.events[1]!.requestId, attemptIndex: 1, status: 200, costMicros: 3, totalTokens: 3, sharedUsage: { role: "owner", peerWorkspaceName: "HT Non SHI" } })
+  expect(ownerLogs.events[0]?.pricingModelId).toBe(sharedTarget.id)
+  expect(ownerLogs.events[0]?.pricingVersionId).toBeDefined()
+  expect(consumerLogs.events[1]?.pricingModelId).toBeUndefined()
+  expect(consumerLogs.events[1]?.pricingVersionId).toBeUndefined()
   expect(await runInWorkspace(owner, () => listRequestLogs({ ...logQuery(), status: "recovered" }))).toMatchObject({ events: [] })
   expect((await runInWorkspace(consumer, () => listRequestLogs({ ...logQuery(), status: "recovered" }))).events).toHaveLength(2)
 })

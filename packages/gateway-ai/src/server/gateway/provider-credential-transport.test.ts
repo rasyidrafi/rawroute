@@ -112,6 +112,69 @@ afterEach(async () => {
 })
 
 describe("ordinary provider credential transport", () => {
+  test("outbound cross-protocol defaults respect dropped client values and mapped fields", async () => {
+    const bodies: Record<string, unknown>[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      if (String(input).includes("/messages")) return Response.json(responseForProtocol("anthropic-messages"))
+      return jsonResponse("cross-protocol")
+    }) as unknown as typeof fetch
+    const model: ResolvedGatewayModel = { ...resolved, reasoningSummaries: true, requestDefaults: { payload: { temperature: 0.8, top_p: 0.9, max_output_tokens: 50, text: { format: { type: "text" }, verbosity: "high" } }, reasoning: { mode: "override", effort: "high" } } }
+    const send = async (payload: Record<string, unknown>, client: Protocol, target = model) => {
+      const body = encoder.encode(JSON.stringify(payload))
+      const prepared = prepareProviderRequest(body, target, client)
+      const request = new Request("http://rawroute.test/v1/messages", { method: "POST", body })
+      await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, target, prepared, client, caller, scheduler))
+    }
+    await send({ model: "x", messages: [{ role: "user", content: "hello" }], max_tokens: null, temperature: null, top_p: 0, response_format: null, verbosity: null }, "openai-chat")
+    expect(bodies[0]!.temperature).toBeUndefined()
+    expect(bodies[0]!.top_p).toBe(0)
+    expect(bodies[0]!.max_output_tokens).toBeUndefined()
+    expect(bodies[0]!.text).toBeUndefined()
+    expect(bodies[0]!.reasoning).toEqual({ effort: "high" })
+    await send({ model: "x", max_tokens: 32, messages: [{ role: "user", content: "hello" }], thinking: null }, "anthropic-messages", { ...model, requestDefaults: undefined })
+    expect(bodies[1]!.reasoning).toBeUndefined()
+    expect(bodies[1]!.max_output_tokens).toBe(32)
+    await send({ model: "x", messages: [{ role: "user", content: "hello" }], max_completion_tokens: null, parallel_tool_calls: false, metadata: { user_id: null } }, "openai-chat", { ...model, requestDefaults: { payload: { max_output_tokens: 50, parallel_tool_calls: true, metadata: { user_id: "default", other: "added" } } } })
+    expect(bodies[2]!.max_output_tokens).toBeUndefined()
+    expect(bodies[2]!.parallel_tool_calls).toBe(false)
+    expect(bodies[2]!.metadata).toEqual({ user_id: null, other: "added" })
+    await runInWorkspace(ownerWorkspace, async () => upsertProvider({ ...await getProvider(providerId), originalId: providerId, protocol: "openai-chat" }))
+    const chatModel: ResolvedGatewayModel = { ...resolved, upstreamProtocol: "openai-chat", upstream: { ...resolved.upstream!, protocol: "openai-chat" }, requestDefaults: { payload: { max_completion_tokens: 50, temperature: 0.8, response_format: { type: "text" } } } }
+    await send({ model: "x", input: "hello", max_output_tokens: null, temperature: null, text: { format: null } }, "openai-responses", chatModel)
+    expect(bodies[3]!.max_completion_tokens).toBeUndefined()
+    expect(bodies[3]!.temperature).toBeUndefined()
+    expect(bodies[3]!.response_format).toBeUndefined()
+    await runInWorkspace(ownerWorkspace, async () => upsertProvider({ ...await getProvider(providerId), originalId: providerId, protocol: "openai-responses" }))
+    await send({ model: "x", max_tokens: 32, system: null, messages: [{ role: "user", content: "hello" }] }, "anthropic-messages", { ...resolved, requestDefaults: { payload: { instructions: "default" } } })
+    expect(bodies[4]!.instructions).toBeUndefined()
+    await send({ model: "x", max_tokens: 32, messages: [{ role: "user", content: "hello" }] }, "anthropic-messages", { ...resolved, requestDefaults: { payload: { instructions: "default" } } })
+    expect(bodies[5]!.instructions).toBe("default")
+    await send({ model: "x", messages: [{ role: "system", content: "client" }, { role: "user", content: "hello" }] }, "openai-chat", { ...resolved, requestDefaults: { payload: { instructions: "default" } } })
+    expect(bodies[6]!.instructions).toBeUndefined()
+    await runInWorkspace(ownerWorkspace, async () => upsertProvider({ ...await getProvider(providerId), originalId: providerId, protocol: "anthropic-messages" }))
+    const anthropicModel: ResolvedGatewayModel = { ...resolved, upstreamProtocol: "anthropic-messages", upstream: { ...resolved.upstream!, protocol: "anthropic-messages" }, requestDefaults: { payload: { system: "default" } } }
+    await send({ model: "x", input: "hello", instructions: null }, "openai-responses", anthropicModel)
+    expect(bodies[7]!.system).toBeUndefined()
+    await send({ model: "x", input: [{ role: "system", content: "" }, { role: "user", content: "hello" }] }, "openai-responses", anthropicModel)
+    expect(bodies[8]!.system).toBeUndefined()
+    await send({ model: "x", messages: [{ role: "developer", content: "" }, { role: "user", content: "hello" }] }, "openai-chat", anthropicModel)
+    expect(bodies[9]!.system).toEqual([{ type: "text", text: "" }])
+    await send({ model: "x", input: "hello" }, "openai-responses", anthropicModel)
+    expect(bodies[10]!.system).toBe("default")
+  })
+
+  test("fills nested model defaults without replacing client values and respects reasoning policy", () => {
+    const model = { ...resolved, reasoningSummaries: true, requestDefaults: { payload: { metadata: { keep: "default", added: false }, temperature: 0.7 }, reasoning: { mode: "override" as const, effort: "high" } } }
+    const prepare = (payload: Record<string, unknown>, target: ResolvedGatewayModel = model, protocol: Protocol = "openai-responses") => JSON.parse(new TextDecoder().decode(prepareProviderRequest(encoder.encode(JSON.stringify(payload)), target, protocol).body))
+    const body = prepare({ model: "x", input: "hi", metadata: { keep: null }, temperature: 0 })
+    expect(body.metadata).toEqual({ keep: null, added: false })
+    expect(body.temperature).toBe(0)
+    expect(body.reasoning).toEqual({ effort: "high" })
+    expect(prepare({ model: "x", messages: [{ role: "user", content: "hi" }], reasoning_effort: "low" }, model, "openai-chat").reasoning.effort).toBe("low")
+    expect(prepare({ model: "x", input: "hi" }, { ...model, reasoningPolicy: true }).reasoning).toBeUndefined()
+    expect(prepare({ model: "x", input: "hi" }, { ...model, requestDefaults: { ...model.requestDefaults, reasoning: { mode: "provider-default" as const, effort: "" } } }).reasoning).toBeUndefined()
+  })
   test("reads provider enablement and credentials from one fresh SQLite snapshot", async () => {
     await closeLocalDatabase()
     Object.assign(process.env, { STORAGE_BACKEND: "sqlite", SQLITE_PATH: ":memory:" })

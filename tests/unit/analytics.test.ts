@@ -3,9 +3,10 @@ import { testsInWorkspace } from "../helpers/workspace-test"
 const test = testsInWorkspace("analytics-tests")
 
 import { checkBudget, createGatewayUsageEvent, getBudgetAdmission, getBudgetBeyondLimitsSettings, getBudgetRequestState, getBudgetRows, getBudgetUnlimitedSettings, getBudgetWindow, listBudgetBypassSessions, getDashboardPayload, recordGatewayUsage, recordUsageEvent, reconcileCodexBudgetWindowRollover, resetAnalyticsForTests, reserveBudgetAdmission, setBudgetBeyondLimitsSettings, setBudgetBypassAutoDeactivateAtWindowEnd, setBudgetBypassEnabled, setBudgetUnlimitedSettings, updateBudgetWindow, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
-import { savePricingVersion, syncModelPricingGroups, listPricingVersions } from "../../packages/gateway-ai/src/server/model-pricing"
+import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { createApiKey, _resetMemoryBackend, listModels, listProviders, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import type { UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
+import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
 
 type TestPricing = {
   modelId: string
@@ -30,12 +31,8 @@ async function configureTestPricing(input: TestPricing) {
     upstreamModel: input.upstreamModel,
     enabled: true,
   })
-  const group = (await syncModelPricingGroups()).find((entry) => entry.memberModelIds.includes(model.id))
-  if (!group) throw new Error(`Missing pricing group for ${input.gatewayModelId}`)
-  const versions = await listPricingVersions(group.id)
-  await savePricingVersion({
-    groupId: group.id,
-    mode: versions.length ? "replace" : "new",
+  await saveModelPricingVersion({
+    modelId: model.id,
     rates: {
       inputMicrosPerMillion: input.inputMicrosPerMillion,
       outputMicrosPerMillion: input.outputMicrosPerMillion,
@@ -43,6 +40,7 @@ async function configureTestPricing(input: TestPricing) {
       cacheCreationMicrosPerMillion: input.cacheCreationMicrosPerMillion,
     },
     contextTiers: [],
+    serviceTiers: [],
   })
   return model
 }
@@ -76,8 +74,8 @@ describe.serial("usage analytics", () => {
 
   test("normalizes cache buckets and calculates integer micros", async () => {
     const key = await createApiKey("Analytics")
-    await configureTestPricing({ modelId: "model-doc", gatewayModelId: "test/model", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000, cacheReadMicrosPerMillion: 100_000, cacheCreationMicrosPerMillion: 200_000 })
-    await recordGatewayUsage({ gatewayKeyId: key.id, providerModelId: "model-doc", gatewayModelId: "test/model", protocol: "openai-chat", startedAt: "2026-08-05T00:00:00.000Z", status: 200, durationMs: 10, metrics: { input: 100, cached: 20, cacheCreation: 10, output: 5 } })
+    const model = await configureTestPricing({ modelId: "model-doc", gatewayModelId: "test/model", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000, cacheReadMicrosPerMillion: 100_000, cacheCreationMicrosPerMillion: 200_000 })
+    await recordGatewayUsage({ gatewayKeyId: key.id, providerModelId: model.id, gatewayModelId: "test/model", protocol: "openai-chat", startedAt: "2026-08-05T00:00:00.000Z", status: 200, durationMs: 10, metrics: { input: 100, cached: 20, cacheCreation: 10, output: 5 } })
     const payload = await getDashboardPayload({ preset: "all" })
     expect(payload.summary.requests).toBe(1)
     expect(payload.summary.tokens).toBe(105)
@@ -286,22 +284,22 @@ describe.serial("usage analytics", () => {
 
   test("resolves usage pricing even when a key has no budget", async () => {
     const key = await createApiKey("Unbudgeted usage")
-    await configureTestPricing({ modelId: "unbudgeted-model", gatewayModelId: "test/unbudgeted", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
-    const state = await getBudgetRequestState(key.id, "test/unbudgeted", "unbudgeted-model", { model: "test/unbudgeted" }, 64)
+    const model = await configureTestPricing({ modelId: "unbudgeted-model", gatewayModelId: "test/unbudgeted", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const state = await getBudgetRequestState(key.id, "test/unbudgeted", model.id, { model: "test/unbudgeted" }, 64)
     expect(state.pricing).toBeDefined()
     expect(state.usageContext).toBeUndefined()
   })
 
   test("is idempotent and blocks configured budgets", async () => {
     const key = await createApiKey("Budgeted")
-    await configureTestPricing({ modelId: "model-doc", gatewayModelId: "test/model", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "model-doc", gatewayModelId: "test/model", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1, enabled: true })
-    const input = { id: "event-1", gatewayKeyId: key.id, providerModelId: "model-doc", gatewayModelId: "test/model", protocol: "openai-chat" as const, startedAt: new Date().toISOString(), status: 200, durationMs: 1, metrics: { input: 2 } }
+    const input = { id: "event-1", gatewayKeyId: key.id, providerModelId: model.id, gatewayModelId: "test/model", protocol: "openai-chat" as const, startedAt: new Date().toISOString(), status: 200, durationMs: 1, metrics: { input: 2 } }
     await recordGatewayUsage(input)
     await recordGatewayUsage(input)
     const payload = await getDashboardPayload({ preset: "all" })
     expect(payload.summary.requests).toBe(1)
-    await expect(checkBudget(key.id, "test/model", "model-doc")).rejects.toThrow("budget")
+    await expect(checkBudget(key.id, "test/model", model.id)).rejects.toThrow("budget")
   })
 
   test("records each Unlimited Mode activation as a separate session", async () => {
@@ -466,10 +464,10 @@ describe.serial("usage analytics", () => {
 
   test("tracks Unlimited Mode usage from the active session in budgets and usage payloads", async () => {
     const key = await createApiKey("Unlimited usage")
-    await configureTestPricing({ modelId: "unlimited-model", gatewayModelId: "test/unlimited", upstreamModel: "unlimited", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "unlimited-model", gatewayModelId: "test/unlimited", upstreamModel: "unlimited", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 100, enabled: true })
     const activation = await setBudgetBypassEnabled(true)
-    await recordGatewayUsage({ gatewayKeyId: key.id, providerModelId: "unlimited-model", gatewayModelId: "test/unlimited", protocol: "openai-chat", startedAt: new Date().toISOString(), status: 200, durationMs: 1, metrics: { input: 20 } })
+    await recordGatewayUsage({ gatewayKeyId: key.id, providerModelId: model.id, gatewayModelId: "test/unlimited", protocol: "openai-chat", startedAt: new Date().toISOString(), status: 200, durationMs: 1, metrics: { input: 20 } })
 
     const budget = (await getBudgetRows()).find((row) => row.apiKeyId === key.id)
     expect(budget?.usageStartAt).toBe(activation.session?.startedAt)
@@ -655,12 +653,12 @@ describe.serial("usage analytics", () => {
 
   test("applies the budget at actual 100 percent, not the request estimate", async () => {
     const key = await createApiKey("Actual threshold")
-    await configureTestPricing({ modelId: "threshold-model", gatewayModelId: "test/threshold", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "threshold-model", gatewayModelId: "test/threshold", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 100, enabled: true })
 
     const usage = (input: number) => recordGatewayUsage({
       gatewayKeyId: key.id,
-      providerModelId: "threshold-model",
+      providerModelId: model.id,
       gatewayModelId: "test/threshold",
       protocol: "openai-chat",
       startedAt: new Date().toISOString(),
@@ -670,25 +668,25 @@ describe.serial("usage analytics", () => {
     })
 
     await usage(95)
-    const admission = await getBudgetAdmission(key.id, "test/threshold", "threshold-model", { model: "test/threshold", max_output_tokens: 100 }, 64)
+    const admission = await getBudgetAdmission(key.id, "test/threshold", model.id, { model: "test/threshold", max_output_tokens: 100 }, 64)
     expect(admission?.spentMicros).toBe(95)
     await expect(reserveBudgetAdmission(key.id, admission, { usageStartAt: new Date(Date.now() - 1_000).toISOString(), windowEnd: new Date(Date.now() + 86_400_000).toISOString() })).resolves.toBeDefined()
     expect((await getBudgetRows()).find((row) => row.apiKeyId === key.id)?.spentMicros).toBe(95)
 
     await usage(5)
-    await expect(getBudgetAdmission(key.id, "test/threshold", "threshold-model")).rejects.toThrow("budget")
+    await expect(getBudgetAdmission(key.id, "test/threshold", model.id)).rejects.toThrow("budget")
   })
 
   test("uses canonical usage even when no request-time budget context was captured", async () => {
     const key = await createApiKey("Ledger admission")
-    await configureTestPricing({ modelId: "ledger-model", gatewayModelId: "ledger/model", upstreamModel: "ledger", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "ledger-model", gatewayModelId: "ledger/model", upstreamModel: "ledger", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 10_000, enabled: true })
     const completedAt = new Date().toISOString()
     const event = (id: string, costMicros: number): UsageEvent => ({
       id,
       gatewayKeyId: key.id,
       gatewayModelId: "ledger/model",
-      providerModelId: "ledger-model",
+      providerModelId: model.id,
       protocol: "openai-chat",
       startedAt: completedAt,
       completedAt,
@@ -709,7 +707,7 @@ describe.serial("usage analytics", () => {
     await getBudgetRows()
     await recordUsageEvent(event("ledger-2", 200), null)
 
-    const admission = await getBudgetAdmission(key.id, "ledger/model", "ledger-model")
+    const admission = await getBudgetAdmission(key.id, "ledger/model", model.id)
     expect(admission?.spentMicros).toBe(300)
   })
 
@@ -851,26 +849,26 @@ describe.serial("usage analytics", () => {
 
   test("uses a bounded request reservation when output is capped", async () => {
     const key = await createApiKey("Admission")
-    await configureTestPricing({ modelId: "model-doc", gatewayModelId: "test/model", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "model-doc", gatewayModelId: "test/model", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 10_000, enabled: true })
-    const admission = await getBudgetAdmission(key.id, "test/model", "model-doc", { model: "test/model", input: "hello", max_output_tokens: 2 })
+    const admission = await getBudgetAdmission(key.id, "test/model", model.id, { model: "test/model", input: "hello", max_output_tokens: 2 })
     expect(admission?.reservationMicros).toBeLessThan(10_000)
   })
 
   test("keeps an uncapped request estimate bounded", async () => {
     const key = await createApiKey("Uncapped admission")
-    await configureTestPricing({ modelId: "uncapped-model", gatewayModelId: "test/uncapped", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "uncapped-model", gatewayModelId: "test/uncapped", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1_000_000, enabled: true })
-    const admission = await getBudgetAdmission(key.id, "test/uncapped", "uncapped-model", { model: "test/uncapped", input: "hello" }, 48)
+    const admission = await getBudgetAdmission(key.id, "test/uncapped", model.id, { model: "test/uncapped", input: "hello" }, 48)
     expect(admission?.reservationMicros).toBeGreaterThan(0)
     expect(admission?.reservationMicros).toBeLessThan(10_000)
   })
 
   test("keeps request estimate separate from missing-usage cost prediction", async () => {
     const key = await createApiKey("Predicted usage")
-    await configureTestPricing({ modelId: "predicted-model", gatewayModelId: "test/predicted", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "predicted-model", gatewayModelId: "test/predicted", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1_000_000, enabled: true })
-    const first = await getBudgetRequestState(key.id, "test/predicted", "predicted-model", { model: "test/predicted" }, 64)
+    const first = await getBudgetRequestState(key.id, "test/predicted", model.id, { model: "test/predicted" }, 64)
     expect(first.estimatedCostMicros).toBeGreaterThan(0)
     expect(first.admission?.reservationMicros).toBeGreaterThan(0)
 
@@ -878,7 +876,9 @@ describe.serial("usage analytics", () => {
       await recordUsageEvent({
         id: `prediction-sample-${index}`,
         gatewayKeyId: key.id,
-        providerModelId: "predicted-model",
+        providerModelId: model.id,
+        pricingModelId: model.id,
+        pricingVersionId: first.pricing!.id,
         gatewayModelId: "test/predicted",
         protocol: "openai-chat",
         startedAt: new Date().toISOString(),
@@ -896,11 +896,42 @@ describe.serial("usage analytics", () => {
         usageCompleteness: "complete",
       }, null)
     }
-    const second = await getBudgetRequestState(key.id, "test/predicted", "predicted-model", { model: "test/predicted" }, 64)
+    const second = await getBudgetRequestState(key.id, "test/predicted", model.id, { model: "test/predicted" }, 64)
     expect(second.estimatedCostMicros).toBeGreaterThan(first.estimatedCostMicros || 0)
     expect(second.estimatedCostSource).toBe("empirical")
     expect(second.predictionSampleCount).toBe(3)
     expect(second.admission?.reservationMicros).toBeGreaterThan(0)
+  })
+
+  test("monetary prediction requires the same workspace, model and price version", async () => {
+    const key = await createApiKey("Prediction isolation")
+    const first = await configureTestPricing({ modelId: "a", gatewayModelId: "codex/shared", upstreamModel: "shared", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const sibling = await configureTestPricing({ modelId: "b", gatewayModelId: "cx/shared", upstreamModel: "shared", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const state = (model: typeof first) => getBudgetRequestState(key.id, model.gatewayModelId, model.id, { max_tokens: 10 }, 30)
+    const sample = async (model: typeof first) => {
+      for (let i = 0; i < 3; i++) await recordGatewayUsage({ gatewayKeyId: key.id, providerModelId: model.id, gatewayModelId: model.gatewayModelId, protocol: "openai-chat", startedAt: new Date().toISOString(), status: 200, durationMs: 1, metrics: { input: 100, output: 1, cached: 0, cacheCreation: 0 } })
+    }
+    const originalVersion = (await state(first)).pricing!.id
+    await runInWorkspace({ id: "prediction-other" }, async () => {
+      for (let i = 0; i < 3; i++) await recordUsageEvent({ id: `foreign-${i}`, gatewayKeyId: key.id, providerModelId: first.id, gatewayModelId: first.gatewayModelId, pricingModelId: first.id, pricingVersionId: originalVersion, protocol: "openai-chat", startedAt: new Date().toISOString(), completedAt: new Date().toISOString(), status: 200, durationMs: 1, inputTokens: 100, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 101, costMicros: 101, pricingConfidence: "exact", usageAvailable: true, usageCompleteness: "complete" }, null)
+    })
+    expect((await state(first)).estimatedCostSource).toBe("bounded-formula")
+    await sample(first)
+    expect((await state(first)).estimatedCostSource).toBe("empirical")
+    expect((await state(sibling)).estimatedCostSource).toBe("bounded-formula")
+    await runInWorkspace({ id: "prediction-other" }, async () => {
+      const other = await configureTestPricing({ modelId: "other", gatewayModelId: "codex/shared", upstreamModel: "shared", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+      expect((await state(other)).estimatedCostSource).toBe("bounded-formula")
+      await sample(other)
+      expect((await state(other)).estimatedCostSource).toBe("empirical")
+    })
+    const previous = (await state(first)).pricing!
+    await saveModelPricingVersion({ modelId: first.id, rates: { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 2_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
+    const next = await state(first)
+    expect(next.estimatedCostSource).toBe("bounded-formula")
+    expect(next.pricing!.id).not.toBe(previous.id)
+    const event = await createGatewayUsageEvent({ gatewayKeyId: key.id, providerModelId: first.id, gatewayModelId: first.gatewayModelId, protocol: "openai-chat", startedAt: new Date().toISOString(), status: 200, durationMs: 1, assumedCostMicros: next.estimatedCostMicros, estimatedUsage: next.estimatedUsage }, next.pricing)
+    expect(event).toMatchObject({ pricingModelId: first.id, pricingVersionId: next.pricing!.id, costSource: "reservation", costMicros: next.estimatedCostMicros })
   })
 
   test("uses OpenAI/Codex payload history before the generic missing-usage fallback", async () => {
@@ -943,30 +974,30 @@ describe.serial("usage analytics", () => {
 
   test("caps the no-history fallback instead of billing raw request bytes", async () => {
     const key = await createApiKey("Bounded missing usage")
-    await configureTestPricing({ modelId: "bounded-missing-model", gatewayModelId: "test/bounded-missing", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 100_000, cacheCreationMicrosPerMillion: 0 })
-    const state = await getBudgetRequestState(key.id, "test/bounded-missing", "bounded-missing-model", { model: "test/bounded-missing" }, 100_000_000)
+    const model = await configureTestPricing({ modelId: "bounded-missing-model", gatewayModelId: "test/bounded-missing", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 100_000, cacheCreationMicrosPerMillion: 0 })
+    const state = await getBudgetRequestState(key.id, "test/bounded-missing", model.id, { model: "test/bounded-missing" }, 100_000_000)
     expect(state.estimatedCostSource).toBe("bounded-formula")
     expect(state.estimatedCostMicros).toBe(2_000_000)
   })
 
   test("recognizes the chat-completions max_completion_tokens cap", async () => {
     const key = await createApiKey("Completion cap")
-    await configureTestPricing({ modelId: "completion-model", gatewayModelId: "test/completion", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "completion-model", gatewayModelId: "test/completion", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1_000_000, enabled: true })
-    const admission = await getBudgetAdmission(key.id, "test/completion", "completion-model", { model: "test/completion", messages: [], max_completion_tokens: 3 }, 64)
+    const admission = await getBudgetAdmission(key.id, "test/completion", model.id, { model: "test/completion", messages: [], max_completion_tokens: 3 }, 64)
     expect(admission?.reservationMicros).toBeLessThan(100)
   })
 
   test("retains the request estimate when successful usage metadata is missing", async () => {
     const key = await createApiKey("Missing usage")
-    await configureTestPricing({ modelId: "missing-usage-model", gatewayModelId: "test/missing-usage", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const model = await configureTestPricing({ modelId: "missing-usage-model", gatewayModelId: "test/missing-usage", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1_000_000, enabled: true })
-    const admission = await getBudgetAdmission(key.id, "test/missing-usage", "missing-usage-model", { model: "test/missing-usage", input: "hello", max_output_tokens: 4 }, 64)
+    const admission = await getBudgetAdmission(key.id, "test/missing-usage", model.id, { model: "test/missing-usage", input: "hello", max_output_tokens: 4 }, 64)
     expect(admission?.reservationMicros).toBeGreaterThan(0)
 
     await recordGatewayUsage({
       gatewayKeyId: key.id,
-      providerModelId: "missing-usage-model",
+      providerModelId: model.id,
       gatewayModelId: "test/missing-usage",
       protocol: "openai-chat",
       startedAt: new Date().toISOString(),

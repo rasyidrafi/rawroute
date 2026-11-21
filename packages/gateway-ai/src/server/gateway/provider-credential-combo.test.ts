@@ -3,12 +3,13 @@ import { DEFAULT_WORKSPACE_ID } from "@rawroute/platform/contracts/workspace"
 import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { configurePlatformServer, createWorkspace, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { _resetMemoryBackend, deleteProviderApiKey, listProviderApiKeys, upsertCombo, upsertModel, upsertProvider, upsertProviderApiKey } from "../store"
+import { _resetMemoryBackend, deleteProviderApiKey, listProviderApiKeys, upsertAlias, upsertCombo, upsertModel, upsertProvider, upsertProviderApiKey } from "../store"
 import { resetModelSharesForTests, setModelShareTargets } from "../model-shares"
 import { normalizeRoutingFailure, proxyGatewayRequestInWorkspace, setGatewayRetryOptionsForTests, testComboMemberPolicy } from "./gateway"
 import { resumeGatewayExecutions } from "./admission"
 import { providerCredentialScheduler } from "./provider-credential-scheduler"
 import { listUsageEvents, resetAnalyticsForTests } from "../analytics"
+import { saveModelConfigurations } from "../model-configurations"
 
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 const originalFetch = globalThis.fetch
@@ -95,6 +96,48 @@ test("tries alternate credentials and combo members before repeating a failed ta
   expect(calls[1]).toContain("retry-first.synthetic.invalid")
   expect(calls[0]).not.toBe(calls[1])
   expect(calls[2]).toContain("retry-second.synthetic.invalid")
+})
+
+test("resolved defaults are isolated per fallback attempt and combo policy wins", async () => {
+  await runInWorkspace(workspace, async () => {
+    const first = await providerModel("Defaults first")
+    const second = await providerModel("Defaults second")
+    await saveModelConfigurations([{ providerId: first.provider.id, modelId: first.model.id }], { requestDefaults: { payload: { temperature: 0.2, first_only: true }, reasoning: { mode: "override", effort: "high" } } })
+    await saveModelConfigurations([{ providerId: second.provider.id, modelId: second.model.id }], { requestDefaults: { payload: { temperature: 0.8, second_only: true }, reasoning: { mode: "override", effort: "low" } } })
+    await upsertCombo({ combo: "defaults-combo", name: "Defaults", members: [{ modelId: first.modelId }, { modelId: second.modelId, reasoning: { mode: "provider-default" }, customPayload: { temperature: 0.4 } }] })
+  })
+  const bodies: Record<string, unknown>[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return bodies.length === 1 ? Response.json({ error: { message: "unavailable" } }, { status: 503, headers: { "retry-after": "3600", "x-rawroute-combo-terminal": "1" } }) : chatResponse()
+  }) as unknown as typeof fetch
+  expect((await comboRequest("defaults-combo")).status).toBe(200)
+  expect(bodies).toHaveLength(2)
+  expect(bodies[0]).toMatchObject({ temperature: 0.2, first_only: true, reasoning_effort: "high" })
+  expect(bodies[1]).toMatchObject({ temperature: 0.4, second_only: true })
+  expect(bodies[1]!.first_only).toBeUndefined()
+  expect(bodies[1]!.reasoning_effort).toBeUndefined()
+})
+
+test("direct, alias, shared and member probe requests use saved owner defaults", async () => {
+  const [owner, recipient] = await runInWorkspace(workspace, () => Promise.all([createWorkspace("Defaults owner"), createWorkspace("Defaults recipient")]))
+  const target = await runInWorkspace(owner, async () => {
+    const model = await providerModel("Defaults owner provider")
+    await saveModelConfigurations([{ providerId: model.provider.id, modelId: model.model.id }], { requestDefaults: { payload: { temperature: 0.3 } } })
+    await upsertAlias({ alias: "defaults-alias", name: "Defaults alias", targetModelId: model.modelId })
+    return model
+  })
+  const [share] = await runInWorkspace(owner, () => setModelShareTargets(target.model.id, [recipient.id]))
+  await runInWorkspace(recipient, () => upsertAlias({ alias: "shared-defaults", name: "Shared defaults", targetModelId: target.modelId, sharedModelId: share!.id }))
+  const bodies: Record<string, unknown>[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => { bodies.push(JSON.parse(String(init?.body))); return chatResponse() }) as unknown as typeof fetch
+  const request = (model: string) => proxyGatewayRequestInWorkspace(new Request("http://rawroute.test/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages: [{ role: "user", content: "hello" }] }) }), "/v1/chat/completions", { id: "synthetic-key" })
+  expect((await runInWorkspace(owner, () => request(target.modelId))).status).toBe(200)
+  expect((await runInWorkspace(owner, () => request("defaults-alias"))).status).toBe(200)
+  expect((await runInWorkspace(recipient, () => request("shared-defaults"))).status).toBe(200)
+  expect((await runInWorkspace(owner, () => testComboMemberPolicy({ modelId: target.modelId, customPayload: { top_p: 0.5 } }))).status).toBe("verified")
+  expect(bodies.map(body => body.temperature)).toEqual([0.3, 0.3, 0.3, 0.3])
+  expect(bodies[3]!.top_p).toBe(0.5)
 })
 
 test("classifies original provider failures before conversion and tries combo alternatives", async () => {

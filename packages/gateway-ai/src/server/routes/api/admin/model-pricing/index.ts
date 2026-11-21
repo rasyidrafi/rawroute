@@ -1,11 +1,8 @@
-import { scheduleWorkspaceTask } from "@rawroute/platform/server/background-tasks"
-
 import { findModelsDevCanonicalModel, searchModelsDevCanonicalModels } from "../../../../models-dev"
-import { createPricingGroup, deletePricingGroup, getPricingAdminData, runPricingJob, savePricingVersion, syncModelPricingGroups, updatePricingGroup } from "../../../../model-pricing"
+import { createPricingGroup, deletePricingGroup, getPricingAdminData, syncModelPricingGroups, updatePricingGroup } from "../../../../model-pricing"
 import { jsonError } from "@rawroute/observability/contracts/http"
 
 import { recordLog } from "../../../../logging"
-import type { PricingCanonicalSource, PricingServiceTier } from "../../../../../contracts/domain"
 
 export async function GET(request: Request) {
   try {
@@ -28,29 +25,21 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null) as Record<string, unknown> | null
   const action = typeof body?.action === "string" ? body.action : ""
-  const canonical = body?.canonicalModelId && typeof body.canonicalModelId === "string"
-    ? {
-        id: body.canonicalModelId,
-        source: body.canonicalSource === "custom" ? "custom" as PricingCanonicalSource : "models.dev" as PricingCanonicalSource,
-        name: typeof body.canonicalModelName === "string" ? body.canonicalModelName : undefined,
-        provider: typeof body.canonicalProvider === "string" ? body.canonicalProvider : undefined,
-      }
-    : body?.canonicalModelId === null
-      ? null
-      : undefined
   try {
+    const allowed = new Set(action === "sync" ? ["action"] : action === "create-group" ? ["action", "name", "modelIds"] : action === "update-group" ? ["action", "groupId", "name", "modelIds"] : action === "delete-group" ? ["action", "groupId"] : [])
+    if (!body || Object.keys(body).some(key => !allowed.has(key))) throw new Error("Unsupported model group field.")
     if (action === "sync") {
       const groups = await syncModelPricingGroups()
       recordLog("admin.model.pricing.groups.synced", { count: groups.length }, { level: "info" })
       return Response.json({ groups })
     }
     if (action === "create-group") {
-      const group = await createPricingGroup(String(body?.name || ""), Array.isArray(body?.modelIds) ? body.modelIds.filter((value): value is string => typeof value === "string") : [], canonical)
+      const group = await createPricingGroup(String(body?.name || ""), Array.isArray(body?.modelIds) ? body.modelIds.filter((value): value is string => typeof value === "string") : [])
       recordLog("admin.model.pricing.group.created", { groupId: group.id }, { level: "info" })
       return Response.json({ group })
     }
     if (action === "update-group") {
-      const group = await updatePricingGroup(String(body?.groupId || ""), Array.isArray(body?.modelIds) ? body.modelIds.filter((value): value is string => typeof value === "string") : [], canonical, typeof body?.name === "string" ? body.name : undefined)
+      const group = await updatePricingGroup(String(body?.groupId || ""), Array.isArray(body?.modelIds) ? body.modelIds.filter((value): value is string => typeof value === "string") : [], undefined, typeof body?.name === "string" ? body.name : undefined)
       recordLog("admin.model.pricing.group.updated", { groupId: group.id }, { level: "info" })
       return Response.json({ group })
     }
@@ -60,25 +49,7 @@ export async function POST(request: Request) {
       recordLog("admin.model.pricing.group.deleted", { groupId }, { level: "info" })
       return Response.json({ ok: true })
     }
-    if (action === "save-version") {
-      const rates = {
-        inputMicrosPerMillion: Number(body?.inputMicrosPerMillion),
-        outputMicrosPerMillion: Number(body?.outputMicrosPerMillion),
-        cacheReadMicrosPerMillion: Number(body?.cacheReadMicrosPerMillion),
-        cacheCreationMicrosPerMillion: Number(body?.cacheCreationMicrosPerMillion),
-      }
-      const contextTiers = Array.isArray(body?.contextTiers) ? body.contextTiers.map((tier) => {
-        const value = tier as Record<string, unknown>
-        return { id: typeof value.id === "string" ? value.id : crypto.randomUUID(), thresholdTokens: Number(value.thresholdTokens), inputMicrosPerMillion: Number(value.inputMicrosPerMillion), outputMicrosPerMillion: Number(value.outputMicrosPerMillion), cacheReadMicrosPerMillion: Number(value.cacheReadMicrosPerMillion), cacheCreationMicrosPerMillion: Number(value.cacheCreationMicrosPerMillion) }
-      }) : []
-      const result = await savePricingVersion({ groupId: String(body?.groupId || ""), rates, contextTiers, serviceTiers: body?.serviceTiers as PricingServiceTier[] | undefined, mode: body?.mode === "replace" ? "replace" : "new" })
-      const job = result.job
-      if (job) {
-        void scheduleWorkspaceTask(`pricing:${job.id}`, () => runPricingJob(job.id))
-      }
-      recordLog("admin.model.pricing.version.saved", { groupId: result.version.groupId, versionId: result.version.id }, { level: "info" })
-      return Response.json(result)
-    }
+
   } catch (error) {
     recordLog("admin.model.pricing.update.failed", { action, error: error instanceof Error ? error.message : "Unknown error" }, { level: "error" })
     return jsonError(error instanceof Error ? error.message : "Unable to update model pricing.", 400)

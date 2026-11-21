@@ -13,7 +13,6 @@ const AliasesView = lazy(() => import("./components/aliases-view").then(module =
 const OverviewUsageView = lazy(() => import("./components/overview-usage-view").then(module => ({ default: module.OverviewUsageView })))
 const KeyUsageView = lazy(() => import("./components/key-usage-view").then(module => ({ default: module.KeyUsageView })))
 const BudgetsView = lazy(() => import("./components/budgets-view").then(module => ({ default: module.BudgetsView })))
-const ModelPricingView = lazy(() => import("./components/model-pricing-view").then(module => ({ default: module.ModelPricingView })))
 
 function ProviderPage() {
   const { providerId } = useParams()
@@ -34,7 +33,6 @@ export const aiViews = {
   integrationOpencode: <IntegrationDetailView integration="opencode" />,
   integrationCodex: <IntegrationDetailView integration="codex" />,
   budgets: <BudgetsView />,
-  pricing: <ModelPricingView />,
 } satisfies Record<keyof typeof aiPages, ReactElement>
 
 export const PublicPage = lazy(() => import("./pages/public").then(module => ({ default: module.PublicPage })))

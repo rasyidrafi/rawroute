@@ -10,9 +10,11 @@ import { mapConcurrent } from "@rawroute/platform/server/concurrency"
 import { listWorkspaces } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import type { GatewayAuthentication } from "@rawroute/platform/contracts/request-identity"
+import { scheduleRepricingJobs } from "./model-pricing"
 
 async function startAiServer() {
   await mapConcurrent((await listWorkspaces()).filter(workspace => workspace.status === "active"), 4, workspace => runInWorkspace(workspace, async () => {
+    scheduleRepricingJobs()
     if ((await listProviders()).some(provider => provider.prefix === "codex")) scheduleCodexModelRefresh(true)
   }))
   startCodexResetAutomation()

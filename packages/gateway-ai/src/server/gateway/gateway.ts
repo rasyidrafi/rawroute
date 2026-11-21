@@ -698,6 +698,7 @@ export function sharedUsageEventCopies(event: UsageEvent, shared: NonNullable<Re
     pricingConfidence: event.pricingConfidence === "unpriced" ? "unpriced" : "exact",
     costSource: undefined,
     pricingGroupId: undefined,
+    pricingModelId: undefined,
     pricingVersionId: undefined,
     pricingContextTier: undefined,
     sharedUsage: { shareId: shared.id, role: "consumer", peerWorkspaceId: shared.ownerWorkspaceId, peerWorkspaceName: shared.ownerWorkspaceName, sourceGatewayModelId: shared.sourceGatewayModelId },
@@ -762,7 +763,7 @@ async function recordGatewayUsage(input: GatewayUsageRecordingInput) {
       : undefined,
     predictionMethod: shouldSettleEstimate ? input.budgetState.predictionMethod : undefined,
     predictionSampleCount: shouldSettleEstimate ? input.budgetState.predictionSampleCount : undefined,
-  }, input.budgetState.pricing)
+  }, input.shared ? input.budgetState.pricing || null : input.budgetState.pricing)
   if (input.completedAt) event.completedAt = input.completedAt
   if (!input.shared) {
     await recordUsageEvent(event, input.budgetState.usageContext)

@@ -2,7 +2,13 @@ import { expect, test } from "bun:test"
 import { calculateCostMicros, extractUsageMetrics, normalizeUsageMetrics } from "../../packages/gateway-ai/src/server/usage-metrics"
 import { collectStreamUsage } from "../../packages/gateway-ai/src/server/gateway/stream-usage"
 import { mergeCatalogServiceTiers, requestServiceTier } from "../../packages/gateway-ai/src/contracts/service-tier"
-import { modelsDevPricing } from "../../packages/gateway-ai/src/server/models-dev-pricing"
+import { modelsDevPricing, modelsDevPricingInput } from "../../packages/gateway-ai/src/server/models-dev-pricing"
+
+test("catalog editor input distinguishes absent values and explicit zero including multipliers", () => {
+  const result = modelsDevPricingInput({ cost: { text: { input: { price: 0, cache: { read: 0 } }, output: {} }, multipliers: [{ when: { speed: { equals: "fast" } }, factor: 0 }] } })
+  expect(result.pricing).toEqual({ inputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0 })
+  expect(result.serviceTiers).toEqual([{ serviceTier: "fast", multiplier: 0, inputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, contextTiers: [] }])
+})
 
 const rates = (factor: number) => ({ inputMicrosPerMillion: 10_000_000 * factor, outputMicrosPerMillion: 50_000_000 * factor, cacheReadMicrosPerMillion: 1_000_000 * factor, cacheCreationMicrosPerMillion: 0 })
 const pricing = { ...rates(1), serviceTiers: [{ serviceTier: "priority", ...rates(2), contextTiers: [] }, { serviceTier: "ultrafast", ...rates(6), contextTiers: [] }] }

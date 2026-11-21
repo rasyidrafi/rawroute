@@ -70,6 +70,8 @@ export interface Model {
   source?: ModelSource
   discovery?: { lastSeenAt?: string; accountIds: string[]; stale: boolean }
   reasoningCapability?: ModelReasoningCapability
+  catalogReference?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
+  requestDefaults?: { reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
   providerProtocol?: Protocol
   createdAt: string
 }
@@ -217,6 +219,7 @@ export interface UsageEvent {
   predictionMethod?: "same-key-model-day-median" | "same-key-model-median" | "same-model-day-median" | "same-model-median" | "same-key-model-p25" | "pooled-model-p25" | "default-model-shrunk-p25" | "openai-codex-payload-calibrated-p50" | "openai-codex-payload-calibrated-p75-reservation"
   predictionSampleCount?: number
   pricingGroupId?: string
+  pricingModelId?: string
   pricingVersionId?: string
   pricingContextTier?: string
   sharedUsage?: {
@@ -256,6 +259,7 @@ export interface CanonicalModelSummary {
   provider: string
   family: string | null
   pricing: PricingRates
+  pricingInput?: CatalogPricingInput
   contextTiers: PricingContextTier[]
   serviceTiers?: PricingServiceTier[]
   contextLimit: number | null
@@ -291,6 +295,24 @@ export interface ModelPricingVersion extends PricingRates {
   serviceTiers?: PricingServiceTier[]
 }
 
+/** Independent schedule owned by a local model document, not its display group. */
+export interface ModelOwnedPricingVersion extends PricingRates {
+  id: string
+  modelId: string
+  version: number
+  effectiveAt: string
+  createdAt: string
+  updatedAt: string
+  contextTiers: PricingContextTier[]
+  serviceTiers: PricingServiceTier[]
+}
+
+export interface CatalogPricingInput {
+  pricing: Partial<PricingRates>
+  contextTiers: Array<Partial<PricingRates> & { id: string; thresholdTokens: number }>
+  serviceTiers: Array<Partial<PricingRates> & { serviceTier: string; multiplier?: number; contextTiers: Array<Partial<PricingRates> & { id: string; thresholdTokens: number }> }>
+}
+
 export type PricingJobStatus = "queued" | "running" | "completed" | "failed"
 
 export interface PricingJob {
@@ -304,6 +326,7 @@ export interface PricingJob {
   completedAt?: string
   error?: string
   updatedAt: string
+  modelId?: string
 }
 
 export interface GatewayKeyBudget {

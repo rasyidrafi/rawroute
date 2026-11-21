@@ -90,7 +90,7 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await authenticate(page)
   await seedProviderAndModel(page)
   await page.goto("/dashboard/ai/routing")
-  await expect(page.getByRole("link", { name: "Model routing" })).toBeVisible()
+  await expect(page.getByRole("link", { name: "Models & routing" })).toBeVisible()
   await expect(page.getByText("No combos yet.", { exact: false })).toBeVisible()
 
   await page.getByRole("button", { name: "Add combo" }).click()
@@ -103,7 +103,7 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByText("my-cool-model")).toBeVisible()
-  await expect(page.getByRole("cell", { name: "alias-target/target-model" })).toBeVisible()
+  await expect(page.getByRole("table").filter({ hasText: "Models / fallback order" }).getByRole("cell", { name: "alias-target/target-model", exact: true })).toBeVisible()
 
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
   await dialog.getByPlaceholder("auto", { exact: true }).fill("my-cool-model")
@@ -148,7 +148,7 @@ test("Model routing menu creates, reorders and deletes a fallback combo", async 
   await expect(dialog).toBeHidden()
 
   await expect(page.getByText("coding-fallback")).toBeVisible()
-  await expect(page.getByText("alias-target/target-model-2")).toBeVisible()
+  await expect(page.getByRole("table").filter({ hasText: "Models / fallback order" }).getByText("alias-target/target-model-2")).toBeVisible()
 
   await page.getByRole("button", { name: "Edit Coding fallback" }).click()
   const dragHandle = dialog.getByRole("button", { name: "Drag alias-target/target-model-2 to reorder" })

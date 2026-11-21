@@ -9,12 +9,11 @@ export const aiPages = {
   providers: { path: "/dashboard/ai/providers", skeleton: "providers", title: "Providers", scope: "workspace", owner: "ai", app: "ai-gateway" },
   provider: { path: "/dashboard/ai/providers/:providerId", skeleton: "provider-detail", title: "Provider", scope: "workspace", owner: "ai", app: "ai-gateway" },
   codex: { path: "/dashboard/ai/codex-providers", skeleton: "codex-detail", title: "Codex Providers", scope: "workspace", owner: "ai", app: "ai-gateway" },
-  aliases: { path: "/dashboard/ai/routing", skeleton: "aliases", title: "Model routing", scope: "workspace", owner: "ai", app: "ai-gateway" },
+  aliases: { path: "/dashboard/ai/routing", skeleton: "aliases", title: "Models & routing", scope: "workspace", owner: "ai", app: "ai-gateway" },
   integrations: { path: "/dashboard/ai/integrations", skeleton: "integrations", title: "Integrations", scope: "workspace", owner: "ai", app: "ai-gateway" },
   integrationOpencode: { path: "/dashboard/ai/integrations/opencode", skeleton: "integration-opencode", title: "OpenCode integration", scope: "workspace", owner: "ai", app: "ai-gateway" },
   integrationCodex: { path: "/dashboard/ai/integrations/codex", skeleton: "integration-codex", title: "Codex integration", scope: "workspace", owner: "ai", app: "ai-gateway" },
   budgets: { path: "/dashboard/ai/budgets", skeleton: "budgets", title: "Budgets", scope: "workspace", owner: "ai", app: "ai-gateway" },
-  pricing: { path: "/dashboard/ai/pricing", skeleton: "model-pricing", title: "Model Pricing", scope: "workspace", owner: "ai", app: "ai-gateway" },
 } as const satisfies Record<string, DashboardPageMeta>
 
 export const publicUsageRoutes = { keyUsage: "/usage/keys/:keyId" } as const

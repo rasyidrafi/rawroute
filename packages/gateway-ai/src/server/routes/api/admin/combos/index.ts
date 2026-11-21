@@ -71,6 +71,7 @@ async function validateCombo(input: Partial<ModelCombo> & { originalId?: string 
   const [models, providers, combos] = await Promise.all([listModels(), listProviders(), listCombos()])
   const enabledProviderIds = new Set(providers.filter((provider) => provider.enabled !== false).map((provider) => provider.id))
   const availableModelIds = new Set(models.filter((model) => model.enabled && enabledProviderIds.has(model.providerId)).map((model) => model.gatewayModelId || model.id))
+  const localModels = new Map(models.map(model => [model.gatewayModelId || model.id, model]))
   await Promise.all(members.map(async (member) => {
     if (member.sharedModelId) {
       const shared = await getSharedModelForRecipient(member.sharedModelId)
@@ -78,7 +79,8 @@ async function validateCombo(input: Partial<ModelCombo> & { originalId?: string 
     } else if (!availableModelIds.has(member.modelId)) throw new Error("One or more combo models are unavailable.")
   }))
   if (availableModelIds.has(combo) || combos.some((entry) => cleanAliasId(entry.combo) === combo && entry.id !== input.originalId)) throw new Error("Combo gateway ID is already in use.")
-  return { combo, name, members, existing: input.originalId ? combos.find((entry) => entry.id === input.originalId) : undefined }
+  const expectedLocalModels = members.filter(member => !member.sharedModelId).map(member => localModels.get(member.modelId)!)
+  return { combo, name, members, existing: input.originalId ? combos.find((entry) => entry.id === input.originalId) : undefined, expectedLocalModels }
 }
 
 export async function POST(request: Request) {
@@ -115,7 +117,7 @@ export async function POST(request: Request) {
       const result = results.find((entry) => entry.modelId === member.modelId)!
       return { ...member, validation: { status: result.status, testedAt, message: result.message, configHash: memberPolicyConfigHash(member) } }
     })
-    const combo = await upsertCombo({ ...value, originalId: input.originalId })
+    const combo = await upsertCombo({ combo: value.combo, name: value.name, members: value.members, originalId: input.originalId }, value.expectedLocalModels)
     invalidateDashboardPresentation()
     recordLog("admin.combo.saved", { combo: combo.combo }, { level: "info" })
     return Response.json({ combo })

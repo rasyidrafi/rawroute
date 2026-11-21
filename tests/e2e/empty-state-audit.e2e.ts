@@ -191,6 +191,8 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
     apiKeys: [],
     codexAccounts: [],
   } }))
+  await page.route("**/api/admin/model-editor", route => route.fulfill({ json: { providers: [], models: [], groups: [], prices: {} } }))
+  await page.route("**/api/admin/model-pricing/jobs", route => route.fulfill({ json: { jobs: [] } }))
   await page.route("**/api/admin/model-pricing**", route => {
     const url = new URL(route.request().url())
     return route.fulfill({ json: url.searchParams.has("catalog") ? { models: [] } : { groups: [], models: [], ungroupedModels: [], jobs: [] } })
@@ -216,14 +218,11 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
   await page.getByRole("tab", { name: "Beyond Limits" }).click()
   await expect(page.getByRole("heading", { name: "No enabled models available" })).toHaveCount(1)
 
-  await page.goto("/dashboard/ai/pricing")
-  await expect(page.getByRole("heading", { name: "No model groups found" })).toBeVisible()
-  await expect(page.getByRole("heading", { name: "No repricing history yet" })).toBeVisible()
-  await page.getByRole("button", { name: "New custom group" }).click()
-  await expect(page.getByRole("heading", { name: "No available models" })).toBeVisible()
-  await page.getByRole("button", { name: /Select pricing reference model/ }).click()
-  await expect(page.getByRole("heading", { name: "No pricing reference models available" })).toBeVisible()
-  await page.keyboard.press("Escape")
+  await page.goto("/dashboard/ai/routing")
+  await expect(page.getByText("No ungrouped models.")).toBeVisible()
+  await expect(page.getByText("No repricing history.")).toBeVisible()
+  await page.getByRole("button", { name: "New group" }).click()
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
   await page.getByRole("button", { name: "Cancel" }).click()
 
   await page.goto("/dashboard/tools/catalog")

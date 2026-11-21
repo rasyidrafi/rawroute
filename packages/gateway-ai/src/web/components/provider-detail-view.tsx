@@ -15,7 +15,7 @@ import { ConfirmAction, EmptyTableRow, NotFoundState } from "@rawroute/ui/resour
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { withPendingAction } from "@rawroute/ui/pending-action"
 import { codexUsageError, CodexPlanBadge, CodexQuotaTableCell, type UsageResponse } from "./codex-quota"
-import { ModelForm } from "./model-form"
+import { ModelEditor } from "./model-editor"
 import { ModelShareButton } from "./model-share-button"
 import { ProviderApiKeyForm } from "./provider-api-key-form"
 import { ProviderForm } from "./provider-form"
@@ -354,22 +354,6 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
       await mutate()
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
   }
-  async function saveModel(model: Partial<Model> & { originalId?: string }) {
-    setPending((current) => new Set(current).add("save-model"))
-    try {
-      await apiPost(`/api/admin/providers/${provider.id}/models`, { model })
-      toast.success(editingModel ? "Model updated" : "Model saved")
-      await mutate()
-      await refreshCachedResource("/api/admin/providers")
-      setModelOpen(false)
-      return true
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Request failed")
-      return false
-    } finally {
-      setPending((current) => { const next = new Set(current); next.delete("save-model"); return next })
-    }
-  }
   async function deleteModel(model: Model) {
     const pendingKey = `delete-model:${model.id}`
     setPending((current) => new Set(current).add(pendingKey))
@@ -395,7 +379,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
         </CardHeader>
         <Dialog open={modelOpen} onOpenChange={(open) => { setModelOpen(open); if (!open) setEditingModel(null) }}>
           <DialogContent>
-            <ModelForm key={editingModel?.id || "new"} provider={provider} model={editingModel} onSave={saveModel} />
+            <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={() => setModelOpen(false)} onSaved={async () => { setModelOpen(false); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
           </DialogContent>
         </Dialog>
         <CardContent>
@@ -414,7 +398,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
                   <TableCell>{model.upstreamModel}</TableCell>
                   {showProtocol && <TableCell>{protocolLabels[provider.protocol]}</TableCell>}
                   <TableCell><Badge variant={status === "Available" ? "secondary" : "outline"}>{status}</Badge>{unavailable && <span title="No connected account currently lists this model." aria-label="No connected account currently lists this model." tabIndex={0}><InfoIcon className="ml-1 inline size-3.5 text-muted-foreground" /></span>}</TableCell>
-                  <TableCell><div className="flex items-center justify-end gap-1">{discovered && !unavailable && <Button size="icon-sm" variant="outline" aria-label={`${model.enabled ? "Disable" : "Enable"} ${model.name}`} aria-pressed={model.enabled} onClick={() => void toggleDiscoveredModel(model)}><PowerIcon /></Button>}<ModelShareButton modelId={model.id} modelName={model.name} disabled={!model.enabled || unavailable || !provider.enabled} onSaved={mutate} />{unavailable && (model.removalBlockers?.length ? <span className="max-w-60 whitespace-normal text-xs text-muted-foreground">Remove from {model.removalBlockers.join(", ")} first.</span> : <ConfirmAction title={`Remove ${model.name} from this list?`} buttonLabel="Remove" description="Past requests, usage, and costs will be kept." pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)} />)}{!discovered && <><Button aria-label={`Edit ${model.name}`} size="icon-sm" variant="outline" onClick={() => { setEditingModel(model); setModelOpen(true) }}><PencilIcon /></Button><ConfirmAction title={`Delete ${model.name}?`} description={`This permanently removes the ${model.name} mapping.`} pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)}><Trash2Icon /></ConfirmAction></>}</div></TableCell>
+                  <TableCell><div className="flex items-center justify-end gap-1">{discovered && !unavailable && <Button size="icon-sm" variant="outline" aria-label={`${model.enabled ? "Disable" : "Enable"} ${model.name}`} aria-pressed={model.enabled} onClick={() => void toggleDiscoveredModel(model)}><PowerIcon /></Button>}<ModelShareButton modelId={model.id} modelName={model.name} disabled={!model.enabled || unavailable || !provider.enabled} onSaved={mutate} />{unavailable && (model.removalBlockers?.length ? <span className="max-w-60 whitespace-normal text-xs text-muted-foreground">Remove from {model.removalBlockers.join(", ")} first.</span> : <ConfirmAction title={`Remove ${model.name} from this list?`} buttonLabel="Remove" description="Past requests, usage, and costs will be kept." pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)} />)}<Button aria-label={`Configure ${model.name}`} size="icon-sm" variant="outline" onClick={() => { setEditingModel(model); setModelOpen(true) }}><PencilIcon /></Button>{!discovered && <ConfirmAction title={`Delete ${model.name}?`} description={`This permanently removes the ${model.name} mapping.`} pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)}><Trash2Icon /></ConfirmAction>}</div></TableCell>
                 </TableRow>
               })}
               {!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 6 : 5} />}

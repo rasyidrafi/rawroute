@@ -176,6 +176,8 @@ function modelFromSnapshot(snapshot: DocumentSnapshot, providerId: string): Mode
     source: data.source || "custom",
     discovery: data.discovery,
     reasoningCapability: data.reasoningCapability,
+    catalogReference: data.catalogReference,
+    requestDefaults: data.requestDefaults,
     createdAt: data.createdAt || "",
   }
 }
@@ -243,6 +245,8 @@ function storedModel(model: Model) {
     source: model.source,
     discovery: model.discovery,
     reasoningCapability: model.reasoningCapability,
+    catalogReference: model.catalogReference,
+    requestDefaults: model.requestDefaults,
     createdAt: model.createdAt,
   })
 }
@@ -664,6 +668,69 @@ function modelRef(providerId: string, modelId: string) {
   return modelsRef(providerId).doc(modelId)
 }
 
+/** Local model access for a composed configuration transaction. */
+export async function modelInTransaction(transaction: Transaction, providerId: string, modelId: string) {
+  const snapshot = await transaction.get(modelRef(providerId, modelId))
+  return snapshot.exists ? modelFromSnapshot(snapshot, providerId) : undefined
+}
+
+export async function providerInTransaction(transaction: Transaction, providerId: string) {
+  const snapshot = await transaction.get(providerRef(providerId))
+  return snapshot.exists ? providerFromSnapshot(snapshot) : undefined
+}
+
+export function memoryProviderConfiguration(providerId: string) {
+  return ensureMemorySeeded().providers.get(providerId)
+}
+
+export function memoryModelRoutingReferences(model: Model) {
+  const state = ensureMemorySeeded()
+  return [...state.aliases.values()].some(alias => !alias.sharedModelId && alias.targetModelId === model.gatewayModelId)
+    || [...state.combos.values()].some(combo => combo.members.some(member => !member.sharedModelId && member.modelId === model.gatewayModelId))
+}
+
+export async function modelRoutingReferencesInTransaction(transaction: Transaction, model: Model) {
+  const [aliases, combos] = await Promise.all([transaction.get(aliasesRef()), transaction.get(combosRef())])
+  return aliases.docs.some(doc => { const alias = aliasFromSnapshot(doc); return !alias.sharedModelId && alias.targetModelId === model.gatewayModelId })
+    || combos.docs.some(doc => comboFromSnapshot(doc).members.some(member => !member.sharedModelId && member.modelId === model.gatewayModelId))
+}
+
+export function stageModelConfiguration(transaction: Transaction, model: Model) {
+  transaction.set(modelRef(model.providerId, model.id), storedModel(model))
+}
+
+/** Called only after the entire memory configuration has been validated. */
+export function commitMemoryModelConfigurations(models: Model[]) {
+  const state = ensureMemorySeeded()
+  for (const model of models) state.models.get(model.providerId)!.set(model.id, model)
+}
+
+export function memoryModelConfiguration(providerId: string, modelId: string) {
+  return ensureMemorySeeded().models.get(providerId)?.get(modelId)
+}
+
+/** Prepare identity changes against a private copy, then publish after all validation. */
+export function prepareMemoryModelIdentity(providerId: string, input: Partial<Model> & { originalId?: string }) {
+  const live = ensureMemorySeeded()
+  const staged: MemoryState = { ...live, providers: new Map(live.providers), models: new Map([...live.models].map(([id, models]) => [id, new Map(models)])), gatewayIds: new Map(live.gatewayIds) }
+  const model = memoryUpsertModel(providerId, input, false, staged)
+  return { model, commit: (configured: Model) => {
+    staged.models.get(providerId)!.set(configured.id, configured)
+    live.providers = staged.providers
+    live.models = staged.models
+    live.gatewayIds = staged.gatewayIds
+  } }
+}
+
+/** Resolve ownership inside the caller's transaction, without joining the database queue again. */
+export async function modelExistsInTransaction(transaction: Transaction, modelId: string) {
+  const providers = await transaction.get(providersRef())
+  for (const provider of providers.docs) {
+    if ((await transaction.get(modelRef(provider.id, modelId))).exists) return true
+  }
+  return false
+}
+
 function aliasesRef() {
   return workspaceRootRef().collection("aliases")
 }
@@ -946,9 +1013,16 @@ function compareCombos(left: ModelCombo, right: ModelCombo) {
   return left.combo.localeCompare(right.combo, undefined, { sensitivity: "base", numeric: true })
 }
 
-export async function upsertCombo(input: Partial<ModelCombo> & { originalId?: string }): Promise<ModelCombo> {
+type ExpectedComboModel = Pick<Model, "id" | "providerId" | "gatewayModelId">
+
+export async function upsertCombo(input: Partial<ModelCombo> & { originalId?: string }, expectedLocalModels?: ExpectedComboModel[]): Promise<ModelCombo> {
   validateComboInput(input)
-  const combo = isMemoryBackend() ? memorySecurityMutation("combo", "config.update", () => memoryUpsertCombo(input)) : await sqliteUpsertCombo(input)
+  const combo = isMemoryBackend() ? memorySecurityMutation("combo", "config.update", () => {
+    for (const expected of expectedLocalModels || []) {
+      if (memoryModelConfiguration(expected.providerId, expected.id)?.gatewayModelId !== expected.gatewayModelId) throw new Error("A combo model changed. Reload and try again.")
+    }
+    return memoryUpsertCombo(input)
+  }) : await sqliteUpsertCombo(input, expectedLocalModels)
   invalidateRoutingCaches()
   return combo
 }
@@ -1610,7 +1684,10 @@ async function sqliteListProviderModels(providerId: string): Promise<Model[]> {
 
 async function sqliteUpsertModel(providerId: string, input: Partial<Model> & { originalId?: string }, discover = false): Promise<Model> {
   const sqlite = getLocalDatabase()
-  return sqlite.runTransaction(async (transaction) => {
+  return sqlite.runTransaction(transaction => sqliteUpsertModelInTransaction(transaction, providerId, input, discover))
+}
+
+export async function sqliteUpsertModelInTransaction(transaction: Transaction, providerId: string, input: Partial<Model> & { originalId?: string }, discover = false): Promise<Model> {
     const providerDocSnapshot = await transaction.get(providerRef(providerId))
     if (!providerDocSnapshot.exists) throw new Error("Provider is missing.")
     if (discover) {
@@ -1669,7 +1746,6 @@ async function sqliteUpsertModel(providerId: string, input: Partial<Model> & { o
     }
     bumpRoutingRevision(transaction)
     return model
-  })
 }
 
 async function sqliteDeleteModel(providerId: string, modelId: string): Promise<void> {
@@ -1755,9 +1831,11 @@ async function sqliteListCombos(): Promise<ModelCombo[]> {
   return snapshot.docs.map(comboFromSnapshot).sort(compareCombos)
 }
 
-async function sqliteUpsertCombo(input: Partial<ModelCombo> & { originalId?: string }): Promise<ModelCombo> {
+async function sqliteUpsertCombo(input: Partial<ModelCombo> & { originalId?: string }, expectedLocalModels?: ExpectedComboModel[]): Promise<ModelCombo> {
   const sqlite = getLocalDatabase()
   return sqlite.runTransaction(async (transaction) => {
+    const models = await Promise.all((expectedLocalModels || []).map(expected => modelInTransaction(transaction, expected.providerId, expected.id)))
+    if (models.some((model, index) => model?.gatewayModelId !== expectedLocalModels![index].gatewayModelId)) throw new Error("A combo model changed. Reload and try again.")
     const existingSnapshot = input.originalId ? await transaction.get(comboRef(input.originalId)) : undefined
     const existing = existingSnapshot?.exists ? comboFromSnapshot(existingSnapshot) : undefined
     if (input.originalId && !existing) throw new Error("Combo not found.")
@@ -2030,8 +2108,7 @@ function memoryDeleteProviderApiKey(providerId: string, apiKeyId: string): void 
 
 }
 
-function memoryUpsertModel(providerId: string, input: Partial<Model> & { originalId?: string }, discover = false): Model {
-  const state = ensureMemorySeeded()
+function memoryUpsertModel(providerId: string, input: Partial<Model> & { originalId?: string }, discover = false, state = ensureMemorySeeded()): Model {
   const provider = state.providers.get(providerId)
   if (!provider) throw new Error("Provider is missing.")
   const slot = state.models.get(providerId) || new Map<string, Model>()

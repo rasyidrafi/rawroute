@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 
-import { getSqliteDatabase, type SqliteDatabase } from "@rawroute/platform/server/database"
-import { listModels, listProviders } from "./store"
+import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
+import { listModels, listProviders, memoryModelConfiguration, modelInTransaction } from "./store"
 import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/storage-config"
 import type { ModelShare, SharedModelView } from "../contracts/domain"
 import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
@@ -18,6 +18,16 @@ function db() { return localDatabase ||= getSqliteDatabase() }
 function prefix() { return collectionPrefix() }
 function sharesRef() { return db().collection(`${prefix()}_model_shares`) }
 function memoryShares() { return globalThis.__rawrouteModelShares ||= new Map<string, ModelShare>() }
+
+export function memoryModelHasActiveShare(modelId: string) {
+  const workspaceId = currentWorkspaceId()
+  return [...memoryShares().values()].some(share => share.ownerWorkspaceId === workspaceId && share.sourceModelId === modelId && share.status === "active")
+}
+
+export async function modelHasActiveShareInTransaction(transaction: Transaction, modelId: string) {
+  const snapshot = await transaction.get(sharesRef().where("ownerWorkspaceId", "==", currentWorkspaceId()).where("sourceModelId", "==", modelId))
+  return snapshot.docs.some(doc => doc.data()?.status === "active")
+}
 function shareId(ownerWorkspaceId: string, sourceModelId: string, recipientWorkspaceId: string) {
   return `share-${createHash("sha256").update(`${ownerWorkspaceId}:${sourceModelId}:${recipientWorkspaceId}`).digest("hex").slice(0, 24)}`
 }
@@ -68,18 +78,23 @@ async function readShare(id: string) {
 async function writeShares(shares: ModelShare[]) {
   if (!shares.length) return
   if (isMemoryBackend()) {
+    for (const share of shares) {
+      const model = memoryModelConfiguration(share.sourceProviderId, share.sourceModelId)
+      if (share.status === "active" && model?.gatewayModelId !== share.sourceGatewayModelId) throw new Error("Model changed while updating sharing. Try again.")
+    }
     for (const share of shares) memoryShares().set(share.id, share)
     appendMemoryAudit({ resource: "model-sharing", action: "config.update", workspaceId: currentWorkspaceId(), result: "success" })
     invalidateSharesCache()
     return
   }
-  const batch = db().batch()
-  for (const share of shares) {
-    const { id, ...data } = share
-    batch.set(sharesRef().doc(id), data)
-  }
-  await batch.commit()
-  invalidateSharesCache()
+  await db().runTransaction(async transaction => {
+    const models = await Promise.all(shares.map(share => share.status === "active" ? modelInTransaction(transaction, share.sourceProviderId, share.sourceModelId) : undefined))
+    shares.forEach((share, index) => {
+      if (share.status === "active" && models[index]?.gatewayModelId !== share.sourceGatewayModelId) throw new Error("Model changed while updating sharing. Try again.")
+      const { id, ...data } = share
+      transaction.set(sharesRef().doc(id), data)
+    })
+  }, invalidateSharesCache)
 }
 
 async function activeSource(share: ModelShare) {

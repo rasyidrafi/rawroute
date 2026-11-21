@@ -1,6 +1,6 @@
 import { resolveSharedModelForRecipient } from "../model-shares"
 import { listAliases, listModels, listProviderApiKeys, listProviders } from "../store"
-import type { AuthType, ModelReasoningCapability, Protocol, ProviderApiKey } from "../../contracts/domain"
+import type { AuthType, Model, ModelReasoningCapability, Protocol, ProviderApiKey } from "../../contracts/domain"
 import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { attachWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
 import { getWorkspace } from "@rawroute/platform/server/runtime"
@@ -22,6 +22,7 @@ export interface ResolvedGatewayModel {
   reasoningPolicy?: boolean
   serviceTierOverride?: "fast"
   customPayload?: Record<string, unknown>
+  requestDefaults?: Model["requestDefaults"]
   reasoningCapability?: ModelReasoningCapability
   upstream?: {
     baseUrl: string
@@ -71,6 +72,7 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
     promptCacheKey: provider.prefix === "codex" || provider.protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true,
     reasoningSummaries: provider.protocol === "openai-responses" && provider.reasoningSummaries === true,
     reasoningCapability: target.reasoningCapability,
+    requestDefaults: target.requestDefaults,
     upstream: {
       baseUrl: provider.baseUrl,
       protocol: provider.protocol,

@@ -1,4 +1,5 @@
 export * from "./domain"
+export * from "./model-editor"
 export * from "./pages"
 export * from "./codex"
 export * from "./overview"

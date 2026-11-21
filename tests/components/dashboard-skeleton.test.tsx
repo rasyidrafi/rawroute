@@ -39,8 +39,8 @@ for (const [path, heading] of [
   })
 }
 
-test("pricing and aliases placeholders use real card and table primitives", () => {
-  for (const variant of ["model-pricing", "aliases"] as const) {
+test("routing placeholder use real card and table primitives", () => {
+  for (const variant of ["aliases"] as const) {
     const markup = renderToStaticMarkup(<DashboardContentSkeleton variant={variant} />)
     expect(markup).toContain('data-slot="page-content"')
     expect(markup).toContain('data-slot="card-header"')

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, jest, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { createRequestLogSchema } from "../../packages/gateway-ai/src/server/request-log-schema"
 import { createServiceTierSchema } from "../../packages/gateway-ai/src/server/service-tier-schema"
+import { assertModelOwnedPricingSchema } from "../../packages/gateway-ai/src/server/model-owned-pricing-schema"
 import { ensureCodexCredentialSchema } from "../../packages/gateway-ai/src/server/codex-credential-schema"
 import { ensureCodexResetSchema } from "../../packages/gateway-ai/src/server/codex-reset-schema"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -13,7 +14,7 @@ import { initializeAiPersistence, queryLocalUsageRange } from "../../packages/ga
 import { getBudgetAdmission, getBudgetRows, getDashboardPayload, getOverviewPayload, recordUsageEvent, resetAnalyticsForTests, updateBudgetWindow, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
 import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
 import { _resetMemoryBackend, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
-import { savePricingVersion, syncModelPricingGroups } from "../../packages/gateway-ai/src/server/model-pricing"
+import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { readMemoryUsageRange, usageRangeSegments } from "../../packages/gateway-ai/src/server/usage-range"
 import { usageCalendarBucket } from "../../packages/gateway-ai/src/server/usage-projection"
 import { normalizeUsageMetrics } from "../../packages/gateway-ai/src/server/usage-metrics"
@@ -42,6 +43,7 @@ function source(db: Database, collection: string, id: string, data: object) {
 function historicalFixture() {
   const db = new Database(file)
   db.run("CREATE TABLE rawroute_documents(path TEXT PRIMARY KEY,collection_path TEXT NOT NULL,document_id TEXT NOT NULL,data TEXT NOT NULL,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+  assertModelOwnedPricingSchema(db, true)
   // These fixtures exercise legacy usage projection with other AI migrations already applied.
   createRequestLogSchema(db)
   createServiceTierSchema(db)
@@ -197,8 +199,7 @@ test("unknown historical finance fails admission only for the affected key/windo
     for(const id of ["a","b"]) await getSqliteDatabase().collection("rawroute_workspaces/financial/apiKeys").doc(id).set({name:id,key:`offline-${id}`,createdAt:"2026-10-01T00:00:00.000Z"})
     const provider=await upsertProvider({name:"Coverage",prefix:"coverage",baseUrl:"https://offline.invalid",protocol:"openai-chat",authType:"none",headers:{},enabled:true})
     const model=await upsertModel(provider.id,{id:"model",name:"Model",gatewayModelId:"coverage/model",upstreamModel:"model"})
-    const group=(await syncModelPricingGroups()).find(entry=>entry.memberModelIds.includes(model.id))!
-    await savePricingVersion({groupId:group.id,mode:"new",rates:{inputMicrosPerMillion:1_000_000,outputMicrosPerMillion:1_000_000,cacheReadMicrosPerMillion:0,cacheCreationMicrosPerMillion:0},contextTiers:[]})
+    await saveModelPricingVersion({modelId:model.id,rates:{inputMicrosPerMillion:1_000_000,outputMicrosPerMillion:1_000_000,cacheReadMicrosPerMillion:0,cacheCreationMicrosPerMillion:0},contextTiers:[],serviceTiers:[]})
     await updateBudgetWindow({anchor:"custom",start:"2026-10-01T00:00:00.000Z",end:"2026-11-01T00:00:00.000Z"})
     for(const id of ["a","b"]) await upsertBudget({apiKeyId:id,weeklyLimitMicros:1000,enabled:true})
     await recordUsageEvent(event("b","2026-10-13T12:00:00.000Z",{gatewayKeyId:"b",costMicros:35}),{usageStartAt:"2026-01-01T00:00:00.000Z",windowEnd:"2026-01-02T00:00:00.000Z"})

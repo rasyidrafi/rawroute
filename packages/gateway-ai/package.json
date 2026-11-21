@@ -11,6 +11,7 @@
     "./server/routes": "./src/server/routes.ts",
     "./server/maintenance/usage-projection": "./src/server/usage-projection.ts",
     "./server/maintenance/request-logs": "./src/server/request-log-schema.ts",
+    "./server/maintenance/model-owned-pricing": "./src/server/maintenance/model-owned-pricing.ts",
     "./server/maintenance/service-tier-pricing": "./src/server/maintenance/service-tier-pricing.ts",
     "./server/maintenance/codex-credentials": "./src/server/maintenance/codex-credentials.ts",
     "./server/maintenance/codex-reset": "./src/server/maintenance/codex-reset.ts",

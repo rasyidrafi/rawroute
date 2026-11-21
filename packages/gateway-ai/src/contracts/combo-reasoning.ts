@@ -47,6 +47,34 @@ export function normalizeComboCustomPayload(value: unknown) {
   return normalized
 }
 
+/** Validate model defaults before storing them or applying them to a request. */
+export function normalizeModelDefaultPayload(value: unknown) {
+  const validateJson = (entry: unknown): void => {
+    if (entry === null || typeof entry === "string" || typeof entry === "boolean" || typeof entry === "number" && Number.isFinite(entry)) return
+    if (Array.isArray(entry)) { entry.forEach(validateJson); return }
+    if (!isPlainObject(entry)) throw new Error("Model defaults must contain only JSON values.")
+    Object.values(entry).forEach(validateJson)
+  }
+  const payload = normalizeComboCustomPayload(value)
+  if (value !== undefined) validateJson(value)
+  if (!payload) return payload
+  const check = (object: Record<string, unknown>, path: string) => {
+    for (const key of ["reasoning", "reasoning_effort", "thinking", "thinking_config", "service_tier", "speed"]) {
+      if (Object.hasOwn(object, key)) throw new Error(`Model defaults cannot set ${path}${key}.`)
+    }
+    for (const [key, field] of [["output_config", "effort"], ["google", "thinking_config"], ["generationConfig", "thinkingConfig"]] as const) {
+      const nested = object[key]
+      if (isPlainObject(nested) && Object.hasOwn(nested, field)) throw new Error(`Model defaults cannot set ${path}${key}.${field}.`)
+    }
+  }
+  check(payload, "")
+  if (payload.extra_body !== undefined) {
+    if (!isPlainObject(payload.extra_body) || Object.hasOwn(payload.extra_body, "extra_body")) throw new Error("Model defaults extra_body must be an object without another extra_body.")
+    check(payload.extra_body, "extra_body.")
+  }
+  return payload
+}
+
 export function mergeComboCustomPayload(payload: Record<string, unknown>, customPayload: Record<string, unknown> | undefined) {
   if (!customPayload) return structuredClone(payload)
   const merge = (base: unknown, override: unknown): unknown => {

@@ -9,6 +9,7 @@ import { appendAuditSqlite } from "@rawroute/platform/server/audit"
 import { assertWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
 import { assertRequestLogSchema, requestLogIdentitySql } from "./request-log-schema"
 import { assertServiceTierSchema } from "./service-tier-schema"
+import { assertModelOwnedPricingSchema } from "./model-owned-pricing-schema"
 import { assertCodexCredentialSchema, ensureCodexCredentialSchema } from "./codex-credential-schema"
 import { assertCodexResetSchema, ensureCodexResetSchema } from "./codex-reset-schema"
 
@@ -23,6 +24,7 @@ export const aiDocumentIntegration: DocumentIntegration = {
     assertUsageProjection(database, initial)
     assertRequestLogSchema(database, initial)
     assertServiceTierSchema(database, initial)
+    assertModelOwnedPricingSchema(database, initial)
     ensureCodexCredentialSchema(database, initial)
     ensureCodexResetSchema(database, initial)
     assertCodexCredentialSchema(database)

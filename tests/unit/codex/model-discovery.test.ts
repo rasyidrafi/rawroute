@@ -21,7 +21,8 @@ const { setCodexOAuthFetchForTests } = await import("../../../packages/gateway-a
 const { setCodexUpstreamFetchForTests } = await import("../../../packages/gateway-ai/src/server/codex/upstream")
 const { _resetMemoryBackend, listProviderModels, reconcileDiscoveredModel, upsertModel, deleteModel, upsertAlias, listAliases } = await import("../../../packages/gateway-ai/src/server/store")
 const { runInWorkspace } = await import("../../../packages/platform/src/server/workspace-context")
-const { closeLocalDatabase } = await import("@rawroute/platform/server/database")
+const { closeLocalDatabase, getSqliteDatabase } = await import("@rawroute/platform/server/database")
+const { collectionPrefix } = await import("@rawroute/platform/server/storage-config")
 
 let temporaryDirectory: string | undefined
 
@@ -85,6 +86,21 @@ test("discovers direct Codex model slugs and preserves disabled model state", as
   expect(await listProviderModels(provider.id)).toMatchObject([{ id: model!.id, enabled: false }])
   await expect(deleteModel(provider.id, model!.id)).rejects.toThrow("disable")
   await expect(upsertModel(provider.id, { originalId: model!.id, upstreamModel: "changed" })).rejects.toThrow("managed automatically")
+})
+
+test("ordinary edits and rediscovery preserve model-owned fields and schedule", async () => {
+  await useSqlite()
+  const { provider } = await setup()
+  const model = await reconcileDiscoveredModel(provider.id, { gatewayModelId: "codex/owned", name: "Owned", upstreamModel: "owned", discovery: { accountIds: [], stale: false } })
+  const fields = { catalogReference: { id: "vendor/owned", source: "models.dev" as const }, requestDefaults: { payload: { temperature: 0 } } }
+  const ref = getSqliteDatabase().collection(`${collectionPrefix()}_workspaces`).doc("default").collection("providers").doc(provider.id).collection("models").doc(model.id)
+  await ref.set(fields, { merge: true })
+  const { saveModelPricingVersion, getModelOwnedPricingAt } = await import("../../../packages/gateway-ai/src/server/model-pricing")
+  await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 5, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
+  await upsertModel(provider.id, { originalId: model.id, enabled: false, catalogReference: { id: "ignored", source: "custom" } })
+  const updated = await reconcileDiscoveredModel(provider.id, { gatewayModelId: "codex/owned", name: "Updated", upstreamModel: "owned", discovery: { accountIds: ["new"], stale: false } })
+  expect(updated).toMatchObject({ id: model.id, enabled: false, ...fields })
+  expect(await getModelOwnedPricingAt({ gatewayModelId: updated.gatewayModelId })).toMatchObject({ modelId: model.id, inputMicrosPerMillion: 5 })
 })
 
 test("filters models that are hidden or unsupported by the Codex API", () => {

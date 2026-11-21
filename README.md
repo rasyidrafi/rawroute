@@ -119,6 +119,12 @@ The v3 upgrade removes obsolete per-model tier settings while preserving pricing
 historical usage. Tiers are detected automatically using the upstream protocol. Every
 model can use catalog, custom, or Standard-multiplier rates in Model Pricing; catalog
 imports preserve custom tier prices. Reported tiers override requested tiers.
+After service-tier pricing, stop all writers and preview `bun scripts/migrations/model-owned-pricing.ts
+--sqlite <file>`. Resolve any reported errors before applying with `--apply --writers-stopped
+--backup <new-file>`; apply creates and verifies a backup. Repeat preview to confirm a no-op.
+In the production image (working directory `/app/dist`), use `bun migrations/model-owned-pricing.js --sqlite <file>`
+for preview. With all writers still stopped, append `--apply --writers-stopped --backup <new-file>`
+to apply; choose a new backup path on persistent storage, then rerun the preview command.
 Existing model shares require `bun scripts/migrations/model-share-conditions.ts
 --sqlite <file> --apply --writers-stopped --backup <new-file>` before upgrading to
 conditional sharing. Existing grants remain unconditional.

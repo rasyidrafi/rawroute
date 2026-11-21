@@ -1,0 +1,71 @@
+import { useState } from "react"
+import useSWR from "swr"
+import { toast } from "sonner"
+import { useDashboardApi } from "@rawroute/platform/web/api-context"
+import { Button } from "@rawroute/ui/button"
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@rawroute/ui/card"
+import { Checkbox } from "@rawroute/ui/checkbox"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
+import { Input } from "@rawroute/ui/input"
+import { ConfirmAction } from "@rawroute/ui/resource-feedback"
+import { Table, TableBody, TableCell, TableColumns, TableRow } from "@rawroute/ui/table"
+import type { Model, ModelPricingGroup, PricingJob } from "../../contracts/domain"
+import type { ModelEditorList } from "../../contracts/model-editor"
+import { formatCost } from "../../contracts/usage-display"
+import { ModelEditor } from "./model-editor"
+import { BulkModelEditor } from "./bulk-model-editor"
+
+function ModelRow({ model, provider, price, checked, onSelect, onEdit }: { model: Model; provider: string; price: ModelEditorList["prices"][string] | undefined; checked: boolean; onSelect: () => void; onEdit: () => void }) {
+  return <TableRow><TableCell><Checkbox aria-label={`Select ${provider} ${model.name}`} checked={checked} onCheckedChange={onSelect} /></TableCell><TableCell>{model.name}<div className="text-xs text-muted-foreground">{provider}</div></TableCell><TableCell>{model.gatewayModelId || model.id}</TableCell><TableCell>{price ? `Input ${formatCost(price.inputMicrosPerMillion)} / 1M · Output ${formatCost(price.outputMicrosPerMillion)} / 1M` : "Not priced"}</TableCell><TableCell className="text-right"><Button size="sm" variant="outline" onClick={onEdit}>Configure {model.name}</Button></TableCell></TableRow>
+}
+
+function Ungrouped({ models, assigned, query, rows }: { models: Model[]; assigned: Set<string>; query: string; rows: (models: Model[]) => React.ReactNode }) {
+  if (query && !models.length) return <p className="text-sm text-muted-foreground">No matching models.</p>
+  const ungrouped = models.filter(model => !assigned.has(model.id))
+  if (query && !ungrouped.length) return null
+  return <section className="space-y-2"><h3 className="font-medium">Ungrouped</h3>{ungrouped.length ? rows(ungrouped) : <p className="text-sm text-muted-foreground">No ungrouped models.</p>}</section>
+}
+
+export function RoutingModels({ data, refresh }: { data: ModelEditorList; refresh: () => Promise<unknown> }) {
+  const { fetcher, apiPost } = useDashboardApi()
+  const { data: history, error: historyError, mutate: retryHistory } = useSWR<{ jobs: PricingJob[] }>("/api/admin/model-pricing/jobs", fetcher, { refreshInterval: 3000 })
+  const [editing, setEditing] = useState<Model | null>(null)
+  const [group, setGroup] = useState<ModelPricingGroup | "new" | null>(null)
+  const [name, setName] = useState("")
+  const [selected, setSelected] = useState<string[]>([])
+  const [pending, setPending] = useState(false)
+  const [search, setSearch] = useState("")
+  const [bulkSelected, setBulkSelected] = useState<string[]>([])
+  const [bulkModels, setBulkModels] = useState<Model[] | null>(null)
+  const bulkIds = new Set(bulkSelected)
+  const providers = new Map(data.providers.map(provider => [provider.id, provider]))
+  const query = search.trim().toLowerCase()
+  const visibleModels = data.models.filter(model => !query || [model.name, model.gatewayModelId, model.id, providers.get(model.providerId)?.name].some(value => value?.toLowerCase().includes(query)))
+  const selectedIds = new Set(selected)
+  const groupIds = new Set(group && group !== "new" ? group.memberModelIds : [])
+  const assigned = new Set(data.groups.flatMap(item => item.memberModelIds))
+  const openGroup = (item: ModelPricingGroup | "new") => { setGroup(item); setName(item === "new" ? "" : item.name); setSelected(item === "new" ? [] : item.memberModelIds) }
+  const saveGroup = async () => {
+    setPending(true)
+    try { await apiPost("/api/admin/model-pricing", group === "new" ? { action: "create-group", name, modelIds: selected } : { action: "update-group", groupId: group?.id, name, modelIds: selected }); await refresh(); setGroup(null) }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Unable to save group") }
+    finally { setPending(false) }
+  }
+  const removeGroup = async (item: ModelPricingGroup) => {
+    try { await apiPost("/api/admin/model-pricing", { action: "delete-group", groupId: item.id }); await refresh(); return true }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Unable to delete group"); return false }
+  }
+  const rows = (models: Model[]) => <Table><TableColumns columns={[{ id: "select", label: "Select" }, { id: "model", label: "Model" }, { id: "id", label: "Gateway ID" }, { id: "price", label: "Current pricing" }, { id: "actions", label: "Actions", className: "text-right" }]} /><TableBody>{models.map(model => { const provider = providers.get(model.providerId); return provider && <ModelRow key={model.id} model={model} provider={provider.name} price={data.prices[model.id]} checked={bulkIds.has(model.id)} onSelect={() => setBulkSelected(current => bulkIds.has(model.id) ? current.filter(id => id !== model.id) : [...current, model.id])} onEdit={() => setEditing(model)} /> })}</TableBody></Table>
+  return <>
+    <Card><CardHeader><CardTitle>Models</CardTitle><CardAction><Button onClick={() => openGroup("new")}>New group</Button></CardAction></CardHeader><CardContent><div className="space-y-6">
+      <Input aria-label="Search models and providers" placeholder="Search models and providers" value={search} onChange={event => setSearch(event.target.value)} />
+      <Button variant="outline" disabled={!bulkSelected.length} onClick={() => setBulkModels(data.models.filter(model => bulkIds.has(model.id)))}>Edit selected ({bulkSelected.length})</Button>
+      {data.groups.filter(item => !query || visibleModels.some(model => item.memberModelIds.includes(model.id))).map(item => <section key={item.id} className="space-y-2"><div className="flex items-center justify-between gap-2"><h3 className="font-medium">{item.name}</h3><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => openGroup(item)}>Edit group</Button>{item.kind === "custom" && <ConfirmAction title={`Delete ${item.name}?`} description="Models and their prices are not affected." pending={false} onConfirm={() => removeGroup(item)}>Delete group</ConfirmAction>}</div></div>{rows(visibleModels.filter(model => item.memberModelIds.includes(model.id)))}</section>)}
+      <Ungrouped models={visibleModels} assigned={assigned} query={query} rows={rows} />
+    </div></CardContent></Card>
+    <Card><CardHeader><CardTitle>Repricing history</CardTitle></CardHeader><CardContent>{historyError ? <div role="alert" className="flex items-center gap-2 text-sm">Unable to load repricing history. <Button size="sm" variant="outline" onClick={() => void retryHistory()}>Retry</Button></div> : history?.jobs.length ? history.jobs.map(job => <div key={job.id} className="flex justify-between gap-2 text-sm"><span>{data.models.find(model => model.id === job.modelId)?.name || "Historical job"}</span><span>{job.status} {job.processedEvents}/{job.totalEvents}{job.error ? ` · ${job.error}` : ""}</span></div>) : <p className="text-sm text-muted-foreground">{history ? "No repricing history." : "Loading…"}</p>}</CardContent></Card>
+    <Dialog open={Boolean(editing)} onOpenChange={open => { if (!open) setEditing(null) }}><DialogContent className="sm:max-w-3xl">{editing && providers.get(editing.providerId) && <ModelEditor key={editing.id} model={editing} provider={providers.get(editing.providerId)!} onCancel={() => setEditing(null)} onSaved={async () => { setEditing(null); await refresh() }} />}</DialogContent></Dialog>
+    <Dialog open={Boolean(bulkModels)} onOpenChange={open => { if (!open) setBulkModels(null) }}><DialogContent className="sm:max-w-3xl">{bulkModels && <BulkModelEditor models={bulkModels} providers={data.providers} onCancel={() => setBulkModels(null)} onSaved={async () => { setBulkModels(null); setBulkSelected([]); await refresh() }} />}</DialogContent></Dialog>
+    <Dialog open={Boolean(group)} onOpenChange={open => { if (!open && !pending) setGroup(null) }}><DialogContent><DialogHeader><DialogTitle>{group === "new" ? "New group" : "Edit group"}</DialogTitle><DialogDescription>Groups organize models; each model keeps its own pricing.</DialogDescription></DialogHeader><label className="space-y-2 text-sm">Group name<Input value={name} onChange={event => setName(event.target.value)} /></label><div className="max-h-80 space-y-2 overflow-auto">{data.models.filter(model => !assigned.has(model.id) || groupIds.has(model.id)).map(model => <label key={model.id} className="flex items-center gap-2 text-sm"><Checkbox checked={selectedIds.has(model.id)} onCheckedChange={() => setSelected(current => new Set(current).has(model.id) ? current.filter(id => id !== model.id) : [...current, model.id])} />{model.name} ({model.gatewayModelId})</label>)}</div><DialogFooter><Button variant="outline" onClick={() => setGroup(null)}>Cancel</Button><Button disabled={pending || !name.trim()} onClick={() => void saveGroup()}>Save</Button></DialogFooter></DialogContent></Dialog>
+  </>
+}

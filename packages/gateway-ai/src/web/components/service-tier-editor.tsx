@@ -1,3 +1,5 @@
+import { useState } from "react"
+import { normalizeServiceTier } from "../../contracts/service-tier"
 import type { PricingContextTier, PricingRates, PricingServiceTier } from "../../contracts/domain"
 import { serviceTierLabel } from "../../contracts/service-tier"
 import { Button } from "@rawroute/ui/button"
@@ -11,11 +13,14 @@ function RateInputs({ rates, onChange, label }: { rates: PricingRates; onChange:
 }
 
 export function ServiceTierEditor({ tiers, catalog = [], standard, contexts, onChange, disabled }: { tiers: PricingServiceTier[]; catalog?: PricingServiceTier[]; standard: PricingRates; contexts: PricingContextTier[]; onChange: (tiers: PricingServiceTier[]) => void; disabled: boolean }) {
+  const [customName, setCustomName] = useState("")
+  const [customError, setCustomError] = useState("")
   const names = [...new Set(["priority", "ultrafast", "flex", "fast", ...tiers.map(tier => tier.serviceTier), ...catalog.map(tier => tier.serviceTier)])]
   function update(tier: PricingServiceTier) { onChange([...tiers.filter(entry => entry.serviceTier !== tier.serviceTier), tier]) }
   return <fieldset disabled={disabled} className="grid min-w-0 gap-3 rounded-lg border p-3">
     <legend className="px-1 text-sm font-medium">Service tier pricing</legend>
-    <p className="text-xs text-muted-foreground">Standard uses the rates above. Tiers are detected automatically from upstream responses. These prices are shared by every model in this pricing group; use separate groups for different provider rates. Unconfigured tiers remain unpriced.</p>
+    <p className="text-xs text-muted-foreground">Standard uses the rates above. Tiers are detected automatically from upstream responses. Unconfigured tiers remain unpriced.</p>
+    <div className="flex gap-2"><Input aria-label="Custom service tier ID" placeholder="Service tier ID" value={customName} onChange={event => setCustomName(event.target.value)} /><Button type="button" variant="outline" onClick={() => { const name = normalizeServiceTier(customName); if (!name || name !== customName || ["default", "standard", "auto"].includes(name) || names.includes(name)) { setCustomError("Enter a new lowercase service tier ID (letters, numbers, underscores or hyphens).") ; return } update({ serviceTier: name, ...standard, contextTiers: contexts, source: "custom", multiplier: 1 }); setCustomName(""); setCustomError("") }}>Add tier</Button></div>{customError && <p role="alert" className="text-xs text-destructive">{customError}</p>}
     {names.map(name => {
       const tier = tiers.find(entry => entry.serviceTier === name)
       const imported = catalog.find(entry => entry.serviceTier === name)

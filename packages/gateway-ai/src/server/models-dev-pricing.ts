@@ -1,4 +1,4 @@
-import type { PricingContextTier, PricingRates, PricingServiceTier } from "../contracts/domain"
+import type { CatalogPricingInput, PricingContextTier, PricingRates, PricingServiceTier } from "../contracts/domain"
 import { normalizeServiceTier } from "../contracts/service-tier"
 
 function record(value: unknown): Record<string, unknown> {
@@ -80,4 +80,49 @@ export function modelsDevPricing(detail: Record<string, unknown>) {
     if (serviceTier && record(value.cost).text) tiers.set(serviceTier, { serviceTier, source: "catalog", ...schedule(record(value.cost)) })
   }
   return { pricing, contextTiers, serviceTiers: [...tiers.values()].sort((a, b) => a.serviceTier.localeCompare(b.serviceTier)) }
+}
+
+/** Editor input preserves missing catalog values; legacy projections remain unchanged. */
+export function modelsDevPricingInput(detail: Record<string, unknown>): CatalogPricingInput {
+  const cost = record(detail.cost)
+  function rates(costValue: Record<string, unknown>, tokens: number): Partial<PricingRates> {
+    const text = record(costValue.text)
+    const input = atContext(record(text.input), tokens)
+    const output = atContext(record(text.output), tokens)
+    const cache = record(input.cache)
+    const result: Partial<PricingRates> = {}
+    const values = { inputMicrosPerMillion: input.price, outputMicrosPerMillion: output.price, cacheReadMicrosPerMillion: cache.read, cacheCreationMicrosPerMillion: cacheWrite(cache.write) }
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) result[key as keyof PricingRates] = micros(value)
+    }
+    return result
+  }
+  function inputSchedule(value: Record<string, unknown>) {
+    const text = record(value.text)
+    const sizes = new Set([...overrides(record(text.input)), ...overrides(record(text.output))].map(entry => entry.tokens))
+    return { pricing: rates(value, 0), contextTiers: [...sizes].sort((a, b) => a - b).map(thresholdTokens => ({ id: `models-dev-context-${thresholdTokens}`, thresholdTokens, ...rates(value, thresholdTokens) })) }
+  }
+  const base = inputSchedule(cost)
+  const tiers = new Map<string, CatalogPricingInput["serviceTiers"][number]>()
+  for (const raw of Array.isArray(cost.multipliers) ? cost.multipliers : []) {
+    const multiplier = record(raw)
+    const when = record(multiplier.when)
+    const rawTier = normalizeServiceTier(record(when.speed).equals ?? record(when.service_tier).equals)
+    const serviceTier = when.speed === undefined && rawTier === "fast" ? "priority" : rawTier
+    const factor = typeof multiplier.factor === "number" ? multiplier.factor : record(multiplier.factor).text
+    if (Object.keys(when).length !== 1 || !serviceTier || typeof factor !== "number" || !Number.isFinite(factor) || factor < 0) continue
+    const scale = (value: Partial<PricingRates>) => Object.fromEntries(Object.entries(value).map(([key, rate]) => [key, Math.round(rate * factor)])) as Partial<PricingRates>
+    tiers.set(serviceTier, { serviceTier, multiplier: factor, ...scale(base.pricing), contextTiers: base.contextTiers.map(tier => ({ id: tier.id, thresholdTokens: tier.thresholdTokens, ...scale(rates(cost, tier.thresholdTokens)) })) })
+  }
+  for (const mode of Object.values(record(record(detail.experimental).modes))) {
+    const value = record(mode)
+    const speed = value.speed ?? record(value.body).speed
+    const rawTier = normalizeServiceTier(speed ?? value.service_tier ?? record(value.body).service_tier)
+    const serviceTier = speed === undefined && rawTier === "fast" ? "priority" : rawTier
+    if (serviceTier && record(value.cost).text) {
+      const schedule = inputSchedule(record(value.cost))
+      tiers.set(serviceTier, { serviceTier, ...schedule.pricing, contextTiers: schedule.contextTiers })
+    }
+  }
+  return { ...base, serviceTiers: [...tiers.values()].sort((a, b) => a.serviceTier.localeCompare(b.serviceTier)) }
 }

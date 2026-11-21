@@ -68,10 +68,46 @@ if __name__ == "__main__":
     unittest.main()
 
 class SchemaConversionTests(unittest.TestCase):
+    def test_preview_uses_and_removes_disposable_volume(self):
+        from usage_upgrade import convert_schemas
+        calls = []
+        converted = set()
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"}, save=lambda **_: self.fail("production intent"))
+        def run(*args, **_kwargs):
+            calls.append(args)
+            if "migrations/" in " ".join(args):
+                name = next(arg for arg in args if arg.startswith("migrations/"))
+                if "--apply" in args:
+                    converted.add(name)
+                return subprocess.CompletedProcess(args, 0, json.dumps({"required": name not in converted, "applied": "--apply" in args}).encode(), b"")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        d.runner = SimpleNamespace(run=run)
+        convert_schemas(d, "source", "/catalog", preview_only=True)
+        scratch = calls[0][-1]
+        self.assertEqual(calls[-1], ("docker", "volume", "rm", scratch))
+        self.assertIn("src=source,dst=/src,volume-nocopy,readonly", " ".join(calls[1]))
+        for call in calls[2:-1]:
+            self.assertIn(f"src={scratch},dst=/data", " ".join(call))
+
+    def test_preview_removes_copy_after_failure(self):
+        from usage_upgrade import convert_schemas
+        calls = []
+        d = SimpleNamespace(m={"transaction": "test", "new_image": "image"})
+        def run(*args, **_kwargs):
+            calls.append(args)
+            if "cp -a /src/. /dst/" in args:
+                raise ValueError("copy failed")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        d.runner = SimpleNamespace(run=run)
+        with self.assertRaisesRegex(ValueError, "copy failed"):
+            convert_schemas(d, "source", "/catalog", preview_only=True)
+        self.assertEqual(calls[-1][:3], ("docker", "volume", "rm"))
+
     def test_preview_apply_validation_and_intent(self):
         from usage_upgrade import convert_schemas
         calls = []
         reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": False},
+                        {"required": True}, {"applied": True, "required": False}, {"required": False},
                         {"required": True}, {"applied": True, "required": False}, {"required": False}])
         d = SimpleNamespace(m={"transaction": "test", "new_image": "image"})
         d.save = lambda **changes: d.m.update(changes)
@@ -82,9 +118,10 @@ class SchemaConversionTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, json.dumps(next(reports)).encode(), b"")
         d.runner = SimpleNamespace(run=run)
         convert_schemas(d, "volume", "/catalog")
-        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 2)
+        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 3)
         self.assertIn("migrations/request-log-groups.js", calls[0])
         self.assertIn("migrations/service-tier-pricing.js", calls[3])
+        self.assertIn("migrations/model-owned-pricing.js", calls[6])
 
     def test_failed_validation_does_not_succeed(self):
         from usage_upgrade import convert_schemas
