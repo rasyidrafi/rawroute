@@ -13,7 +13,7 @@ test("any model can configure tier pricing without capability settings or a cata
     const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { gatewayModelId: "tier-test", name: "Tier model E2E", upstreamModel: "tier-test" }, patch: {} } })
     expect(added.ok()).toBe(true)
     const { model } = await added.json()
-    await page.goto("/dashboard/ai/routing")
+    await page.goto(`/dashboard/ai/providers/${providerId}`)
     const row = page.getByRole("row").filter({ hasText: "Tier model E2E" })
     await row.getByRole("button", { name: "Configure Tier model E2E" }).click()
     const dialog = page.getByRole("dialog")
