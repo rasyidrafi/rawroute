@@ -293,8 +293,19 @@ test("reasoning default can be set and cleared without changing JSON defaults", 
   const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name: "Defaults model", gatewayModelId: "model", upstreamModel: "model" }, patch: { requestDefaults: { payload: { temperature: 0.4 } } } } })
   const { model } = await added.json()
   await page.goto(`/dashboard/ai/providers/${providerId}`)
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  await page.route("**/api/admin/model-editor?**", async route => { await hold; await route.continue() }, { times: 1 })
   await page.getByRole("button", { name: "Configure Defaults model" }).click()
   const dialog = page.getByRole("dialog")
+  try {
+    const loading = dialog.locator('[aria-busy="true"]')
+    await expect(loading.getByText("Model name")).toBeVisible()
+    await expect(loading.getByText("Canonical upstream")).toBeVisible()
+    await expect(loading.getByRole("button", { name: "Save" })).toBeDisabled()
+    await expect(loading.getByRole("button", { name: "Cancel" })).toBeEnabled()
+  } finally { release() }
+  await expect(dialog.locator('[aria-busy="true"]')).toHaveCount(0)
   await expect(dialog.getByText("Reasoning capability")).toHaveCount(0)
   await expect(dialog.getByText("Reasoning levels")).toHaveCount(0)
   await expect(dialog.getByText("Upstream model ID")).toBeVisible()

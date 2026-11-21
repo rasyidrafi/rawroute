@@ -4,6 +4,7 @@ import { CanonicalModelPicker } from "./canonical-model-picker"
 import useSWR from "swr"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Button } from "@rawroute/ui/button"
+import { Skeleton } from "@rawroute/ui/skeleton"
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
 import { Input } from "@rawroute/ui/input"
 import { FormField } from "@rawroute/ui/resource-feedback"
@@ -21,8 +22,23 @@ export function ModelEditor({ provider, model, onCancel, onSaved }: { provider: 
   const query = model ? `/api/admin/model-editor?${new URLSearchParams({ providerId: provider.id, modelId: model.id })}` : null
   const { data, error, mutate } = useSWR<ModelEditorDetail>(query, fetcher)
   if (model && error) return <><DialogHeader><DialogTitle>Configure model</DialogTitle><DialogDescription>Could not load this model.</DialogDescription></DialogHeader><Button onClick={() => void mutate()}>Retry</Button><Button variant="outline" onClick={onCancel}>Cancel</Button></>
-  if (model && !data) return <><DialogHeader><DialogTitle>Configure model</DialogTitle><DialogDescription>Loading model…</DialogDescription></DialogHeader><Button variant="outline" onClick={onCancel}>Cancel</Button></>
+  if (model && !data) return <ModelEditorSkeleton model={model} onCancel={onCancel} />
   return <EditorDraft provider={provider} detail={data} onCancel={onCancel} onSaved={async () => { await mutate(); await onSaved() }} />
+}
+
+function ModelEditorSkeleton({ model, onCancel }: { model: Model; onCancel: () => void }) {
+  const field = (label: string) => <div className="grid gap-2"><span className="text-sm font-medium">{label}</span><Skeleton className="h-9 w-full" /></div>
+  return <div className="grid gap-4" aria-busy="true" aria-label="Loading model settings">
+    <DialogHeader><DialogTitle>Configure model</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader>
+    <Tabs defaultValue="catalog" spacing="comfortable">
+      <TabsList><TabsTrigger disabled value="catalog">Catalog</TabsTrigger><TabsTrigger disabled value="pricing">Pricing</TabsTrigger><TabsTrigger disabled value="defaults">Request defaults</TabsTrigger></TabsList>
+      <TabsContent value="catalog" spacing="stack">
+        {model.source !== "discovered" && <><div className="grid gap-4 sm:grid-cols-2">{field("Model name")}{field("Gateway model ID")}</div>{field("Upstream model ID")}</>}
+        <div className="space-y-2"><div className="text-sm font-medium">Canonical upstream</div><div className="text-xs text-muted-foreground">Select a models.dev reference. Edit local rates in Pricing.</div><Skeleton className="h-12 w-full" /></div>
+      </TabsContent>
+    </Tabs>
+    <DialogFooter><Button variant="outline" onClick={onCancel}>Cancel</Button><Button disabled>Save</Button></DialogFooter>
+  </div>
 }
 
 function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provider; detail?: ModelEditorDetail; onCancel: () => void; onSaved: () => Promise<void> }) {
