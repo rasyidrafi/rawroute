@@ -90,7 +90,11 @@ test("provider dialog and protocol select remain usable in a short viewport", as
   const dialog = page.getByRole("dialog")
   const dialogViewport = dialog.locator('[data-slot="scroll-area-viewport"]').first()
   await expect(dialog).toBeVisible()
+  const footer = dialog.locator('[data-slot="dialog-footer"]')
+  await expect(footer).toBeInViewport({ ratio: 1 })
+  const initialBottom = await footer.evaluate(element => element.getBoundingClientRect().bottom)
   await expectWheelScrolls(dialogViewport)
+  await expect.poll(() => footer.evaluate(element => Math.round(element.getBoundingClientRect().bottom))).toBe(Math.round(initialBottom))
 
   await dialogViewport.evaluate((element) => { element.scrollTop = 0 })
   await dialog.locator('[data-slot="select-trigger"]').first().click()

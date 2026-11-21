@@ -70,7 +70,7 @@ function DialogForm({ children, label, pending, disabled, validate, onSubmit }: 
     try { await onSubmit(data) }
     catch (submitError) { setError(submitError instanceof Error ? submitError.message : "Storage operation failed.") }
   }
-  return <form onSubmit={event => { void submit(event) }}><FieldGroup>{children}{error && <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>}<FormSubmitButton pending={pending} disabled={disabled} idleLabel={label} pendingLabel="Saving…" /></FieldGroup></form>
+  return <form onSubmit={event => { void submit(event) }}><FieldGroup>{children}{error && <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>}</FieldGroup><DialogFooter className="mt-4"><FormSubmitButton pending={pending} disabled={disabled} idleLabel={label} pendingLabel="Saving…" /></DialogFooter></form>
 }
 
 function statusLabel(status: CapabilityStatus | undefined) { return status || "Not checked" }

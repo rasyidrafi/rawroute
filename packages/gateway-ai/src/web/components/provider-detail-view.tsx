@@ -378,7 +378,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
           <CardAction><div className="flex gap-2">{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { setEditingModel(null); setModelOpen(true) }}><PlusIcon />Add model</Button></div></CardAction>
         </CardHeader>
         <Dialog open={modelOpen} onOpenChange={(open) => { setModelOpen(open); if (!open) setEditingModel(null) }}>
-          <DialogContent className="sm:max-w-3xl">
+          <DialogContent>
             <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={() => setModelOpen(false)} onSaved={async () => { setModelOpen(false); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
           </DialogContent>
         </Dialog>

@@ -64,7 +64,7 @@ export function BulkModelEditor({ models, providers, onCancel, onSaved }: { mode
     await onSaved()
   }
   return <><DialogHeader><DialogTitle>Edit selected models</DialogTitle><DialogDescription>Only the selected local models are affected. Changes apply to future requests.</DialogDescription></DialogHeader>
-    <div className="max-h-[65vh] space-y-4 overflow-auto">
+    <div className="space-y-4">
       <div className="space-y-1">{models.map(model => <p className="text-sm" key={model.id}>{providerNames.get(model.providerId)} · {model.name} · {model.id}</p>)}</div>
       {!review && <><fieldset className="grid gap-2 text-sm"><legend>Action</legend>{([["import", "Use each model's linked catalog rates"], ["link", "Choose a catalog link"], ["unlink", "Unlink catalog"]] as const).map(([value, label]) => <label key={value} className="flex items-center gap-2"><input type="radio" name="bulk-action" checked={action === value} onChange={() => { setAction(value); setError("") }} />{label}</label>)}</fieldset>
       {action === "link" && <CanonicalModelPicker canonicalModel={link ?? null} canonicalModelId={link?.id || ""} setCanonicalModel={item => setLink(item ?? undefined)} />}</>}

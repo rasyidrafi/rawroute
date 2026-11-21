@@ -21,7 +21,7 @@ export function ModelEditor({ provider, model, onCancel, onSaved }: { provider: 
   const { fetcher } = useDashboardApi()
   const query = model ? `/api/admin/model-editor?${new URLSearchParams({ providerId: provider.id, modelId: model.id })}` : null
   const { data, error, mutate } = useSWR<ModelEditorDetail>(query, fetcher)
-  if (model && error) return <><DialogHeader><DialogTitle>Configure model</DialogTitle><DialogDescription>Could not load this model.</DialogDescription></DialogHeader><Button onClick={() => void mutate()}>Retry</Button><Button variant="outline" onClick={onCancel}>Cancel</Button></>
+  if (model && error) return <><DialogHeader><DialogTitle>Configure model</DialogTitle><DialogDescription>Could not load this model.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={onCancel}>Cancel</Button><Button onClick={() => void mutate()}>Retry</Button></DialogFooter></>
   if (model && !data) return <ModelEditorSkeleton model={model} onCancel={onCancel} />
   return <EditorDraft provider={provider} detail={data} onCancel={onCancel} onSaved={async () => { await mutate(); await onSaved() }} />
 }

@@ -89,7 +89,7 @@ export function AliasesView() {
         <CardAction><Button onClick={() => editCombo(null)}><PlusIcon />Add combo</Button></CardAction>
       </CardHeader>
       <Dialog open={comboOpen} onOpenChange={(open) => { setComboOpen(open); if (!open) setEditingCombo(null) }}>
-        <DialogContent className="sm:max-w-3xl"><ComboForm key={editingCombo?.id || editingCombo?.members[0]?.modelId || "new"} combo={editingCombo} models={data.models} sharedModels={data.sharedModels} onSave={saveCombo} /></DialogContent>
+        <DialogContent><ComboForm key={editingCombo?.id || editingCombo?.members[0]?.modelId || "new"} combo={editingCombo} models={data.models} sharedModels={data.sharedModels} onSave={saveCombo} /></DialogContent>
       </Dialog>
       <CardContent><Table>
         <TableColumns columns={[{ id: "Gateway ID", label: "Gateway ID" }, { id: "Name", label: "Name" }, { id: "Models", label: "Models / fallback order" }, { id: "Actions", label: "Actions", className: "text-right" }]} />
