@@ -269,7 +269,7 @@ test("combo member probe uses the provider-default reasoning policy", async () =
 
   expect(result.status).toBe("verified")
   const forwarded = JSON.parse(String((globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]?.[1]?.body)) as Record<string, unknown>
-  expect(forwarded).not.toHaveProperty("reasoning")
+  expect(forwarded.reasoning).toEqual({summary:"auto"})
   expect(forwarded.service_tier).toBe("priority")
 })
 
@@ -284,11 +284,11 @@ test("combo probe forwards custom reasoning efforts", async () => {
   expect(forwarded.reasoning.effort).toBe("custom")
 })
 
-test("model default effort fills absent client reasoning but never overrides it", async () => {
+test("model override forces its configured effort even when the client specifies another", async () => {
   mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://api.example.com", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true }])
   mocks.listModels.mockResolvedValue([{ id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true, requestDefaults: { reasoning: { mode: "override", effort: "custom" } } }])
   mocks.listProviderApiKeys.mockResolvedValue([{ id: "key", providerId: "p", name: "Key", key: "secret", enabled: true }])
-  for (const [reasoning, expected] of [[undefined, "custom"], [{ effort: "low" }, "low"]] as const) {
+  for (const [reasoning, expected] of [[undefined, "custom"], [{ effort: "low" }, "custom"]] as const) {
     const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", { method: "POST", headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" }, body: JSON.stringify({ model: "p/a", input: "hello", ...(reasoning ? { reasoning } : {}) }) }))
     await response.text()
     const forwarded = JSON.parse(String((globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls.at(-1)?.[1]?.body))
@@ -1281,7 +1281,7 @@ test("provider reasoning summaries yield to explicit client and combo reasoning 
 
   expect((await sendCombo({ modelId: "p/a", reasoning: { mode: "inherit" } })).reasoning).toEqual({ summary: "auto" })
   expect((await sendCombo({ modelId: "p/a", reasoning: { mode: "override", effort: "high" } })).reasoning).toEqual({ effort: "high" })
-  expect((await sendCombo({ modelId: "p/a", reasoning: { mode: "provider-default" } })).reasoning).toBeUndefined()
+  expect((await sendCombo({ modelId: "p/a", reasoning: { mode: "provider-default" } })).reasoning).toEqual({summary:"auto"})
   expect((await sendCombo({ modelId: "p/a", reasoning: { mode: "inherit" } }, { reasoning: { effort: "none" } })).reasoning).toEqual({ effort: "none" })
   expect((await sendCombo({ modelId: "p/a", reasoning: { mode: "inherit" } }, { reasoning: null })).reasoning).toBeNull()
 })

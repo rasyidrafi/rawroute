@@ -116,7 +116,7 @@ test("resolved defaults are isolated per fallback attempt and combo policy wins"
   expect(bodies[0]).toMatchObject({ temperature: 0.2, first_only: true, reasoning_effort: "high" })
   expect(bodies[1]).toMatchObject({ temperature: 0.4, second_only: true })
   expect(bodies[1]!.first_only).toBeUndefined()
-  expect(bodies[1]!.reasoning_effort).toBeUndefined()
+  expect(bodies[1]!.reasoning_effort).toBe("low")
 })
 
 test("direct, alias, shared and member probe requests use saved owner defaults", async () => {
@@ -138,6 +138,10 @@ test("direct, alias, shared and member probe requests use saved owner defaults",
   expect((await runInWorkspace(owner, () => testComboMemberPolicy({ modelId: target.modelId, customPayload: { top_p: 0.5 } }))).status).toBe("verified")
   expect(bodies.map(body => body.temperature)).toEqual([0.3, 0.3, 0.3, 0.3])
   expect(bodies[3]!.top_p).toBe(0.5)
+  expect((await runInWorkspace(owner,()=>testComboMemberPolicy({modelId:target.modelId,reasoning:{mode:"override",effort:"custom"},serviceTier:"flex",customPayload:{temperature:0.7}},true))).status).toBe("verified")
+  expect(bodies[4]).toMatchObject({temperature:0.7,reasoning_effort:"custom",service_tier:"flex"})
+  expect((await runInWorkspace(owner,()=>request(target.modelId))).status).toBe(200)
+  expect(bodies[5]!.temperature).toBe(0.3)
 })
 
 test("classifies original provider failures before conversion and tries combo alternatives", async () => {

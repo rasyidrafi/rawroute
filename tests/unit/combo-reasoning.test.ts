@@ -3,6 +3,15 @@ import { describe, expect, test } from "bun:test"
 import { applyComboMemberPolicy, applyReasoningOverride, comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, normalizeModelDefaultPayload, stripReasoningFields } from "../../packages/gateway-ai/src/contracts/combo-reasoning"
 
 describe("combo reasoning policies", () => {
+  test("tier selection stays independent of reasoning", () => {
+    const payload={reasoning_effort:"low",service_tier:"flex"}
+    for(const mode of ["provider-default","override"] as const){
+      const member={modelId:"p/a",reasoning:{mode,effort:mode==="override"?"custom":undefined}}
+      expect(applyComboMemberPolicy(payload,member,"priority").serviceTierOverride).toBe("priority")
+      expect(applyComboMemberPolicy(payload,{...member,serviceTier:"inherit"},"priority").payload.service_tier).toBe("flex")
+      expect(applyComboMemberPolicy(payload,{...member,serviceTier:"batch"},"priority").serviceTierOverride).toBe("batch")
+    }
+  })
   test("model default payload rejects transport and policy fields, including extra body", () => {
     expect(normalizeModelDefaultPayload({ temperature: 0.2, extra_body: { top_p: 0.9 } })).toEqual({ extra_body: { top_p: 0.9 }, temperature: 0.2 })
     for (const payload of [{ model: "other" }, { extra_body: { stream: true } }, { reasoning: {} }, { extra_body: { service_tier: "fast" } }, { extra_body: { google: { thinking_config: {} } } }, { generationConfig: { thinkingConfig: {} } }, JSON.parse('{"__proto__":{}}')]) {
@@ -28,11 +37,11 @@ describe("combo reasoning policies", () => {
     expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "override", effort: "xhigh" } })).toEqual({ payload: {}, effort: "xhigh", reasoningPolicy: true })
   })
 
-  test("keeps the original payload for inherit and strips it for provider default", () => {
+  test("keeps the original payload for inherit and defers to model policy for provider default", () => {
     expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "inherit" } }).payload).toEqual({ reasoning_effort: "low" })
     expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "inherit" } }).reasoningPolicy).toBeUndefined()
-    expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "provider-default" } }).payload).toEqual({})
-    expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "provider-default" } }).reasoningPolicy).toBe(true)
+    expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "provider-default" } }).payload).toEqual({ reasoning_effort:"low" })
+    expect(applyComboMemberPolicy({ reasoning_effort: "low" }, { modelId: "p/a", reasoning: { mode: "provider-default" } }).reasoningPolicy).toBeUndefined()
   })
 
   test("combo Fast override replaces client and custom tier fields", () => {

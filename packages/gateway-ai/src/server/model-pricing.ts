@@ -497,6 +497,10 @@ export async function saveModelPricingVersion(input: ModelPricingInput) {
   return db().runTransaction(transaction => saveModelPricingVersionInTransaction(transaction, input), modelPricingCommitted)
 }
 
+export async function configuredModelTiers(modelId:string) {
+  return activePricingVersion((await loadModelSchedules()).get(modelId) || [])?.serviceTiers?.map(t=>t.serviceTier) || []
+}
+
 export async function getModelOwnedPricingAt(model: { gatewayModelId: string; providerModelId?: string }, at = new Date()) {
   const models = await listPricingModels()
   const exact = model.providerModelId ? models.find(candidate => candidate.id === model.providerModelId) : models.find(candidate => candidate.gatewayModelId === model.gatewayModelId)
@@ -508,9 +512,9 @@ export async function getModelOwnedPricingAt(model: { gatewayModelId: string; pr
   return versions.filter(version => Date.parse(version.effectiveAt) <= at.getTime()).sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || b.version - a.version)[0]
 }
 
-export function activePricingVersion(versions: ModelPricingVersion[], at = new Date()) {
+export function activePricingVersion<T extends Pick<ModelPricingVersion,"effectiveAt"|"version">>(versions: T[], at = new Date()) {
   const atMs = at.getTime()
-  let selected: ModelPricingVersion | undefined
+  let selected: T | undefined
   let selectedAt = -Infinity
   for (const version of versions) {
     const effectiveAt = Date.parse(version.effectiveAt)

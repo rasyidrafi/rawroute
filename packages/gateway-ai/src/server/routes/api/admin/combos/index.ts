@@ -1,3 +1,4 @@
+import { configuredModelTiers } from "../../../../model-pricing"
 import { timingSafeEqual } from "node:crypto"
 import { signComboConfirmation } from "../../../../signing"
 
@@ -15,19 +16,19 @@ export async function GET() {
   const [combos, models, providers, sharedModels] = await Promise.all([listCombos(), listModels(), listProviders(), listSharedModelsForRecipient()])
   const enabledProviders = new Set(providers.filter((provider) => provider.enabled !== false).map((provider) => provider.id))
   const providerProtocols = new Map(providers.map((provider) => [provider.id, provider.protocol]))
-  return Response.json({ combos, models: models.filter((model) => model.enabled && enabledProviders.has(model.providerId)).map(model => ({ ...model, providerProtocol: providerProtocols.get(model.providerId) })), sharedModels })
+  return Response.json({ combos, models: await Promise.all(models.filter((model) => model.enabled && enabledProviders.has(model.providerId)).map(async model => ({ ...model, configuredTiers:await configuredModelTiers(model.id), providerProtocol: providerProtocols.get(model.providerId) }))), sharedModels })
 }
 
 function normalizedMembers(input: Partial<ModelCombo>) {
   const raw: ComboMember[] = Array.isArray(input.members) ? input.members : []
   return raw.map((member): ComboMember => {
     const modelId = typeof member.modelId === "string" ? member.modelId.trim() : ""
-    const mode = member.reasoning?.mode || "inherit"
+    const mode = member.reasoning?.mode || "provider-default"
     const effort = mode === "override" ? cleanReasoningEffort(member.reasoning?.effort) : undefined
-    const serviceTier = member.serviceTier === "fast" ? "fast" : undefined
-    if (!["inherit", "provider-default", "override"].includes(mode)) throw new Error("Combo reasoning mode is invalid.")
+    const serviceTier = member.serviceTier
+    if (!["provider-default", "override"].includes(mode)) throw new Error("Combo reasoning mode is invalid.")
     if (mode === "override" && !effort) throw new Error("Reasoning effort is required when override is enabled.")
-    if (member.serviceTier !== undefined && !serviceTier) throw new Error("Combo service tier is invalid.")
+    if (member.serviceTier !== undefined && (typeof serviceTier !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(serviceTier))) throw new Error("Combo service tier is invalid.")
     const customPayload = normalizeComboCustomPayload(member.customPayload)
     const sharedModelId = typeof member.sharedModelId === "string" ? member.sharedModelId.trim() : undefined
     return { modelId, ...(sharedModelId ? { sharedModelId } : {}), reasoning: { mode, ...(effort ? { effort } : {}) }, ...(serviceTier ? { serviceTier } : {}), ...(customPayload ? { customPayload } : {}), validation: member.validation }
@@ -73,10 +74,15 @@ async function validateCombo(input: Partial<ModelCombo> & { originalId?: string 
   const availableModelIds = new Set(models.filter((model) => model.enabled && enabledProviderIds.has(model.providerId)).map((model) => model.gatewayModelId || model.id))
   const localModels = new Map(models.map(model => [model.gatewayModelId || model.id, model]))
   await Promise.all(members.map(async (member) => {
+    let configured:string[]=[]
+    const explicitTier=member.serviceTier && !["provider-default","inherit"].includes(member.serviceTier) ? member.serviceTier:undefined
     if (member.sharedModelId) {
       const shared = await getSharedModelForRecipient(member.sharedModelId)
       if (!shared || (shared.status !== "active" && shared.status !== "paused") || shared.qualifiedModelId !== member.modelId) throw new Error("Shared model is no longer available.")
+      configured=shared.configuredTiers||[]
     } else if (!availableModelIds.has(member.modelId)) throw new Error("One or more combo models are unavailable.")
+    else if(explicitTier) configured=await configuredModelTiers(localModels.get(member.modelId)!.id)
+    if(explicitTier && !configured.includes(explicitTier)) throw new Error("Select a configured service tier.")
   }))
   if (availableModelIds.has(combo) || combos.some((entry) => cleanAliasId(entry.combo) === combo && entry.id !== input.originalId)) throw new Error("Combo gateway ID is already in use.")
   const expectedLocalModels = members.filter(member => !member.sharedModelId).map(member => localModels.get(member.modelId)!)
@@ -102,7 +108,7 @@ export async function POST(request: Request) {
       return true
     })
     const results: ComboMemberTestResult[] = []
-    for (let index = 0; index < membersToTest.length; index += 2) results.push(...await Promise.all(membersToTest.slice(index, index + 2).map(testComboMemberPolicy)))
+    for (let index = 0; index < membersToTest.length; index += 2) results.push(...await Promise.all(membersToTest.slice(index, index + 2).map(member=>testComboMemberPolicy(member))))
     const invalid = results.filter((result) => result.status === "invalid")
     if (invalid.length) return jsonError("One or more member policies were rejected by the upstream.", 400, { results: invalid })
     const unverified = results.filter((result) => result.status === "unverified")

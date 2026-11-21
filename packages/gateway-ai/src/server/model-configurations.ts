@@ -6,7 +6,7 @@ import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { cleanReasoningEffort, normalizeModelDefaultPayload } from "../contracts/combo-reasoning"
 import { protocolPaths, type Model } from "../contracts/domain"
 import type { ModelConfigurationPatch, ModelConfigurationTarget, ModelEditorIdentity, ReviewedModelConfiguration } from "../contracts/model-editor"
-import { prepareRepricingTargets, stageRepricingJob, repricingCommitted, activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
+import { configuredModelTiers, prepareRepricingTargets, stageRepricingJob, repricingCommitted, activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
 import { bumpRoutingRevision, commitMemoryModelConfigurations, invalidateRoutingCaches, memoryModelConfiguration, memoryModelRoutingReferences, memoryProviderConfiguration, modelInTransaction, modelRoutingReferencesInTransaction, prepareMemoryModelIdentity, providerInTransaction, sqliteUpsertModelInTransaction, stageModelConfiguration } from "./store"
 import { gatewayModelId } from "./model-identifiers"
 import { memoryModelHasActiveShare, modelHasActiveShareInTransaction } from "./model-shares"
@@ -43,20 +43,22 @@ function normalizePatch(patch: ModelConfigurationPatch): ModelConfigurationPatch
     if (defaults === null) result.requestDefaults = null
     else {
       if (!object(defaults)) throw new Error("Request defaults are invalid.")
-      keys(defaults, ["reasoning", "payload"])
+      keys(defaults, ["reasoning", "payload", "serviceTier"])
+      const serviceTier=defaults.serviceTier
+      if(serviceTier != null && (typeof serviceTier !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(serviceTier))) throw new Error("Invalid service tier.")
       let reasoning: NonNullable<Model["requestDefaults"]>["reasoning"] | null | undefined
       if (defaults.reasoning === null) reasoning = null
       else if (defaults.reasoning !== undefined) {
         if (!object(defaults.reasoning)) throw new Error("Reasoning defaults are invalid.")
         keys(defaults.reasoning, ["mode", "effort"])
         const mode = defaults.reasoning.mode
-        if (mode !== "inherit" && mode !== "provider-default" && mode !== "override") throw new Error("Reasoning defaults are invalid.")
+        if (mode !== "inherit" && mode !== "override") throw new Error("Reasoning defaults are invalid.")
         const effort = cleanReasoningEffort(defaults.reasoning.effort)
         if (mode === "override" && !effort || mode !== "override" && defaults.reasoning.effort !== undefined) throw new Error("Reasoning defaults are invalid.")
         reasoning = { mode, ...(effort ? { effort } : {}) }
       }
       const payload = defaults.payload === null ? null : normalizeModelDefaultPayload(defaults.payload)
-      result.requestDefaults = { ...(defaults.reasoning !== undefined ? { reasoning } : {}), ...(defaults.payload !== undefined ? { payload: payload ?? null } : {}) }
+      result.requestDefaults = { ...(serviceTier !== undefined ? {serviceTier}:{}), ...(defaults.reasoning !== undefined ? { reasoning } : {}), ...(defaults.payload !== undefined ? { payload: payload ?? null } : {}) }
     }
   }
   if (patch.pricing !== undefined) {
@@ -81,6 +83,8 @@ function applyPatch(model: Model, patch: ModelConfigurationPatch): Model {
       const defaults = { ...model.requestDefaults }
       if (patch.requestDefaults.reasoning === null) delete defaults.reasoning
       else if (patch.requestDefaults.reasoning !== undefined) defaults.reasoning = patch.requestDefaults.reasoning
+      if (patch.requestDefaults.serviceTier === null) delete defaults.serviceTier
+      else if(patch.requestDefaults.serviceTier !== undefined) defaults.serviceTier=patch.requestDefaults.serviceTier
       if (patch.requestDefaults.payload === null) delete defaults.payload
       else if (patch.requestDefaults.payload !== undefined) defaults.payload = patch.requestDefaults.payload
       if (Object.keys(defaults).length) next.requestDefaults = defaults
@@ -116,6 +120,8 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
   if (typeof providerId !== "string" || !providerId || modelId !== undefined && (typeof modelId !== "string" || !modelId)) throw new Error("Model target is invalid.")
   const patch = normalizePatch(input)
   if (repriceFromVersion !== undefined && (!modelId || !patch.pricing || repriceFromVersion !== null && typeof repriceFromVersion !== "string")) throw new Error("Select a model and change its pricing first.")
+  const tier=patch.requestDefaults?.serviceTier
+  if (tier && !(patch.pricing?.serviceTiers.map(t=>t.serviceTier) ?? (modelId ? await configuredModelTiers(modelId):[])).includes(tier)) throw new Error("Select a configured service tier.")
   const job = repriceFromVersion !== undefined && modelId ? await prepareRepricingTargets(modelId) : undefined
   const audit = { action: "config.update", resource: "model", result: "success", workspaceId } as const
   if (isMemoryBackend()) {

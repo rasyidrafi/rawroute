@@ -107,7 +107,7 @@ export function AliasesView() {
               {missingLocal(member) && <Badge variant="destructive">Unavailable</Badge>}
               {member.sharedModelId && <Badge variant={sharedById.get(member.sharedModelId)?.status === "active" ? "secondary" : "destructive"}>{sharedById.get(member.sharedModelId)?.status === "active" ? "Shared" : "Unavailable"}</Badge>}
               {member.reasoning?.mode === "override" && <Badge variant="outline">{member.reasoning.effort}</Badge>}
-              {member.serviceTier === "fast" && <Badge variant="outline">{data.models.find(model => (model.gatewayModelId || model.id) === member.modelId)?.providerProtocol === "anthropic-messages" || sharedById.get(member.sharedModelId || "")?.providerProtocol === "anthropic-messages" ? "Claude Fast" : "OpenAI Fast"}</Badge>}
+              {member.serviceTier && member.serviceTier !== "provider-default" && <Badge variant="outline">{member.serviceTier}</Badge>}
               {member.customPayload && <Badge variant="outline">Custom</Badge>}
               {!missingLocal(member) && member.validation?.status && member.validation.status !== "verified" && (member.reasoning?.mode === "override" || member.serviceTier || member.customPayload) && <span className="shrink-0 text-muted-foreground">{member.validation.status}</span>}
               {index === visibleMembers.length - 1 && hiddenCount > 0 && <Badge variant="secondary">+{hiddenCount} more</Badge>}

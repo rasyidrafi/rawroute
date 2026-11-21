@@ -24,13 +24,13 @@ export function requestServiceTier(payload: Record<string, unknown>, profile: Se
   return tier === "standard" ? "default" : tier
 }
 
-export function applyServiceTierOverride(payload: Record<string, unknown>, tier: "fast" | undefined, protocol: Protocol) {
+export function applyServiceTierOverride(payload: Record<string, unknown>, tier: string | undefined, protocol: Protocol) {
   const next = { ...payload }
   if (!tier) return next
   delete next.service_tier
   delete next.speed
   if (protocol === "anthropic-messages") next.speed = tier
-  else next.service_tier = "priority"
+  else next.service_tier = tier === "fast" ? "priority" : tier
   return next
 }
 

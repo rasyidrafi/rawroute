@@ -71,7 +71,8 @@ export interface Model {
   source?: ModelSource
   discovery?: { lastSeenAt?: string; accountIds: string[]; stale: boolean }
   catalogReference?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
-  requestDefaults?: { reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
+  requestDefaults?: { serviceTier?: string; reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
+  configuredTiers?: string[]
   providerProtocol?: Protocol
   createdAt: string
 }
@@ -101,7 +102,7 @@ export interface ComboMember {
   modelId: string
   sharedModelId?: string
   reasoning?: { mode: ComboReasoningMode; effort?: string }
-  serviceTier?: "fast"
+  serviceTier?: string
   customPayload?: Record<string, unknown>
   validation?: ComboMemberValidation
 }
@@ -129,6 +130,8 @@ export interface ModelShare {
 }
 
 export interface SharedModelView {
+  defaultEffort?: string
+  defaultTier?: string
   id: string
   ownerWorkspaceId: string
   ownerWorkspaceName: string
@@ -137,6 +140,7 @@ export interface SharedModelView {
   sourceGatewayModelId: string
   sourceModelName: string
   providerName: string
+  configuredTiers?: string[]
   providerProtocol?: Protocol
   qualifiedModelId: string
   status: "active" | "revoked" | "unavailable" | "paused"

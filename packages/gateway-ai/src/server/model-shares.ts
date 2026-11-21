@@ -1,3 +1,4 @@
+import { configuredModelTiers } from "./model-pricing"
 import { createHash } from "node:crypto"
 
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
@@ -97,7 +98,7 @@ async function writeShares(shares: ModelShare[]) {
   }, invalidateSharesCache)
 }
 
-async function activeSource(share: ModelShare) {
+async function activeSource(share: ModelShare, includeTiers=true) {
   const owner = await getWorkspace(share.ownerWorkspaceId)
   if (!owner || owner.status !== "active") return undefined
   return runInWorkspace(owner, async () => {
@@ -106,7 +107,7 @@ async function activeSource(share: ModelShare) {
     const provider = model ? providers.find((entry) => entry.id === model.providerId) : undefined
     if (!model || !provider || !model.enabled || modelUnavailable(model) || provider.enabled === false) return undefined
     const paused = share.onlyDuringUnlimited && !(await getBudgetWindow()).bypassLimits
-    return { owner, model, provider, paused }
+    return { owner, model, provider, paused, configuredTiers:includeTiers ? await configuredModelTiers(model.id) : undefined }
   })
 }
 
@@ -120,6 +121,7 @@ function viewFor(share: ModelShare, source: Awaited<ReturnType<typeof activeSour
     sourceProviderId: share.sourceProviderId,
     sourceModelId: share.sourceModelId,
     sourceGatewayModelId: gatewayModelId,
+    configuredTiers:source?.configuredTiers, defaultEffort:source?.model.requestDefaults?.reasoning?.effort, defaultTier:source?.model.requestDefaults?.serviceTier,
     sourceModelName: source?.model.name || gatewayModelId,
     providerName: source?.provider.name || "Unavailable provider",
     providerProtocol: source?.provider.protocol,
@@ -206,7 +208,7 @@ export async function getSharedModelForRecipient(shareIdValue: string, recipient
 export async function resolveSharedModelForRecipient(shareIdValue: string, recipientWorkspaceId = currentWorkspaceId()) {
   const share = await readShare(shareIdValue)
   if (!share || share.recipientWorkspaceId !== recipientWorkspaceId || share.status !== "active") return undefined
-  const source = await activeSource(share)
+  const source = await activeSource(share,false)
   if (!source || source.paused) return undefined
   return { share, ...source }
 }

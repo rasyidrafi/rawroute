@@ -171,7 +171,7 @@ describe("ordinary provider credential transport", () => {
     expect(body.metadata).toEqual({ keep: null, added: false })
     expect(body.temperature).toBe(0)
     expect(body.reasoning).toEqual({ effort: "high" })
-    expect(prepare({ model: "x", messages: [{ role: "user", content: "hi" }], reasoning_effort: "low" }, model, "openai-chat").reasoning.effort).toBe("low")
+    expect(prepare({ model: "x", messages: [{ role: "user", content: "hi" }], reasoning_effort: "low" }, model, "openai-chat").reasoning.effort).toBe("high")
     expect(prepare({ model: "x", input: "hi" }, { ...model, reasoningPolicy: true }).reasoning).toBeUndefined()
     expect(prepare({ model: "x", input: "hi" }, { ...model, requestDefaults: { ...model.requestDefaults, reasoning: { mode: "provider-default" as const, effort: "" } } }).reasoning).toBeUndefined()
   })

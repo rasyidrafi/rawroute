@@ -4,7 +4,7 @@ export interface ModelConfigurationPatch {
   protocolOverride?: Model["protocolOverride"] | null
   catalogReference?: Model["catalogReference"] | null
   /** Omit to retain; null clears both. Within an object, omit a field to retain it, null clears it; an empty payload also clears payload. */
-  requestDefaults?: { reasoning?: NonNullable<Model["requestDefaults"]>["reasoning"] | null; payload?: Record<string, unknown> | null } | null
+  requestDefaults?: { serviceTier?: string | null; reasoning?: NonNullable<Model["requestDefaults"]>["reasoning"] | null; payload?: Record<string, unknown> | null } | null
   pricing?: { rates: PricingRates; contextTiers: PricingContextTier[]; serviceTiers: PricingServiceTier[] }
 }
 export interface ModelConfigurationTarget { providerId: string; modelId: string }

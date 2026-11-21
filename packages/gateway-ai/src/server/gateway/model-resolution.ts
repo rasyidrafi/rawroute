@@ -20,7 +20,7 @@ export interface ResolvedGatewayModel {
   reasoningSummaries: boolean
   reasoningEffort?: string
   reasoningPolicy?: boolean
-  serviceTierOverride?: "fast"
+  serviceTierOverride?: string
   customPayload?: Record<string, unknown>
   requestDefaults?: Model["requestDefaults"]
   upstream?: {
@@ -72,6 +72,7 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
     promptCacheKey: provider.prefix === "codex" || protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true,
     reasoningSummaries: protocol === "openai-responses" && provider.reasoningSummaries === true,
     requestDefaults: target.requestDefaults,
+    serviceTierOverride:target.requestDefaults?.serviceTier,
     upstream: {
       baseUrl: provider.baseUrl,
       protocol,

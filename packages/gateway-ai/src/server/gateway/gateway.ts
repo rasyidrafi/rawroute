@@ -4,7 +4,7 @@ import { assertUnlimitedModelsAllowed, BudgetDeniedError, BudgetModelExcludedErr
 import { scheduleCodexModelRefresh } from "../codex/model-refresh"
 import { trackBackgroundTask } from "@rawroute/platform/server/background-tasks"
 import { catalogModels } from "../../contracts/catalog"
-import { applyComboMemberPolicy, comboMembers, normalizeComboCustomPayload } from "../../contracts/combo-reasoning"
+import { applyComboMemberPolicy, comboMembers, normalizeModelDefaultPayload, normalizeComboCustomPayload } from "../../contracts/combo-reasoning"
 import { extractRequestReasoningEffort, normalizeRequestLogMetadata, type RequestLogMetadata } from "../request-log-metadata"
 import { recordLog } from "../logging"
 import { extractUsageMetrics, type UsageMetrics } from "../usage-metrics"
@@ -128,23 +128,22 @@ function validationMessage(value: string) {
   }
 }
 
-export async function testComboMemberPolicy(member: ComboMember): Promise<ComboMemberTestResult> {
+export async function testComboMemberPolicy(member: ComboMember, modelDraft=false): Promise<ComboMemberTestResult> {
   const started = Date.now()
-  const effort = member.reasoning?.mode === "override" ? member.reasoning.effort?.trim().toLowerCase() : undefined
   let customPayload: Record<string, unknown> | undefined
-  try { customPayload = normalizeComboCustomPayload(member.customPayload) }
+  try { customPayload = (modelDraft ? normalizeModelDefaultPayload : normalizeComboCustomPayload)(member.customPayload) }
   catch (error) { return { modelId: member.modelId, status: "invalid", message: error instanceof Error ? error.message : "Custom payload is invalid.", latencyMs: 0 } }
-  if (!effort && !member.serviceTier && !customPayload) return { modelId: member.modelId, status: "verified", message: "No member policy to test.", latencyMs: 0 }
+
   try {
     const resolved = await resolveGatewayModel(member.modelId, member.sharedModelId)
 
     const testCustomPayload = customPayload ? structuredClone(customPayload) : undefined
     if (testCustomPayload) for (const key of ["max_tokens", "max_completion_tokens", "max_output_tokens", "n"]) delete testCustomPayload[key]
     const probe = { model: member.modelId, messages: [{ role: "user", content: "Reply with OK." }], max_completion_tokens: 8, stream: true }
-    const applied = applyComboMemberPolicy(probe, { ...member, customPayload: testCustomPayload })
+    const applied = applyComboMemberPolicy(probe, { ...member, customPayload: modelDraft ? undefined : testCustomPayload }, resolved.requestDefaults?.serviceTier)
     const payload = { ...applied.payload, model: member.modelId, messages: probe.messages, max_completion_tokens: 8, stream: true }
     const body = new TextEncoder().encode(JSON.stringify(payload))
-    const tested = { ...resolved, reasoningEffort: applied.effort, reasoningPolicy: applied.reasoningPolicy, serviceTierOverride: applied.serviceTierOverride, customPayload: applied.customPayload }
+    const tested = { ...resolved, ...(modelDraft ? {requestDefaults:{payload:testCustomPayload}}:{}), reasoningEffort: applied.effort, reasoningPolicy: applied.reasoningPolicy, serviceTierOverride: applied.serviceTierOverride, customPayload: applied.customPayload }
     const request = new Request("http://rawroute.internal/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body, signal: AbortSignal.timeout(20_000) })
     const prepared = prepareProviderRequest(body, tested, "openai-chat")
     let response: Response
@@ -363,10 +362,10 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
     let memberPayload = payload
     let reasoningEffort: string | undefined
     let reasoningPolicy: boolean | undefined
-    let serviceTierOverride: "fast" | undefined
+    let serviceTierOverride: string | undefined
     let customPayload: Record<string, unknown> | undefined
     try {
-      const applied = applyComboMemberPolicy(payload!, member)
+      const applied = applyComboMemberPolicy(payload!, member, resolved?.requestDefaults?.serviceTier)
       memberPayload = applied.payload
       reasoningEffort = applied.effort
       reasoningPolicy = applied.reasoningPolicy

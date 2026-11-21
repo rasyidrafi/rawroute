@@ -263,6 +263,11 @@ test("Model routing keeps open and closed fallback cards stable when reordered i
 test("Model routing applies OpenAI Fast to a combo member", async ({ page }) => {
   await authenticate(page)
   await seedProviderAndModel(page)
+  const headers={"x-rawroute-workspace-id":"default"}
+  const {models}=await (await page.request.get("/api/admin/model-editor",{headers})).json()
+  const model=models.find((m:{gatewayModelId:string})=>m.gatewayModelId==="alias-target/target-model")
+  const rates={inputMicrosPerMillion:1,outputMicrosPerMillion:1,cacheReadMicrosPerMillion:0,cacheCreationMicrosPerMillion:0}
+  expect((await page.request.post("/api/admin/model-editor",{headers,data:{modelId:model.id,providerId:model.providerId,identity:{},patch:{requestDefaults:{reasoning:{mode:"override",effort:"high"}},pricing:{rates,contextTiers:[],serviceTiers:[{serviceTier:"priority",multiplier:2,contextTiers:[]}]}}}})).ok()).toBe(true)
   page.on("dialog", dialog => dialog.accept())
   await page.goto("/dashboard/ai/routing")
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
@@ -273,11 +278,12 @@ test("Model routing applies OpenAI Fast to a combo member", async ({ page }) => 
   await page.getByRole("option", { name: /^alias-target\/target-model\s/ }).click()
   await dialog.getByRole("button", { name: "Add model" }).click()
   await dialog.getByRole("combobox", { name: "Service tier" }).click()
-  await page.getByRole("option", { name: "Fast (OpenAI)" }).click()
-  await expect(dialog.getByText("OpenAI Fast")).toBeVisible()
+  await page.getByRole("option", { name: "priority" }).click()
+  await expect(dialog.getByRole("combobox",{name:"Effort"})).toContainText("Provider default (high)")
+
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(dialog).toBeHidden()
-  await expect(page.getByRole("row").filter({ hasText: "Fast member combo" }).getByText("OpenAI Fast")).toBeVisible()
+  await expect(page.getByRole("row").filter({ hasText: "Fast member combo" }).getByText("priority")).toBeVisible()
 })
 
 test("Model routing effort autocomplete accepts custom values and suggests presets", async ({ page }) => {

@@ -97,7 +97,7 @@ export function comboMembers(combo: Pick<ModelCombo, "members">): ComboMember[] 
 }
 
 export function memberPolicyConfigHash(member: Pick<ComboMember, "modelId" | "sharedModelId" | "reasoning" | "serviceTier" | "customPayload">) {
-  const config: unknown[] = [member.modelId, member.reasoning?.mode || "inherit", member.reasoning?.effort || "", sortedJsonValue(member.customPayload || {}), ...(member.sharedModelId ? [member.sharedModelId] : [])]
+  const config: unknown[] = [member.modelId, member.reasoning?.mode || "provider-default", member.reasoning?.effort || "", sortedJsonValue(member.customPayload || {}), ...(member.sharedModelId ? [member.sharedModelId] : [])]
   if (member.serviceTier) config.push("service-tier", member.serviceTier)
   return JSON.stringify(config)
 }
@@ -140,22 +140,18 @@ export function stripReasoningFields(payload: Record<string, unknown>) {
   return next
 }
 
-export function applyComboMemberPolicy(payload: Record<string, unknown>, member: ComboMember): { payload: Record<string, unknown>; effort?: string; serviceTierOverride?: "fast"; customPayload?: Record<string, unknown>; reasoningPolicy?: boolean } {
+export function applyComboMemberPolicy(payload: Record<string, unknown>, member: ComboMember, modelTier?:string): { payload: Record<string, unknown>; effort?: string; serviceTierOverride?: string; customPayload?: Record<string, unknown>; reasoningPolicy?: boolean } {
   let customPayload = normalizeComboCustomPayload(member.customPayload)
   let merged = mergeComboCustomPayload(payload, customPayload)
-  const serviceTierOverride = member.serviceTier === "fast" ? "fast" : undefined
-  if (member.serviceTier !== undefined && !serviceTierOverride) throw new Error("Combo service tier is invalid.")
+  const selected=member.serviceTier ?? "provider-default"
+  const serviceTierOverride=selected === "provider-default" ? modelTier : selected === "inherit" ? undefined : selected
   if (serviceTierOverride) {
     merged = stripServiceTierFields(merged)
     if (customPayload) customPayload = stripServiceTierFields(customPayload)
   }
-  const mode = member.reasoning?.mode || "inherit"
-  if (mode === "inherit") return { payload: merged, ...(serviceTierOverride ? { serviceTierOverride } : {}), ...(customPayload ? { customPayload } : {}) }
+  const mode = member.reasoning?.mode || "provider-default"
+  if (mode !== "override") return { payload: merged, ...(serviceTierOverride ? { serviceTierOverride } : {}), ...(customPayload ? { customPayload } : {}) }
   const next = stripReasoningFields(merged)
-  if (mode !== "override") {
-    const providerPayload = customPayload ? stripReasoningFields(customPayload) : undefined
-    return { payload: next, reasoningPolicy: true, ...(serviceTierOverride ? { serviceTierOverride } : {}), ...(providerPayload && Object.keys(providerPayload).length ? { customPayload: providerPayload } : {}) }
-  }
   const effort = cleanReasoningEffort(member.reasoning?.effort)
   if (!effort) throw new Error("Reasoning effort is required when override is enabled.")
   return { payload: next, effort, reasoningPolicy: true, ...(serviceTierOverride ? { serviceTierOverride } : {}), ...(customPayload ? { customPayload } : {}) }

@@ -10,7 +10,7 @@ import { createHash } from "node:crypto"
 import { createOpenAIOAuthTransport, type OpenAIOAuthSession, type OpenAIOAuthTransport } from "@openai-oauth/core"
 import type { Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
 import { applyServiceTierOverride, requestServiceTier, serviceTierProfile } from "../../contracts/service-tier"
-import { mergeComboCustomPayload, applyReasoningOverride, stripServiceTierFields } from "../../contracts/combo-reasoning"
+import { mergeComboCustomPayload, applyReasoningOverride, stripReasoningFields, stripServiceTierFields } from "../../contracts/combo-reasoning"
 import { normalizeProviderBaseUrl, providerResponsesUrl } from "../../contracts/provider-capabilities"
 import { normalizeResponsesRequest } from "../request-normalization"
 import { withProviderCredentialRoutingSnapshot } from "../store"
@@ -648,7 +648,9 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new ProtocolConversionError("Request body must be a JSON object.")
   const upstream = resolved.upstreamProtocol
-  const clientPayload = resolved.serviceTierOverride ? stripServiceTierFields(payload) : payload
+  const forcedModelEffort = !resolved.reasoningPolicy && resolved.requestDefaults?.reasoning?.mode === "override" ? resolved.requestDefaults.reasoning.effort : undefined
+  const tierPayload = resolved.serviceTierOverride ? stripServiceTierFields(payload) : payload
+  const clientPayload = forcedModelEffort && client !== upstream ? stripReasoningFields(tierPayload) : tierPayload
   assertCrossProtocolSemantics(clientPayload, client, upstream, resolved.customPayload)
   const converter = createConverter(client, upstream)
   const normalizedClientPayload = client === "openai-responses" ? normalizeResponsesRequest(clientPayload) : clientPayload
@@ -761,7 +763,7 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   }
   const defaultReasoning = resolved.requestDefaults?.reasoning
   const useDefaultReasoning = !resolved.reasoningPolicy && !hasReasoning(clientPayload) && !hasReasoning(converted)
-  if (useDefaultReasoning && defaultReasoning?.mode === "override") converted = applyReasoningOverride(converted, defaultReasoning.effort, upstream)
+  if (forcedModelEffort) converted = applyReasoningOverride(converted, forcedModelEffort, upstream)
   converted = mergeComboCustomPayload(converted, resolved.customPayload)
   converted = applyReasoningOverride(converted, resolved.reasoningEffort, upstream)
   converted = applyServiceTierOverride(converted, resolved.serviceTierOverride, upstream)

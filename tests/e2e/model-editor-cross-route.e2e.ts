@@ -34,6 +34,7 @@ test("provider and routing editors share model state and reviewed bulk changes a
   await page.getByRole("button", { name: "Configure A model" }).click()
   let dialog = page.getByRole("dialog")
   await dialog.getByRole("tab", { name: "Request defaults" }).click()
+  await dialog.getByText("Additional payload",{exact:true}).click()
   await dialog.getByLabel("Additional request defaults (JSON)").fill('{"temperature":0.2}')
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
   await expect(dialog).toHaveCount(0)
