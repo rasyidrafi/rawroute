@@ -46,7 +46,7 @@ test("provider and routing editors share model state and reviewed bulk changes a
   await dialog.getByRole("button", { name: "Cancel" }).click()
   expect((await detail(a, ab)).model.requestDefaults).toBeUndefined()
   expect((await detail(c, cb)).model.requestDefaults).toBeUndefined()
-  await page.goto("/dashboard/ai/routing")
+  await page.goto("/dashboard/ai/model-catalog")
   await page.getByRole("checkbox", { name: "Select Cross A A model" }).check()
   await page.getByRole("checkbox", { name: "Select Cross C C sibling" }).check()
   let writes = 0

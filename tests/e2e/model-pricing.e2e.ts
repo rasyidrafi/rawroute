@@ -18,7 +18,7 @@ test("routing groups organize independently priced models and preserve edited co
   }
   const first = await add("Price first", "first", true)
   await add("Price second", "second", false)
-  await page.goto("/dashboard/ai/routing")
+  await page.goto("/dashboard/ai/model-catalog")
   await expect(page.getByRole("row").filter({ has: page.getByRole("link", { name: "Open provider for Price first in a new tab", exact: true }) })).toContainText("$2.50")
   await expect(page.getByRole("row").filter({ has: page.getByRole("link", { name: "Open provider for Price second in a new tab", exact: true }) })).toContainText("Not priced")
   const secondSection = page.getByRole("rowgroup").filter({ has: page.getByRole("row").filter({ has: page.getByRole("link", { name: "Open provider for Price second in a new tab", exact: true }) }) })

@@ -32,7 +32,8 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
   const content = {
     "endpoint-key": <EndpointKeySkeleton />,
     "providers": <ProvidersSkeleton />,
-    "aliases": <><LoadingCard title="Models" description={modelsDescription} action={<Button disabled><PlusIcon />New group</Button>}><ModelsToolbar><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled><PencilIcon />Edit selected (0)</Button></ModelsToolbar><ModelsTableSkeleton /></LoadingCard><AliasesSkeleton /></>,
+    "model-catalog": <LoadingCard title="Models" description={modelsDescription} action={<Button disabled><PlusIcon />New group</Button>}><ModelsToolbar><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled><PencilIcon />Edit selected (0)</Button></ModelsToolbar><ModelsTableSkeleton /></LoadingCard>,
+    "aliases": <AliasesSkeleton />,
     "provider-detail": <ProviderDetailSkeleton codex={false} />,
     "codex-detail": <ProviderDetailSkeleton codex />,
     "budgets": <BudgetsSkeleton />,

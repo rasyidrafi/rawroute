@@ -5,8 +5,6 @@ import useSWR from "swr"
 import { toast } from "sonner"
 
 import { CombosTable } from "./routing-table-layout"
-import { RoutingModels } from "./routing-models"
-import type { ModelEditorList } from "../../contracts/model-editor"
 import { ComboForm } from "./combo-form"
 import { ApiRequestError } from "@rawroute/platform/web/api"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
@@ -38,14 +36,12 @@ export function AliasesView() {
   const copy = useDashboardClipboard()
   const { apiPost, apiDelete } = useDashboardApi()
   const { data, error, isLoading, isValidating, mutate } = useSWR<RoutingResponse>("/api/admin/combos")
-  const models = useSWR<ModelEditorList>("/api/admin/model-editor")
   const [comboOpen, setComboOpen] = useState(false)
   const [editingCombo, setEditingCombo] = useState<ModelCombo | null>(null)
   const [pending, setPending] = useState<Set<string>>(() => new Set())
 
-  if (models.error) return <LoadError title="Models unavailable" error={models.error} retrying={models.isValidating} onRetry={() => void models.mutate()} />
   if (error) return <LoadError title="Model routing unavailable" error={error} retrying={isValidating} onRetry={() => void mutate()} />
-  if (isLoading || !data || !models.data) return <DashboardContentSkeleton variant="aliases" />
+  if (isLoading || !data) return <DashboardContentSkeleton variant="aliases" />
   const refreshing = isValidating
 
   const withPending = async (key: string, action: () => Promise<boolean>) => {
@@ -82,7 +78,6 @@ export function AliasesView() {
   const availableLocalIds = new Set(data.models.filter(model => !modelUnavailable(model)).map(model => model.gatewayModelId || model.id))
 
   return <DashboardPage>
-    <RoutingModels data={models.data} refresh={async () => { await Promise.all([models.mutate(), mutate()]) }} />
     <Card className="relative" aria-busy={refreshing || undefined}>
       {refreshing && <RefreshScrim />}
       <CardHeader>

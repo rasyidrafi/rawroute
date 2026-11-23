@@ -217,7 +217,7 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
   await page.getByRole("tab", { name: "Beyond Limits" }).click()
   await expect(page.getByRole("heading", { name: "No enabled models available" })).toHaveCount(1)
 
-  await page.goto("/dashboard/ai/routing")
+  await page.goto("/dashboard/ai/model-catalog")
   await expect(page.getByText("No ungrouped models.")).toBeVisible()
   await expect(page.getByText("Repricing history")).toHaveCount(0)
   await page.getByRole("button", { name: "New group" }).click()
