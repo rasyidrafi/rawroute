@@ -119,7 +119,7 @@ test("add local pricing, preview catalog replacement and retain failed draft", a
   await expect(dialog.getByLabel("Standard Input")).toHaveValue("2")
 })
 
-test("first link keeps missing rates absent and saves complete catalog prefill", async ({ page }) => {
+test("first link saves catalog rates and defaults unpublished rates to zero", async ({ page }) => {
   await authenticate(page)
   const headers = { "x-rawroute-workspace-id": "default" }
   const created = await page.request.post("/api/admin/providers", { headers, data: { provider: { name: "Prefill provider", prefix: "prefill", baseUrl: "https://example.com", protocol: "openai-chat", authType: "bearer" } } })
@@ -137,24 +137,19 @@ test("first link keeps missing rates absent and saves complete catalog prefill",
     await dialog.locator("input").nth(2).fill(id)
     await dialog.getByRole("button", { name: /Select pricing reference model|vendor\// }).click()
     await page.getByRole("option", { name: catalogId }).click()
+    await expect(dialog.getByText("Unpublished catalog rates with no local value are set to zero and billed at no charge.")).toBeVisible()
     await dialog.getByRole("tab", { name: "Pricing" }).click()
     await expect(dialog.getByLabel("Standard Input")).toHaveValue("0")
   }
   await add("Partial", "partial", partial.id)
-  await expect(dialog.getByLabel("Standard Output")).toHaveValue("")
-  await dialog.getByLabel("Standard Output").fill("1")
-  await dialog.getByRole("button", { name: "Save", exact: true }).click()
-  await expect(dialog.getByRole("alert")).toContainText("cache read rate")
-  await expect(dialog.getByLabel("Standard Output")).toHaveValue("1")
-  await dialog.getByRole("button", { name: "Cancel" }).click()
-  await add("Partial", "partial", partial.id)
+  await expect(dialog.getByLabel("Standard Output")).toHaveValue("0")
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
   await expect(dialog).toHaveCount(0)
   const list = await (await page.request.get("/api/admin/model-editor", { headers })).json()
   const partialModel = list.models.find((entry: { name: string }) => entry.name === "Partial")
   const detail = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: partialModel.id })}`, { headers })).json()
   expect(detail.model.catalogReference.id).toBe(partial.id)
-  expect(detail.currentVersion).toBeNull()
+  expect(detail.currentVersion).toMatchObject({ inputMicrosPerMillion: 0, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
   await add("Complete", "complete", complete.id)
   await expect(dialog.getByLabel("Standard Output")).toHaveValue("2")
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
@@ -164,6 +159,28 @@ test("first link keeps missing rates absent and saves complete catalog prefill",
   const saved = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: completeModel.id })}`, { headers })).json()
   expect(saved.currentVersion.inputMicrosPerMillion).toBe(0)
   expect(saved.currentVersion.outputMicrosPerMillion).toBe(2000000)
+})
+
+test("import partial linked catalog pricing into an existing unpriced model", async ({ page }) => {
+  await authenticate(page)
+  const headers = { "x-rawroute-workspace-id": "default" }
+  const created = await page.request.post("/api/admin/providers", { headers, data: { provider: { name: "Linked pricing", prefix: "linkedprice", baseUrl: "https://example.com", protocol: "openai-chat", authType: "bearer" } } })
+  const { providerId } = await created.json()
+  const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name: "Unpriced model", gatewayModelId: "model", upstreamModel: "model" }, patch: { catalogReference: { source: "models.dev", id: "vendor/partial" } } } })
+  const { model } = await added.json()
+  const catalog = { id: "vendor/partial", name: "Partial", provider: "vendor", pricingInput: { pricing: { inputMicrosPerMillion: 100000, outputMicrosPerMillion: 200000, cacheReadMicrosPerMillion: 2000 }, contextTiers: [], serviceTiers: [] } }
+  await page.route("**/api/admin/model-pricing?*", route => route.fulfill({ json: { models: [catalog] } }))
+  await page.goto(`/dashboard/ai/providers/${providerId}`)
+  await page.getByRole("button", { name: "Configure Unpriced model" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("tab", { name: "Pricing" }).click()
+  await dialog.getByRole("button", { name: "Review catalog rates" }).click()
+  await page.getByRole("dialog").last().getByRole("button", { name: "Apply to draft" }).click()
+  await expect(dialog.getByLabel("Standard Cache creation")).toHaveValue("0")
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  const detail = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: model.id })}`, { headers })).json()
+  expect(detail.currentVersion).toMatchObject({ inputMicrosPerMillion: 100000, outputMicrosPerMillion: 200000, cacheReadMicrosPerMillion: 2000, cacheCreationMicrosPerMillion: 0 })
 })
 
 test("custom service pricing and historical repricing use the saved version", async ({ page }) => {
@@ -295,7 +312,7 @@ test("automatic first-link pricing follows the selected reference, while edits s
   await choose("vendor/a"); await choose("vendor/partial")
   result = await saved("PartialSwitch")
   expect(result.model.catalogReference.id).toBe("vendor/partial")
-  expect(result.currentVersion).toBeNull()
+  expect(result.currentVersion).toMatchObject({ inputMicrosPerMillion: 0, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
   await begin("Edited")
   await choose("vendor/a")
   await dialog.getByRole("tab", { name: "Pricing" }).click()
@@ -306,6 +323,36 @@ test("automatic first-link pricing follows the selected reference, while edits s
   expect(result.currentVersion.inputMicrosPerMillion).toBe(7000000)
 })
 
+test("partial catalog tiers preserve matching local rates and zero new rates", async ({ page }) => {
+  await authenticate(page)
+  const headers = { "x-rawroute-workspace-id": "default" }
+  const created = await page.request.post("/api/admin/providers", { headers, data: { provider: { name: "Partial tiers", prefix: "partialtiers", baseUrl: "https://example.com", protocol: "openai-chat", authType: "bearer" } } })
+  const { providerId } = await created.json()
+  const rates = (cache: number) => ({ inputMicrosPerMillion: 1000000, outputMicrosPerMillion: 2000000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: cache })
+  const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name: "Partial tiers", gatewayModelId: "model", upstreamModel: "model" }, patch: { pricing: { rates: rates(3000000), contextTiers: [{ id: "old", thresholdTokens: 32000, ...rates(4000000) }], serviceTiers: [{ serviceTier: "flex", ...rates(5000000), contextTiers: [{ id: "old-flex", thresholdTokens: 32000, ...rates(6000000) }] }] } } } })
+  const { model } = await added.json()
+  const partial = { inputMicrosPerMillion: 2000000, outputMicrosPerMillion: 3000000, cacheReadMicrosPerMillion: 0 }
+  const input = { pricing: partial, contextTiers: [{ id: "matching", thresholdTokens: 32000, ...partial }, { id: "new", thresholdTokens: 64000, ...partial }], serviceTiers: [{ serviceTier: "flex", ...partial, contextTiers: [{ id: "matching-flex", thresholdTokens: 32000, ...partial }, { id: "new-flex", thresholdTokens: 64000, ...partial }] }, { serviceTier: "priority", ...partial, contextTiers: [] }] }
+  await page.route("**/api/admin/model-pricing?*", route => route.fulfill({ json: { models: [{ id: "vendor/partial-tiers", name: "Partial tiers", provider: "vendor", pricingInput: input }] } }))
+  await page.goto(`/dashboard/ai/providers/${providerId}`)
+  await page.getByRole("button", { name: "Configure Partial tiers" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("button", { name: /Select pricing reference model|vendor\// }).click()
+  await page.getByRole("option", { name: /vendor\/partial-tiers/ }).click()
+  await dialog.getByRole("tab", { name: "Pricing" }).click()
+  await dialog.getByRole("button", { name: "Review catalog rates" }).click()
+  await page.getByRole("dialog").last().getByRole("button", { name: "Apply to draft" }).click()
+  await dialog.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  const detail = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: model.id })}`, { headers })).json()
+  expect(detail.currentVersion.cacheCreationMicrosPerMillion).toBe(3000000)
+  expect(detail.currentVersion.contextTiers.map((tier: { cacheCreationMicrosPerMillion: number }) => tier.cacheCreationMicrosPerMillion)).toEqual([4000000, 0])
+  const flex = detail.currentVersion.serviceTiers.find((tier: { serviceTier: string }) => tier.serviceTier === "flex")
+  expect(flex.cacheCreationMicrosPerMillion).toBe(5000000)
+  expect(flex.contextTiers.map((tier: { cacheCreationMicrosPerMillion: number }) => tier.cacheCreationMicrosPerMillion)).toEqual([6000000, 0])
+  expect(detail.currentVersion.serviceTiers.find((tier: { serviceTier: string }) => tier.serviceTier === "priority").cacheCreationMicrosPerMillion).toBe(0)
+})
+
 test("catalog preview matches saved multiplier rates and context thresholds", async ({ page }) => {
   await authenticate(page)
   const headers = { "x-rawroute-workspace-id": "default" }
@@ -313,10 +360,10 @@ test("catalog preview matches saved multiplier rates and context thresholds", as
   const { providerId } = await created.json()
   const rates = (input: number) => ({ inputMicrosPerMillion: input, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
   const oldContext = { id: "old", thresholdTokens: 32000, ...rates(4000000) }
-  const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name: "Multiplier", gatewayModelId: "model", upstreamModel: "model" }, patch: { pricing: { rates: rates(1000000), contextTiers: [oldContext], serviceTiers: [{ serviceTier: "flex", ...rates(500000), multiplier: 0.5, contextTiers: [], source: "custom" }] } } } })
+  const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name: "Multiplier", gatewayModelId: "model", upstreamModel: "model" }, patch: { pricing: { rates: rates(1000000), contextTiers: [oldContext], serviceTiers: [{ serviceTier: "flex", ...rates(500000), cacheCreationMicrosPerMillion: 2000000, contextTiers: [], source: "custom" }] } } } })
   expect(added.ok(), await added.text()).toBe(true)
   const { model } = await added.json()
-  const input = { pricing: rates(3000000), contextTiers: [{ id: "new", thresholdTokens: 64000, ...rates(6000000) }], serviceTiers: [{ serviceTier: "flex", multiplier: 0.5, ...rates(1), contextTiers: [] }] }
+  const input = { pricing: { inputMicrosPerMillion: 3000000, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0 }, contextTiers: [{ id: "new", thresholdTokens: 64000, ...rates(6000000) }], serviceTiers: [{ serviceTier: "flex", multiplier: 0.5, inputMicrosPerMillion: 1, contextTiers: [] }] }
   await page.route("**/api/admin/model-pricing?*", route => route.fulfill({ json: { models: [{ id: "vendor/multiplier", name: "Multiplier", provider: "vendor", source: "models.dev", pricingInput: input }] } }))
   await page.goto(`/dashboard/ai/providers/${providerId}`)
   await page.getByRole("button", { name: "Configure Multiplier" }).click()
@@ -326,8 +373,9 @@ test("catalog preview matches saved multiplier rates and context thresholds", as
   await dialog.getByRole("tab", { name: "Pricing" }).click()
   await dialog.getByRole("button", { name: "Review catalog rates", exact: true }).click()
   const preview = page.getByRole("dialog").last()
+  await expect(preview.getByText(/Multiplier tiers use the standard rates/)).toBeVisible()
+  await expect(preview.getByText("Service flex Cache creation: $2 → $0", { exact: true })).toBeVisible()
   await expect(preview.getByText("Service flex Input: $0.5 → $1.5", { exact: true })).toBeVisible()
-  await expect(preview.getByText("Service flex context 32000 Input: $2 → removed", { exact: true })).toBeVisible()
   await expect(preview.getByText("Service flex context 64000 Input: not configured → $3", { exact: true })).toBeVisible()
   await preview.getByRole("button", { name: "Apply to draft" }).click()
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
@@ -335,6 +383,7 @@ test("catalog preview matches saved multiplier rates and context thresholds", as
   const detail = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: model.id })}`, { headers })).json()
   const tier = detail.currentVersion.serviceTiers[0]
   expect(tier.inputMicrosPerMillion).toBe(1500000)
+  expect(tier.cacheCreationMicrosPerMillion).toBe(0)
   expect(tier.contextTiers.map((entry: { thresholdTokens: number; inputMicrosPerMillion: number }) => [entry.thresholdTokens, entry.inputMicrosPerMillion])).toEqual([[64000, 3000000]])
 })
 

@@ -68,12 +68,17 @@ function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provid
   const [error, setError] = useState("")
   const [original] = useState(()=>initialPricing(detail))
   const changed = pricesDiffer(original,pricing)
-  const submit = (reprice:boolean) => submitModelEditor({provider,model,discovered,name,gateway,upstream,protocol,reference,reasoning,tier,payload,pricing,ratesChanged: changed && (pricingOrigin.current === 'edited' || isCompletePricing(pricing)), ...(reprice ? {repriceFromVersion:detail?.currentVersion?.id ?? null}:{}),apiPost,onSaved,setError,setPending})
+  const submit = (reprice:boolean) => submitModelEditor({provider,model,discovered,name,gateway,upstream,protocol,reference,reasoning,tier,payload,pricing,ratesChanged: changed, ...(reprice ? {repriceFromVersion:detail?.currentVersion?.id ?? null}:{}),apiPost,onSaved,setError,setPending})
   return <form className="grid gap-4" onSubmit={event=>{event.preventDefault();void submit(false)}}><DialogHeader><DialogTitle>{model ? "Configure model" : "Add model"}</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader><Tabs defaultValue="catalog" spacing="comfortable"><TabsList><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="pricing">Pricing</TabsTrigger><TabsTrigger value="defaults">Request defaults</TabsTrigger></TabsList><TabsContent value="catalog" spacing="stack">
     <IdentityFields {...{ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix: provider.prefix }} />
     {provider.prefix !== 'codex' && <ProtocolField value={protocol} inherited={provider.protocol} onChange={setProtocol}/>}
     <CanonicalModelPicker linkedName={reference?.name} loadingPreview={loadingPreview} canonicalModel={catalog ?? null} canonicalModelId={reference?.id || ""} setCanonicalModel={selectCatalog} />
+    <PrefillNotice visible={pricingOrigin.current === "prefill"} />
     </TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor effective={effective} reference={reference ? `${reference.source} · ${reference.id}` : undefined} loading={loadingPreview} draft={pricing} onChange={setDraft} catalog={catalog} /></TabsContent><TabsContent value="defaults" spacing="stack"><div className="grid gap-3 rounded-lg border p-3"><RequestPolicyFields reasoning={reasoning} tier={tier} tiers={pricing.serviceTiers.map(t=>t.serviceTier)} onReasoning={setReasoning} onTier={v=>setTier(v === 'inherit' ? v : `tier:${v.replace(/^tier:/, '')}`)}/><AdditionalPayload label="Additional request defaults (JSON)" value={payload} onChange={setPayload} hint="Defaults fill fields omitted by the client." /><ModelTest model={model} reasoning={reasoning} tier={tier} payload={payload}/></div></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<EditorActions existing={Boolean(model)} changed={changed} pricing={pricing} pending={pending} onCancel={onCancel} reprice={()=>void submit(true)}/></form>
+}
+
+function PrefillNotice({ visible }: { visible: boolean }) {
+  return visible ? <p className="text-xs text-muted-foreground">Unpublished catalog rates with no local value are set to zero and billed at no charge.</p> : null
 }
 
 function ModelTest({model,reasoning,tier,payload}:{model?:Model;reasoning:NonNullable<Model['requestDefaults']>['reasoning']|null;tier:string;payload:string}) {
@@ -144,9 +149,4 @@ export function validatePricingDraft(pricing: PricingDraft) {
       check(context, `Service ${tier.serviceTier} context ${context.thresholdTokens}`)
     }
   }
-}
-
-function isCompletePricing(pricing: PricingDraft) {
-  const complete = (rates: PricingDraft["rates"]) => rateFields.every(([key]) => Number.isFinite(rates[key]))
-  return complete(pricing.rates) && pricing.contextTiers.every(complete) && pricing.serviceTiers.every(tier => tier.multiplier !== undefined || complete(tier) && tier.contextTiers.every(complete))
 }
