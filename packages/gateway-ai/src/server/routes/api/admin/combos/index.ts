@@ -16,7 +16,8 @@ export async function GET() {
   const [combos, models, providers, sharedModels] = await Promise.all([listCombos(), listModels(), listProviders(), listSharedModelsForRecipient()])
   const enabledProviders = new Set(providers.filter((provider) => provider.enabled !== false).map((provider) => provider.id))
   const providerProtocols = new Map(providers.map((provider) => [provider.id, provider.protocol]))
-  return Response.json({ combos, models: await Promise.all(models.filter((model) => model.enabled && enabledProviders.has(model.providerId)).map(async model => ({ ...model, configuredTiers:await configuredModelTiers(model.id), providerProtocol: providerProtocols.get(model.providerId) }))), sharedModels })
+  const providerNames = new Map(providers.map((provider) => [provider.id, provider.name]))
+  return Response.json({ combos, models: await Promise.all(models.filter((model) => model.enabled && enabledProviders.has(model.providerId)).map(async model => ({ ...model, configuredTiers:await configuredModelTiers(model.id), providerProtocol: providerProtocols.get(model.providerId), providerName: providerNames.get(model.providerId) ?? null }))), sharedModels })
 }
 
 function normalizedMembers(input: Partial<ModelCombo>) {

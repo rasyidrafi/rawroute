@@ -89,8 +89,8 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
   const targets = useMemo(() => {
-    const enabledModels = models.filter((model) => model.enabled && !modelUnavailable(model)).map((model) => ({ id: model.gatewayModelId || model.id, label: model.gatewayModelId || model.id, detail: model.name, shared: false, tiers:model.configuredTiers||[], modelEffort:model.requestDefaults?.reasoning?.effort, modelTier:model.requestDefaults?.serviceTier }))
-    const shared = sharedModels.filter((model) => model.status === "active" || model.status === "paused").map((model) => ({ id: model.qualifiedModelId, label: model.qualifiedModelId, detail: model.status === "paused" ? `${model.sourceModelName} · Waiting for Unlimited Mode` : model.sourceModelName, shared: true, tiers:model.configuredTiers||[], modelEffort:model.defaultEffort, modelTier:model.defaultTier }))
+    const enabledModels = models.filter((model) => model.enabled && !modelUnavailable(model)).map((model) => ({ id: model.gatewayModelId || model.id, label: model.gatewayModelId || model.id, detail: model.name, provider: model.providerName || null, shared: false, tiers:model.configuredTiers||[], modelEffort:model.requestDefaults?.reasoning?.effort, modelTier:model.requestDefaults?.serviceTier }))
+    const shared = sharedModels.filter((model) => model.status === "active" || model.status === "paused").map((model) => ({ id: model.qualifiedModelId, label: model.qualifiedModelId, detail: model.status === "paused" ? `${model.sourceModelName} · Waiting for Unlimited Mode` : model.sourceModelName, provider: model.providerName || null, shared: true, tiers:model.configuredTiers||[], modelEffort:model.defaultEffort, modelTier:model.defaultTier }))
     return [...enabledModels, ...shared].sort((left, right) => left.label.localeCompare(right.label))
   }, [models, sharedModels])
   const targetById = useMemo(() => new Map(targets.map((target) => [target.id, target])), [targets])

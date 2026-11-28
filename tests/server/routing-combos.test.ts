@@ -3,7 +3,7 @@ import { beforeEach, expect, test } from "bun:test"
 import { testsInWorkspace } from "../helpers/workspace-test"
 const workspaceTest = testsInWorkspace("routing-tests")
 import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
-import { POST } from "../../packages/gateway-ai/src/server/routes/api/admin/combos/index"
+import { GET as listCombosRoute, POST } from "../../packages/gateway-ai/src/server/routes/api/admin/combos/index"
 import { _resetMemoryBackend, listCombos, upsertCombo, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { createWorkspace, listWorkspaces, resetWorkspacesForTests } from "../../packages/platform/src/server/runtime"
 import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
@@ -24,6 +24,15 @@ beforeEach(async () => {
 function save(members: ComboMember[], originalId?: string) {
   return POST(new Request("http://localhost/api/admin/combos", { method: "POST", body: JSON.stringify({ combo: { combo: "my-model", name: "My model", members, originalId } }) }))
 }
+
+workspaceTest("combo list projects provider names for picker grouping", async () => {
+  const provider = await upsertProvider({ name: "Atlas", prefix: "atlas", baseUrl: "https://example.test", protocol: "openai-chat", authType: "none", enabled: true })
+  const model = await upsertModel(provider.id, { name: "Twin", gatewayModelId: "atlas/twin", upstreamModel: "twin", enabled: true })
+  const response = await listCombosRoute()
+  expect(response.status).toBe(200)
+  const payload = await response.json() as { models: Array<{ gatewayModelId: string; providerId: string; providerName: string | null }> }
+  expect(payload.models.find((entry) => entry.gatewayModelId === model.gatewayModelId)).toMatchObject({ providerId: provider.id, providerName: "Atlas" })
+})
 
 workspaceTest("one-model aliases can grow into fallback combos and reject empty membership", async () => {
   const provider = await upsertProvider({ name: "Test", prefix: "test", baseUrl: "https://example.test", protocol: "openai-chat", authType: "none", enabled: true })

@@ -5,17 +5,22 @@ import { Button } from "@rawroute/ui/button"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@rawroute/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 
-export type ComboModelOption = { id: string; label: string; detail: string; shared: boolean }
+export type ComboModelOption = { id: string; label: string; detail: string; shared: boolean; provider?: string | null }
 
-/** Groups combo targets by origin, listing names alphabetically inside each group. */
+/** Groups combo targets by provider, matching the request log picker with unattributed providers last. */
 export function groupComboModelOptions(options: ComboModelOption[]) {
+  const groups = new Map<string, ComboModelOption[]>()
+  for (const option of options) {
+    if (!option.id) continue
+    const provider = option.provider?.trim() || "Other models"
+    const entries = groups.get(provider) || []
+    entries.push(option)
+    groups.set(provider, entries)
+  }
   const byName = (left: ComboModelOption, right: ComboModelOption) => left.detail.localeCompare(right.detail) || left.label.localeCompare(right.label)
-  const groups: Array<{ label: string; models: ComboModelOption[] }> = []
-  const local = options.filter((option) => !option.shared).sort(byName)
-  const shared = options.filter((option) => option.shared).sort(byName)
-  if (local.length) groups.push({ label: "Local models", models: local })
-  if (shared.length) groups.push({ label: "Shared models", models: shared })
-  return groups
+  return [...groups.entries()]
+    .sort(([left], [right]) => (left === "Other models" ? 1 : right === "Other models" ? -1 : left.localeCompare(right)))
+    .map(([provider, models]) => ({ provider, models: [...models].sort(byName) }))
 }
 
 /** Searchable combo target picker: model names lead and gateway IDs stay visible for disambiguation. */
@@ -40,14 +45,15 @@ export function ComboModelPicker({ value, options, onChange, disabled }: { value
       </Button>} />
       <PopoverContent side="bottom" align="start" sideOffset={4} padding="none" aria-label="Choose a model" className="w-(--anchor-width) min-w-72 max-w-[calc(100vw-2rem)] overflow-hidden">
         <Command label="Search models" variant="embedded" className="h-auto max-h-(--available-height)">
-          <CommandInput placeholder="Search name or ID..." aria-label="Search models" value={search} onValueChange={setSearch} />
+          <CommandInput placeholder="Search name, ID, or provider..." aria-label="Search models" value={search} onValueChange={setSearch} />
           <CommandList variant="padded" className="overscroll-contain" aria-label="Models">
-            {groups.map((group) => <CommandGroup variant="flush" key={group.label} heading={`${group.label} (${group.models.length})`}>
-              {group.models.map((option) => <CommandItem key={option.id} value={`${option.detail} ${option.label}`} onSelect={() => select(option.id)}>
+            {groups.map((group) => <CommandGroup variant="flush" key={group.provider} heading={`${group.provider} (${group.models.length})`}>
+              {group.models.map((option) => <CommandItem key={option.id} value={`${option.detail} ${option.label} ${option.provider || ""}`} onSelect={() => select(option.id)}>
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{option.detail}</div>
                   {option.detail !== option.label && <div className="truncate font-mono text-xs text-muted-foreground">{option.label}</div>}
                 </div>
+                {option.shared && <Badge variant="secondary">Shared</Badge>}
                 {value === option.id && <CheckIcon aria-hidden className="size-4" />}
               </CommandItem>)}
             </CommandGroup>)}

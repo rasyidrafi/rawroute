@@ -74,6 +74,8 @@ export interface Model {
   requestDefaults?: { serviceTier?: string; reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
   configuredTiers?: string[]
   providerProtocol?: Protocol
+  /** Display name of the owning provider when included in an admin projection. */
+  providerName?: string | null
   createdAt: string
 }
 

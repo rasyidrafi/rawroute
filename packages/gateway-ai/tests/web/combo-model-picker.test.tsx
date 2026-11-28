@@ -3,23 +3,24 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { ComboModelPicker, groupComboModelOptions } from "../../src/web/components/combo-model-picker"
 
 const options = [
-  { id: "vendor/zeta", label: "vendor/zeta", detail: "Zeta", shared: false },
-  { id: "own/alpha", label: "own/alpha", detail: "Alpha", shared: true },
-  { id: "vendor/alpha", label: "vendor/alpha", detail: "Alpha", shared: false },
+  { id: "vendor/zeta", label: "vendor/zeta", detail: "Zeta", shared: false, provider: "Vendor" },
+  { id: "own/alpha", label: "own/alpha", detail: "Alpha", shared: true, provider: "Vendor" },
+  { id: "vendor/alpha", label: "vendor/alpha", detail: "Alpha", shared: false, provider: "Vendor" },
+  { id: "no/provider", label: "no/provider", detail: "Orphan", shared: false, provider: " " },
 ]
 
-test("combo picker groups local and shared targets with names sorted inside each group", () => {
-  expect(groupComboModelOptions(options).map(group => [group.label, group.models.map(option => option.id)])).toEqual([
-    ["Local models", ["vendor/alpha", "vendor/zeta"]],
-    ["Shared models", ["own/alpha"]],
+test("combo picker groups targets by provider with names sorted and unattributed models last", () => {
+  expect(groupComboModelOptions(options).map(group => [group.provider, group.models.map(option => option.id)])).toEqual([
+    ["Vendor", ["own/alpha", "vendor/alpha", "vendor/zeta"]],
+    ["Other models", ["no/provider"]],
   ])
   expect(groupComboModelOptions([])).toEqual([])
 })
 
 test("combo picker trigger keeps duplicate display names distinguishable by gateway ID", () => {
   const duplicates = [
-    { id: "vendor/one", label: "vendor/one", detail: "Twin", shared: false },
-    { id: "vendor/two", label: "vendor/two", detail: "Twin", shared: false },
+    { id: "vendor/one", label: "vendor/one", detail: "Twin", shared: false, provider: "Vendor" },
+    { id: "vendor/two", label: "vendor/two", detail: "Twin", shared: false, provider: "Vendor" },
   ]
   const first = renderToStaticMarkup(<ComboModelPicker value="vendor/one" options={duplicates} onChange={() => {}} />)
   const second = renderToStaticMarkup(<ComboModelPicker value="vendor/two" options={duplicates} onChange={() => {}} />)

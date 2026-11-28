@@ -183,6 +183,7 @@ test("combo model picker fits a narrow dialog", async ({ page }) => {
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
   const dialog = page.getByRole("dialog", { name: "Add combo" })
   await dialog.getByRole("button", { name: "Select a local or shared model" }).click()
+  await expect(page.getByText("Alias Target (2)", { exact: true })).toBeVisible()
 
   const popover = page.locator('[data-slot="popover-content"]')
   const popoverBox = await popover.boundingBox()
@@ -208,11 +209,11 @@ test("combo model picker distinguishes duplicate names and restores focus after 
   await page.route("**/api/admin/combos", route => route.fulfill({ json: {
     combos: [],
     models: [
-      { id: "twin-one", providerId: "provider", gatewayModelId: "twin/one", name: "Twin Model", upstreamModel: "twin/one", enabled: true, createdAt: "" },
-      { id: "twin-two", providerId: "provider", gatewayModelId: "twin/two", name: "Twin Model", upstreamModel: "twin/two", enabled: true, createdAt: "" },
-      { id: "orion", providerId: "provider", gatewayModelId: "orion/prime", name: "Orion Prime", upstreamModel: "orion/prime", enabled: true, createdAt: "" },
+      { id: "twin-one", providerId: "provider", providerName: "Atlas", gatewayModelId: "twin/one", name: "Twin Model", upstreamModel: "twin/one", enabled: true, createdAt: "" },
+      { id: "twin-two", providerId: "provider", providerName: "Atlas", gatewayModelId: "twin/two", name: "Twin Model", upstreamModel: "twin/two", enabled: true, createdAt: "" },
+      { id: "orion", providerId: "provider", providerName: "Orion", gatewayModelId: "orion/prime", name: "Orion Prime", upstreamModel: "orion/prime", enabled: true, createdAt: "" },
     ],
-    sharedModels: [{ id: "twin-shared", ownerWorkspaceId: "owner", ownerWorkspaceName: "Owner", sourceGatewayModelId: "owner/twin", sourceModelName: "Twin Model", qualifiedModelId: "owner/owner/twin", status: "active" }],
+    sharedModels: [{ id: "twin-shared", ownerWorkspaceId: "owner", ownerWorkspaceName: "Owner", sourceGatewayModelId: "owner/twin", sourceModelName: "Twin Model", qualifiedModelId: "owner/owner/twin", status: "active", providerName: "Partner" }],
   } }))
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/dashboard/ai/routing")
@@ -223,14 +224,20 @@ test("combo model picker distinguishes duplicate names and restores focus after 
 
   const search = page.getByRole("combobox", { name: "Search models" })
   await expect(page.getByRole("option", { name: /Orion Prime orion\/prime$/ })).toBeVisible()
+  await expect(page.getByText("Atlas (2)", { exact: true })).toBeVisible()
+  await expect(page.getByText("Partner (1)", { exact: true })).toBeVisible()
   await search.fill("Twin Model")
+  await expect(page.getByText("Atlas (2)", { exact: true })).toBeVisible()
+  await expect(page.getByText("Partner (1)", { exact: true })).toBeVisible()
   await expect(page.getByRole("option", { name: /Orion Prime orion\/prime$/ })).toHaveCount(0)
   await expect(page.getByRole("option")).toHaveCount(3)
-  await expect(page.getByText("Local models (3)", { exact: true })).toBeVisible()
-  await expect(page.getByText("Shared models (1)", { exact: true })).toBeVisible()
+  await search.fill("artner")
+  await expect(page.getByRole("option", { name: /Twin Model owner\/owner\/twin Shared$/ })).toBeVisible()
+  await expect(page.getByRole("option")).toHaveCount(1)
+  await search.fill("Twin Model")
   await expect(page.getByRole("option", { name: /Twin Model twin\/one$/ })).toBeVisible()
   await expect(page.getByRole("option", { name: /Twin Model twin\/two$/ })).toBeVisible()
-  await expect(page.getByRole("option", { name: /Twin Model owner\/owner\/twin$/ })).toBeVisible()
+  await expect(page.getByRole("option", { name: /Twin Model owner\/owner\/twin Shared$/ })).toBeVisible()
 
   await page.keyboard.press("Home")
   await page.keyboard.press("Enter")
@@ -240,7 +247,7 @@ test("combo model picker distinguishes duplicate names and restores focus after 
   await expect(selectedLocal).toContainText("twin/one")
 
   await selectedLocal.press("Enter")
-  await page.getByRole("option", { name: /Twin Model owner\/owner\/twin$/ }).click()
+  await page.getByRole("option", { name: /Twin Model owner\/owner\/twin Shared$/ }).click()
   await expect(page.locator('[data-slot="popover-content"]')).toBeHidden()
   const selectedShared = dialog.getByRole("button", { name: /Twin Model owner\/owner\/twin/ })
   await expect(selectedShared).toContainText("Shared")
