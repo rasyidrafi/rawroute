@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
 
 import { findModelsDevCanonicalModels } from "./models-dev"
-import { listModels, listProviderModels, listProviders, modelExistsInTransaction } from "./store"
+import { listModels, listProviderModels, listProviders, memoryModelExists, modelExistsInTransaction } from "./store"
 import type { CanonicalModelSummary, Model, ModelOwnedPricingVersion, ModelPricingGroup, ModelPricingVersion, PricingCanonicalSource, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
 import { normalizeServiceTier } from "../contracts/service-tier"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
@@ -15,6 +15,15 @@ type ProviderRows = Awaited<ReturnType<typeof listProviders>>
 type RepricingTarget = { eventId: string; modelId: string; migrationProven?: boolean }
 type RepricingManifest = { kind: "model" | "migrated"; frozenCutoff: string; frozenTargets: RepricingTarget[]; frozenVersions: Array<{ modelId: string; versionId: string }> }
 type StoredPricingJob = PricingJob & { repricingCheckpoint?: number }
+export type RepricingFence = { jobId: string; index: number }
+
+// A worker may only write an event and its job checkpoint while that job is
+// still the workspace's active request. A newer committed request supersedes
+// it atomically; this error then aborts the stale worker without touching the
+// event, the job status or its progress.
+export class RepricingJobFenceError extends Error {
+  constructor() { super("Repricing job is no longer active.") }
+}
 type PricingCatalog = {
   groups: ModelPricingGroup[]
   versions: ModelPricingVersion[]
@@ -35,6 +44,10 @@ interface PricingWorkspaceState {
   manifests: Map<string, RepricingManifest>
   runningJobs: Set<string>
   workerGeneration: number
+  // Events processed since the last pacing pause; carries across jobs so a
+  // sequence of small jobs is paced as well as one large job. Process-local:
+  // after a restart the budget simply restarts, at the cost of one extra batch.
+  repricingPaceBudget: number
   pricingCatalogCache?: PricingCatalog & { expiresAt: number }
   pricingCatalogPromise?: Promise<PricingCatalog>
   modelSchedules?: Map<string, ModelOwnedPricingVersion[]>
@@ -58,6 +71,10 @@ function workspaceState() {
     states.delete(workspaceId)
     states.set(workspaceId, state)
   }
+  // Hot reload can leave a workspace state created before a field existed.
+  // Mutate in place (never replace): replacing would split the budget across
+  // two state objects whenever a `workspaceState()` call raced the loop.
+  if (state && state.repricingPaceBudget === undefined) state.repricingPaceBudget = 0
   if (!state) {
     if (!isMemory()) {
       while (states.size >= maximumPricingWorkspaceEntries) {
@@ -71,7 +88,7 @@ function workspaceState() {
         states.delete(evictable[0])
       }
     }
-    state = { groups: new Map(), versions: new Map(), modelVersions: new Map(), jobs: new Map(), manifests: new Map(), runningJobs: new Set(), workerGeneration: 0, pricingCacheGeneration: 0, pricingAdminGeneration: 0, pricingJobsGeneration: 0 }
+    state = { groups: new Map(), versions: new Map(), modelVersions: new Map(), jobs: new Map(), manifests: new Map(), runningJobs: new Set(), workerGeneration: 0, repricingPaceBudget: 0, pricingCacheGeneration: 0, pricingAdminGeneration: 0, pricingJobsGeneration: 0 }
     states.set(workspaceId, state)
   }
   return state
@@ -80,6 +97,88 @@ function workspaceState() {
 const pricingCatalogTtlMs = 60_000
 const pricingAdminTtlMs = 5_000
 const pricingJobsTtlMs = 2_000
+
+// Conservative pacing for a single workspace's repricing loop: before the
+// next target, when the budget of committed checkpoints is exhausted, yield
+// to the event loop with a real timer so sustained work does not starve
+// other work. Best effort only — other workspaces pace independently, so this
+// is not a hard global bound. The budget carries across job boundaries (see
+// `repricingPaceBudget` above) so a run of small jobs is paced too; it never
+// skips a checkpoint, target or job.
+export const repricingPaceBatchSize = 10
+export const repricingPaceDelayMs = 100
+
+// Test hook: hold the pacing pause open so a test can prove foreground work
+// completes while the loop is paused, then release it, and configure the
+// rate for deterministic runs. Production never sets this (pauses use plain
+// timers with the defaults above). Timeout-safe at the call site: every
+// `setRepricingPaceGateForTests(...)` must be paired with a `finally` that
+// releases via `releaseRepricingPaceForTests()` and awaits its runner.
+// The gate's `idle` fires on entry; `release` is invoked by
+// `releaseRepricingPaceForTests()` — never by calling a stale stored
+// `release` from the test setup object.
+type RepricingPaceConfig = { batchSize?: number; delayMs?: number }
+type RepricingPaceGate = { idle: () => void }
+let repricingPaceGateIdle: (() => void) | undefined
+let repricingPaceRelease: (() => void) | undefined
+let repricingPaceConfig: RepricingPaceConfig | undefined
+export function setRepricingPaceGateForTests(gate?: RepricingPaceGate) {
+  repricingPaceGateIdle = gate?.idle
+  if (!gate) repricingPaceRelease = undefined
+}
+export function releaseRepricingPaceForTests() {
+  repricingPaceGateIdle = undefined
+  const release = repricingPaceRelease
+  repricingPaceRelease = undefined
+  release?.()
+}
+export function configureRepricingPaceForTests(config?: RepricingPaceConfig) {
+  repricingPaceConfig = config
+}
+
+// Test-only: how many pacing pauses have actually happened (timer or gate).
+let repricingPacePauseCount = 0
+export function repricingPacePauseCountForTests() { return repricingPacePauseCount }
+export function resetRepricingPacePauseCountForTests() { repricingPacePauseCount = 0 }
+
+function paceRepricingBatch() {
+  repricingPacePauseCount += 1
+  const delayMs = repricingPaceConfig?.delayMs ?? repricingPaceDelayMs
+  if (!repricingPaceGateIdle) return new Promise<void>(resolve => setTimeout(resolve, delayMs))
+  const idle = repricingPaceGateIdle
+  return new Promise<void>(resolve => {
+    // Assign before firing so a synchronous release inside `idle` can't
+    // orphan the held promise.
+    repricingPaceRelease = () => resolve()
+    idle()
+  })
+}
+
+// Test-only introspection: has the pacing pause been entered?
+export function isRepricingPaceHeldForTests() { return repricingPaceRelease !== undefined }
+
+// Test-only barrier between reading a selected job and its claim transaction.
+// It fires once so the test can publish a handoff generation before the stale
+// claim runs; later jobs continue without the barrier.
+type RepricingClaimGate = { idle: () => void }
+let repricingClaimGateIdle: (() => void) | undefined
+let repricingClaimRelease: (() => void) | undefined
+export function setRepricingClaimGateForTests(gate?: RepricingClaimGate) {
+  repricingClaimGateIdle = gate?.idle
+  if (!gate) repricingClaimRelease = undefined
+}
+export function releaseRepricingClaimForTests() {
+  repricingClaimGateIdle = undefined
+  const release = repricingClaimRelease
+  repricingClaimRelease = undefined
+  release?.()
+}
+async function waitAtRepricingClaimGate() {
+  const idle = repricingClaimGateIdle
+  if (!idle) return
+  repricingClaimGateIdle = undefined
+  await new Promise<void>(resolve => { repricingClaimRelease = resolve; idle() })
+}
 
 export function getModelPricingGeneration() { return workspaceState().pricingCacheGeneration }
 export function cleanupWorkspacePricing(workspaceId: string) { workspaceStates().delete(workspaceId) }
@@ -807,18 +906,199 @@ export async function getPricingJob(jobId: string) {
   return job && publicPricingJob(job)
 }
 
-async function writeJob(job: StoredPricingJob) {
-  if (isMemory()) workspaceState().jobs.set(job.id, job)
-  else await jobsRef().doc(job.id).set(job)
+function isActiveRepricingJob(job: StoredPricingJob | undefined): job is StoredPricingJob {
+  return job?.status === "queued" || job?.status === "running"
+}
+
+async function readPricingJobInTransaction(transaction: Transaction, jobId: string) {
+  const snapshot = await transaction.get(jobsRef().doc(jobId))
+  return snapshot.exists ? { ...snapshot.data(), id: snapshot.id } as StoredPricingJob : undefined
+}
+
+/** Conditional terminal/progress write: a superseded job is never resurrected.
+ * The start claim also validates the generation selected before the job read,
+ * inside the claim transaction, so a handoff published while the manifest was
+ * being read cannot be overtaken by a stale claim. */
+async function updateActivePricingJob(jobId: string, update: (job: StoredPricingJob) => Partial<StoredPricingJob> | undefined, expectedGeneration?: number) {
+  const updatedAt = new Date().toISOString()
+  if (isMemory()) {
+    const state = workspaceState()
+    if (expectedGeneration !== undefined && expectedGeneration !== state.workerGeneration) return undefined
+    const job = state.jobs.get(jobId)
+    if (!isActiveRepricingJob(job)) return undefined
+    const patch = update(job)
+    if (!patch) return undefined
+    const next = { ...job, ...patch, updatedAt }
+    state.jobs.set(jobId, next)
+    invalidatePricingJobs()
+    return next
+  }
+  const next = await db().runTransaction(async transaction => {
+    if (expectedGeneration !== undefined && expectedGeneration !== workspaceState().workerGeneration) return undefined
+    const job = await readPricingJobInTransaction(transaction, jobId)
+    if (!isActiveRepricingJob(job)) return undefined
+    const patch = update(job)
+    if (!patch) return undefined
+    const next = { ...job, ...patch, updatedAt }
+    transaction.set(jobsRef().doc(jobId), next)
+    return next
+  })
+  if (next) invalidatePricingJobs()
+  return next
+}
+
+/** Atomic event/checkpoint fence for the SQLite worker transaction. The event
+ * write and the checkpoint advance commit together, and only while the job is
+ * still queued/running at exactly the expected checkpoint. */
+export async function assertRepricingJobFence(transaction: Transaction, jobId: string, index: number) {
+  const job = await readPricingJobInTransaction(transaction, jobId)
+  if (!isActiveRepricingJob(job) || (job.repricingCheckpoint ?? 0) !== index) throw new RepricingJobFenceError()
+  transaction.set(jobsRef().doc(jobId), { ...job, repricingCheckpoint: index + 1, processedEvents: index + 1, updatedAt: new Date().toISOString() })
+}
+
+/** Memory-backend equivalent. Callers run these synchronously around the
+ * in-memory event write, so no other request can interleave. */
+export function assertRepricingJobFenceMemory(jobId: string, index: number) {
+  const job = workspaceState().jobs.get(jobId)
+  if (!isActiveRepricingJob(job) || (job.repricingCheckpoint ?? 0) !== index) throw new RepricingJobFenceError()
+}
+
+export function recordRepricingJobProgressMemory(jobId: string, index: number) {
+  const state = workspaceState()
+  const job = state.jobs.get(jobId)
+  if (!isActiveRepricingJob(job)) throw new RepricingJobFenceError()
+  state.jobs.set(jobId, { ...job, repricingCheckpoint: index + 1, processedEvents: index + 1, updatedAt: new Date().toISOString() })
   invalidatePricingJobs()
 }
 
-async function updatePricingJob(jobId: string, update: Partial<StoredPricingJob>, knownCurrent?: StoredPricingJob) {
-  const current = knownCurrent?.id === jobId ? knownCurrent : await getStoredPricingJob(jobId)
-  if (!current) return
-  const next = { ...current, ...update, updatedAt: new Date().toISOString() }
-  await writeJob(next)
-  return next
+interface RepricingJobEntry { job: StoredPricingJob; manifest?: RepricingManifest }
+type SupersessionPlan = {
+  superseded: StoredPricingJob[]
+  continuations: Array<{ job: StoredPricingJob; manifest: RepricingManifest }>
+  extraTargets: RepricingTarget[]
+}
+
+function validManifestShape(manifest: unknown): manifest is RepricingManifest {
+  if (!manifest || typeof manifest !== "object") return false
+  const value = manifest as RepricingManifest
+  if (!Array.isArray(value.frozenTargets) || !Array.isArray(value.frozenVersions) || typeof value.frozenCutoff !== "string" || !Number.isFinite(Date.parse(value.frozenCutoff))) return false
+  if (!value.frozenTargets.every(target => typeof target.eventId === "string" && !!target.eventId && typeof target.modelId === "string" && !!target.modelId)) return false
+  if (!value.frozenVersions.every(version => typeof version.modelId === "string" && !!version.modelId && typeof version.versionId === "string" && !!version.versionId)) return false
+  if (new Set(value.frozenTargets.map(target => target.eventId)).size !== value.frozenTargets.length || new Set(value.frozenVersions.map(version => version.modelId)).size !== value.frozenVersions.length) return false
+  return value.frozenTargets.every(target => value.frozenVersions.some(version => version.modelId === target.modelId))
+}
+
+/** Plan the atomic handoff of active repricing jobs for one model. The newest
+ * committed request wins that model; other models in a mixed legacy manifest
+ * continue from the old checkpoint with only their unprocessed targets. A
+ * continuation keeps the old job's queue timestamp so unaffected jobs keep
+ * their relative position; an ambiguous tie fails closed. */
+function planRepricingSupersession(modelId: string, newJob: { id: string; cutoff: string }, entries: RepricingJobEntry[]): SupersessionPlan {
+  const updatedAt = new Date().toISOString()
+  const superseded: StoredPricingJob[] = []
+  const continuations: SupersessionPlan["continuations"] = []
+  const extraTargets: RepricingTarget[] = []
+  for (const { job, manifest } of entries) {
+    if (job.id === newJob.id || !isActiveRepricingJob(job)) continue
+    if (!manifest) {
+      // Without the manifest there is no proof of which frozen targets this
+      // job owns, so it cannot be superseded or handed off safely.
+      if (job.modelId !== undefined && job.modelId !== modelId) continue
+      throw new Error("Cannot safely supersede a repricing job without its manifest.")
+    }
+    if (!validManifestShape(manifest)) {
+      if (job.modelId !== undefined && job.modelId !== modelId) continue
+      throw new Error("Cannot safely supersede a repricing job with an invalid manifest.")
+    }
+    const coversModel = manifest.frozenVersions.some(version => version.modelId === modelId) || manifest.frozenTargets.some(target => target.modelId === modelId)
+    if (!coversModel) {
+      if (job.modelId === modelId) throw new Error("Cannot safely supersede a repricing job whose manifest does not cover its model.")
+      continue
+    }
+    const checkpoint = job.repricingCheckpoint ?? 0
+    if (!Number.isInteger(checkpoint) || checkpoint < 0 || checkpoint > manifest.frozenTargets.length) throw new Error("Cannot safely supersede a repricing job with an invalid checkpoint.")
+    if (manifest.kind !== "model" && manifest.kind !== "migrated") throw new Error("Cannot safely supersede an unknown repricing job type.")
+    if (manifest.kind === "model" && manifest.frozenTargets.some(target => target.modelId !== modelId)) throw new Error("Cannot safely supersede a mixed model repricing job.")
+    for (const target of manifest.frozenTargets) if (target.modelId === modelId) extraTargets.push({ eventId: target.eventId, modelId, ...(manifest.kind === "migrated" || target.migrationProven ? { migrationProven: true } : {}) })
+    const remainingTargets = manifest.frozenTargets.slice(checkpoint).filter(target => target.modelId !== modelId)
+    // A running job's updatedAt is its latest progress write, not its original
+    // queue position. A continuation cannot safely inherit that timestamp, so
+    // an affected model must wait for the mixed job to finish rather than risk
+    // handing old-version work to a position after newer requests.
+    if (remainingTargets.length && job.status === "running") throw new Error("This model shares a running repricing job with other models. Wait for it to finish, then retry.")
+    superseded.push({ ...job, status: "superseded", completedAt: updatedAt, updatedAt })
+    if (!remainingTargets.length) continue
+    if (manifest.kind !== "migrated" || !job.groupId || !job.versionId) throw new Error("Cannot safely hand off unaffected repricing targets.")
+    const remainingVersions = manifest.frozenVersions.filter(version => remainingTargets.some(target => target.modelId === version.modelId))
+    if (remainingVersions.length !== new Set(remainingTargets.map(target => target.modelId)).size) throw new Error("Cannot safely hand off repricing targets without their pricing versions.")
+    if (typeof job.updatedAt !== "string" || !job.updatedAt) throw new Error("Cannot safely hand off repricing targets without their queue position.")
+    continuations.push({
+      job: { id: crypto.randomUUID(), groupId: job.groupId, versionId: job.versionId, ...(remainingVersions.length === 1 ? { modelId: remainingVersions[0]!.modelId } : {}), status: "queued", totalEvents: remainingTargets.length, processedEvents: 0, repricingCheckpoint: 0, updatedAt: job.updatedAt },
+      manifest: { kind: "migrated", frozenCutoff: manifest.frozenCutoff, frozenTargets: remainingTargets, frozenVersions: remainingVersions },
+    })
+  }
+  // A continuation reuses its predecessor's timestamp, which is exact while
+  // that timestamp is unique among the jobs that stay active. With a tie the
+  // replacement id cannot reproduce the predecessor's tie order, so refuse
+  // the handoff instead of silently reordering overlapping work.
+  const supersededIds = new Set(superseded.map(job => job.id))
+  const remainingActive = entries.filter(entry => isActiveRepricingJob(entry.job) && entry.job.id !== newJob.id && !supersededIds.has(entry.job.id))
+  const continuationTimestamps = new Set<string>()
+  for (const continuation of continuations) {
+    const timestamp = continuation.job.updatedAt
+    if (remainingActive.some(entry => entry.job.updatedAt === timestamp) || continuationTimestamps.has(timestamp) || timestamp === newJob.cutoff) throw new Error("Cannot preserve repricing queue order for unaffected targets.")
+    continuationTimestamps.add(timestamp)
+  }
+  return { superseded, continuations, extraTargets }
+}
+
+function mergeRepricingTargets(prepared: RepricingTarget[], extra: RepricingTarget[]) {
+  const byEvent = new Map(prepared.map(target => [target.eventId, target]))
+  for (const target of extra) {
+    const existing = byEvent.get(target.eventId)
+    if (existing) { if (target.migrationProven && !existing.migrationProven) byEvent.set(target.eventId, { ...existing, migrationProven: true }) }
+    else byEvent.set(target.eventId, target)
+  }
+  return [...byEvent.values()]
+}
+
+/** Stage a model reprice request and atomically supersede active work for that
+ * model in memory. Other-model legacy targets continue as a new job. The model
+ * and version are revalidated synchronously immediately before the handoff, so
+ * an awaited read cannot leave a stale request to commit later. */
+export function stageSupersedingRepricingJobInMemory(modelId: string, versionId: string, prepared: Awaited<ReturnType<typeof prepareRepricingTargets>>, pendingVersions: ModelOwnedPricingVersion[] = []) {
+  const state = workspaceState()
+  if (!memoryModelExists(modelId)) throw new Error("Local model not found.")
+  if (![...state.modelVersions.values()].some(version => version.modelId === modelId && version.id === versionId)
+    && !pendingVersions.some(version => version.modelId === modelId && version.id === versionId)) throw new Error("Model pricing version not found.")
+  const entries = [...state.jobs.values()].filter(isActiveRepricingJob).map(job => ({ job, manifest: state.manifests.get(job.id) }))
+  const plan = planRepricingSupersession(modelId, prepared, entries)
+  for (const job of plan.superseded) state.jobs.set(job.id, job)
+  for (const continuation of plan.continuations) { state.jobs.set(continuation.job.id, continuation.job); state.manifests.set(continuation.job.id, continuation.manifest) }
+  stageRepricingJob(modelId, versionId, { ...prepared, targets: mergeRepricingTargets(prepared.targets, plan.extraTargets) })
+}
+
+/** Same handoff, in the caller's commit transaction. The new request, the old
+ * job's terminal status and any continuation commit together or not at all. */
+export async function stageSupersedingRepricingJobInTransaction(transaction: Transaction, modelId: string, versionId: string, prepared: Awaited<ReturnType<typeof prepareRepricingTargets>>) {
+  // Authoritative validation at the write boundary. The preceding standalone
+  // reads are advisory: a concurrent delete or version change must never leave
+  // a queued job pointing at a missing model or version.
+  if (!(await modelExistsInTransaction(transaction, modelId))) throw new Error("Local model not found.")
+  const persistedVersions = await transaction.get(modelVersionsRef().where("modelId", "==", modelId))
+  const pendingVersions = pendingModelVersions.get(transaction) || []
+  if (!persistedVersions.docs.some(doc => doc.id === versionId)
+    && !pendingVersions.some(version => version.modelId === modelId && version.id === versionId)) throw new Error("Model pricing version not found.")
+  const snapshot = await transaction.get(jobsRef().where("status", "in", ["queued", "running"]))
+  const entries = await Promise.all(snapshot.docs.map(async doc => {
+    const job = { ...doc.data(), id: doc.id } as StoredPricingJob
+    const manifest = await transaction.get(manifestsRef().doc(job.id))
+    return { job, manifest: manifest.exists ? manifest.data() as RepricingManifest : undefined }
+  }))
+  const plan = planRepricingSupersession(modelId, prepared, entries)
+  for (const job of plan.superseded) transaction.set(jobsRef().doc(job.id), job)
+  for (const continuation of plan.continuations) { transaction.create(jobsRef().doc(continuation.job.id), continuation.job); transaction.create(manifestsRef().doc(continuation.job.id), continuation.manifest) }
+  stageRepricingJob(modelId, versionId, { ...prepared, targets: mergeRepricingTargets(prepared.targets, plan.extraTargets) }, transaction)
 }
 
 export async function createModelRepricingJob(modelId: string, versionId: string) {
@@ -826,9 +1106,14 @@ export async function createModelRepricingJob(modelId: string, versionId: string
   if (!(await listModels()).some(model => model.id === modelId)) throw new Error("Local model not found.")
   if (!(await listModelPricingVersions(modelId)).some(version => version.id === versionId)) throw new Error("Model pricing version not found.")
   const prepared = await prepareRepricingTargets(modelId)
-  if (isMemory()) stageRepricingJob(modelId, versionId, prepared)
-  else await db().runTransaction(async tx => { stageRepricingJob(modelId, versionId, prepared, tx) })
-  repricingCommitted()
+  if (isMemory()) {
+    stageSupersedingRepricingJobInMemory(modelId, versionId, prepared)
+    repricingCommitted()
+  } else {
+    // Publish the new generation synchronously in the transaction's
+    // after-commit callback, before the queue can run a stale worker claim.
+    await db().runTransaction(async transaction => { await stageSupersedingRepricingJobInTransaction(transaction, modelId, versionId, prepared) }, () => repricingCommitted())
+  }
   return (await getPricingJob(prepared.id))!
 }
 
@@ -870,38 +1155,66 @@ export async function runPendingRepricingJobs() {
     const processPending = async (): Promise<void> => {
       const generation = state.workerGeneration
       const jobs = (await pendingRepricingJobs()).filter(job => job.status === "queued" || job.status === "running").sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id))
-      await jobs.reduce<Promise<void>>((previous, job) => previous.then(() => runPricingJob(job.id)), Promise.resolve())
+      // A handoff or enqueue changes the durable order. Stop using the stale
+      // snapshot immediately and select again, so an earlier continuation is
+      // never processed after a later queued request.
+      await jobs.reduce<Promise<void>>((previous, job) => previous.then(() => generation !== state.workerGeneration ? undefined : runPricingJob(job.id, generation)), Promise.resolve())
       if (generation !== state.workerGeneration) await processPending()
     }
     await processPending()
   } finally { state.runningJobs.delete("worker") }
 }
 
-async function runPricingJob(jobId: string) {
+async function runPricingJob(jobId: string, generation?: number) {
+  const fresh = () => generation === undefined || generation === workspaceState().workerGeneration
+  if (!fresh()) return
   let job = await getStoredPricingJob(jobId)
-  if (!job || (job.status !== "queued" && job.status !== "running")) return
+  // A handoff or enqueue may have committed while reading this job. Return to
+  // the selector so the durable order is chosen again.
+  if (!fresh() || !isActiveRepricingJob(job)) return
   try {
     const manifest = isMemory() ? workspaceState().manifests.get(jobId) : (await manifestsRef().doc(jobId).get()).data() as RepricingManifest | undefined
-    const targets = manifest?.frozenTargets
-    const versions = manifest?.frozenVersions
-    if (!Array.isArray(targets) || !Array.isArray(versions) || typeof manifest?.frozenCutoff !== "string" || !Number.isFinite(Date.parse(manifest.frozenCutoff))) throw new Error("Repricing job manifest missing.")
-    if (!targets.every(target => typeof target.eventId === "string" && !!target.eventId && typeof target.modelId === "string" && !!target.modelId) || !versions.every(version => typeof version.modelId === "string" && !!version.modelId && typeof version.versionId === "string" && !!version.versionId) || new Set(targets.map(target => target.eventId)).size !== targets.length || new Set(versions.map(version => version.modelId)).size !== versions.length || targets.some(target => !versions.some(version => version.modelId === target.modelId))) throw new Error("Invalid repricing job manifest.")
+    if (!validManifestShape(manifest)) throw new Error("Invalid repricing job manifest.")
+    const targets = manifest.frozenTargets
+    const versions = manifest.frozenVersions
     if (manifest.kind === "model" && (versions.length !== 1 || job.modelId !== versions[0]?.modelId || job.versionId !== versions[0]?.versionId || targets.some(target => target.modelId !== job!.modelId))) throw new Error("Invalid model repricing job manifest.")
     if (manifest.kind !== "model" && manifest.kind !== "migrated") throw new Error("Unknown repricing job type.")
     if (manifest.kind === "migrated" && (!job.groupId || !job.versionId)) throw new Error("Invalid migrated repricing job.")
     const checkpoint = job.repricingCheckpoint ?? 0
     if (!Number.isInteger(checkpoint) || checkpoint < 0 || checkpoint > targets.length) throw new Error("Invalid repricing checkpoint.")
-    job = (await updatePricingJob(job.id, { status: "running", totalEvents: targets.length, processedEvents: checkpoint, startedAt: job.startedAt || new Date().toISOString() }, job))!
+    await waitAtRepricingClaimGate()
+    // Status and progress writes are conditional on the job still being the
+    // active request. The claim also verifies the generation selected before
+    // the manifest read, inside the transaction that marks the job running.
+    job = await updateActivePricingJob(job.id, current => (current.repricingCheckpoint ?? 0) === checkpoint
+      ? { status: "running", totalEvents: targets.length, processedEvents: checkpoint, startedAt: current.startedAt || new Date().toISOString() }
+      : undefined, generation)
+    if (!job) return
     const { repriceExactUsageEvent } = await import("./analytics")
     const versionsByModel = new Map(versions.map(version => [version.modelId, version.versionId]))
     for (let index = checkpoint; index < targets.length; index++) {
+      // Pause at the top of the loop, before repricing the next target, when
+      // the workspace budget is exhausted. Only committed checkpoints count
+      // toward the budget (incremented below), so a crashed or failed event
+      // is never charged. The budget carries across jobs, so a successor
+      // job pauses before its first target; with no successor, no target
+      // remains and no pause occurs.
+      const state = workspaceState()
+      if (state.repricingPaceBudget >= (repricingPaceConfig?.batchSize ?? repricingPaceBatchSize)) {
+        state.repricingPaceBudget = 0
+        await paceRepricingBatch()
+      }
       const target = targets[index]!
-      await repriceExactUsageEvent({ ...target, versionId: versionsByModel.get(target.modelId)!, migrationProven: manifest.kind === "migrated" || target.migrationProven === true })
-      job = (await updatePricingJob(job.id, { repricingCheckpoint: index + 1, processedEvents: index + 1 }, job))!
+      await repriceExactUsageEvent({ ...target, versionId: versionsByModel.get(target.modelId)!, migrationProven: manifest.kind === "migrated" || target.migrationProven === true, fence: { jobId: job.id, index } })
+      invalidatePricingJobs()
+      state.repricingPaceBudget += 1
     }
-    await updatePricingJob(job.id, { status: "completed", completedAt: new Date().toISOString() }, job)
+    await updateActivePricingJob(job.id, current => (current.repricingCheckpoint ?? 0) === targets.length
+      ? { status: "completed", completedAt: new Date().toISOString() }
+      : undefined)
   } catch (error) {
-    await updatePricingJob(jobId, { status: "failed", error: error instanceof Error ? error.message : "Unable to reprice usage.", completedAt: new Date().toISOString() })
+    if (error instanceof RepricingJobFenceError) return
+    await updateActivePricingJob(jobId, () => ({ status: "failed", error: error instanceof Error ? error.message : "Unable to reprice usage.", completedAt: new Date().toISOString() }))
   }
 }
 

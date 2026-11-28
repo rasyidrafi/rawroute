@@ -709,6 +709,13 @@ export function memoryModelConfiguration(providerId: string, modelId: string) {
   return ensureMemorySeeded().models.get(providerId)?.get(modelId)
 }
 
+/** Synchronous existence check for callers that must validate while already
+ * inside a synchronous memory commit. */
+export function memoryModelExists(modelId: string) {
+  for (const slot of ensureMemorySeeded().models.values()) if (slot.has(modelId)) return true
+  return false
+}
+
 /** Prepare identity changes against a private copy, then publish after all validation. */
 export function prepareMemoryModelIdentity(providerId: string, input: Partial<Model> & { originalId?: string }) {
   const live = ensureMemorySeeded()

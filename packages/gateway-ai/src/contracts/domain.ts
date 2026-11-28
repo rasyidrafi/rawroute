@@ -312,7 +312,7 @@ export interface CatalogPricingInput {
   serviceTiers: Array<Partial<PricingRates> & { serviceTier: string; multiplier?: number; contextTiers: Array<Partial<PricingRates> & { id: string; thresholdTokens: number }> }>
 }
 
-export type PricingJobStatus = "queued" | "running" | "completed" | "failed"
+export type PricingJobStatus = "queued" | "running" | "completed" | "failed" | "superseded"
 
 export interface PricingJob {
   id: string

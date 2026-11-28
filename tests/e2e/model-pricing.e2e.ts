@@ -56,5 +56,5 @@ test("routing groups organize independently priced models and preserve edited co
   expect(detail.currentVersion).toMatchObject({ inputMicrosPerMillion: 2750000, contextTiers: [expect.objectContaining({ outputMicrosPerMillion: 9000000 })] })
   await page.getByRole("button", { name: "Configure Price first" }).click()
   await dialog.getByRole("tab", { name: "Pricing" }).click()
-  await expect(dialog.getByRole('button',{name:'Save & reprice…'})).toBeDisabled()
+  await expect(dialog.getByRole('button',{name:'Reprice…'})).toBeEnabled()
 })

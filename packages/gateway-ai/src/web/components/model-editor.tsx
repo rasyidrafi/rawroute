@@ -42,7 +42,7 @@ function ModelEditorSkeleton({ model, onCancel, lockedProtocol }: { lockedProtoc
         {model.catalogReference?.source === "models.dev" && <CanonicalPreviewSkeleton />}
       </TabsContent>
     </Tabs>
-    <DialogFooter><Button variant="outline" className="sm:mr-auto" disabled><HistoryIcon />Save &amp; reprice…</Button><Button variant="outline" onClick={onCancel}><XIcon />Cancel</Button><Button disabled><SaveIcon />Save</Button></DialogFooter>
+    <DialogFooter><Button variant="outline" className="sm:mr-auto" disabled><HistoryIcon />Reprice…</Button><Button variant="outline" onClick={onCancel}><XIcon />Cancel</Button><Button disabled><SaveIcon />Save</Button></DialogFooter>
   </div>
 }
 
@@ -67,8 +67,9 @@ function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provid
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   const [original] = useState(()=>initialPricing(detail))
+  const [initialVersionId] = useState(() => detail?.currentVersion?.id ?? null)
   const changed = pricesDiffer(original,pricing)
-  const submit = (reprice:boolean) => submitModelEditor({provider,model,discovered,name,gateway,upstream,protocol,reference,reasoning,tier,payload,pricing,ratesChanged: changed, ...(reprice ? {repriceFromVersion:detail?.currentVersion?.id ?? null}:{}),apiPost,onSaved,setError,setPending})
+  const submit = (reprice:boolean) => submitModelEditor({provider,model,discovered,name,gateway,upstream,protocol,reference,reasoning,tier,payload,pricing,ratesChanged: changed, ...(reprice ? {repriceFromVersion:initialVersionId}:{}),apiPost,onSaved,setError,setPending})
   return <form className="grid gap-4" onSubmit={event=>{event.preventDefault();void submit(false)}}><DialogHeader><DialogTitle>{model ? "Configure model" : "Add model"}</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader><Tabs defaultValue="catalog" spacing="comfortable"><TabsList><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="pricing">Pricing</TabsTrigger><TabsTrigger value="defaults">Request defaults</TabsTrigger></TabsList><TabsContent value="catalog" spacing="stack">
     <IdentityFields {...{ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix: provider.prefix }} />
     {provider.prefix !== 'codex' && <ProtocolField value={protocol} inherited={provider.protocol} onChange={setProtocol}/>}
@@ -89,7 +90,7 @@ function ModelTest({model,reasoning,tier,payload}:{model?:Model;reasoning:NonNul
 
 function EditorActions({existing,changed,pricing,pending,onCancel,reprice}:{existing:boolean;changed:boolean;pricing:PricingDraft;pending:boolean;onCancel:()=>void;reprice:()=>void}){
   const [confirm,setConfirm] = useState(false)
-  return <><DialogFooter>{existing && <Button type="button" variant="outline" className="sm:mr-auto" disabled={!changed||!validPricing(pricing)||pending} onClick={()=>setConfirm(true)}><HistoryIcon />Save &amp; reprice…</Button>}<Button type="button" variant="outline" disabled={pending} onClick={onCancel}><XIcon />Cancel</Button><Button type="submit" disabled={pending}><SaveIcon />{pending ? "Saving…" : "Save"}</Button></DialogFooter><Dialog open={confirm} onOpenChange={setConfirm}><DialogContent><DialogHeader><DialogTitle>Save and reprice history?</DialogTitle><DialogDescription>Save all changes to this model, then recalculate its historical usage costs in the background using the newly saved rates. You can close the editor while this runs.</DialogDescription></DialogHeader><DialogFooter><Button type="button" variant="outline" onClick={()=>setConfirm(false)}><XIcon />Cancel</Button><Button type="button" disabled={pending} onClick={()=>{setConfirm(false);reprice()}}><HistoryIcon />Save &amp; start repricing</Button></DialogFooter></DialogContent></Dialog></>
+  return <><DialogFooter>{existing && <Button type="button" variant="outline" className="sm:mr-auto" disabled={!validPricing(pricing)||pending} onClick={()=>setConfirm(true)}><HistoryIcon />{changed ? "Save & reprice…" : "Reprice…"}</Button>}<Button type="button" variant="outline" disabled={pending} onClick={onCancel}><XIcon />Cancel</Button><Button type="submit" disabled={pending}><SaveIcon />{pending ? "Saving…" : "Save"}</Button></DialogFooter><Dialog open={confirm} onOpenChange={setConfirm}><DialogContent><DialogHeader><DialogTitle>Save and reprice history?</DialogTitle><DialogDescription>Save all changes to this model, then recalculate its historical usage costs in the background using the newly saved rates. This replaces unfinished repricing for this model. You can close the editor while this runs.</DialogDescription></DialogHeader><DialogFooter><Button type="button" variant="outline" onClick={()=>setConfirm(false)}><XIcon />Cancel</Button><Button type="button" disabled={pending} onClick={()=>{setConfirm(false);reprice()}}><HistoryIcon />Save &amp; start repricing</Button></DialogFooter></DialogContent></Dialog></>
 }
 function usePricingSelection(detail:ModelEditorDetail|undefined,reference:Model['catalogReference']|null,setReference:(v:NonNullable<Model['catalogReference']>|null)=>void){
   const {fetcher}=useDashboardApi()

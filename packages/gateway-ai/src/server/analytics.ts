@@ -11,7 +11,7 @@ import { localCacheSetIfAbsent } from "@rawroute/platform/server/local-cache"
 import { listAliases, listApiKeys, listDeletedApiKeyNames, listIndexedApiKeyNames, listModels } from "./store"
 import { listCodexAccounts } from "./codex/oauth"
 import { getCodexUsageForAccount } from "./codex/usage"
-import { getModelPricingGeneration, getModelOwnedPricingAt as getModernPricingForModelAt, listModelPricingVersions, listPricingGroups, resetModelPricingForTests } from "./model-pricing"
+import { assertRepricingJobFence, assertRepricingJobFenceMemory, getModelPricingGeneration, getModelOwnedPricingAt as getModernPricingForModelAt, listModelPricingVersions, listPricingGroups, recordRepricingJobProgressMemory, resetModelPricingForTests, type RepricingFence } from "./model-pricing"
 import { calculateCostMicros, normalizeUsageMetrics, type UsageMetrics } from "./usage-metrics"
 import { selectServiceTierPricing } from "./service-tier-pricing"
 import { requestServiceTier, serviceTierProfile } from "../contracts/service-tier"
@@ -1808,10 +1808,6 @@ type RepricedEvent = {
   after: UsageEvent
 }
 
-type RepricingBudgetContext = {
-  window: BudgetWindow
-}
-
 function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingVersion | ModelOwnedPricingVersion): RepricedEvent {
   // Old documents do not reliably preserve whether a zero token side was
   // absent or genuinely zero. Only an explicit complete marker (or an event
@@ -1856,11 +1852,12 @@ function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingV
 }
 
 /** Reprice one frozen workspace-local event. Missing owner evidence is accepted only
- * for targets whose mapping was proven by the offline migration. */
-export async function repriceExactUsageEvent(input: { eventId: string; modelId: string; versionId: string; migrationProven?: boolean }): Promise<"updated" | "unchanged" | "shared-consumer"> {
+ * for targets whose mapping was proven by the offline migration. An optional fence
+ * commits the job checkpoint together with the event, and refuses the write when a
+ * newer committed request has superseded that job. */
+export async function repriceExactUsageEvent(input: { eventId: string; modelId: string; versionId: string; migrationProven?: boolean; fence?: RepricingFence }): Promise<"updated" | "unchanged" | "shared-consumer"> {
   const version = (await listModelPricingVersions(input.modelId)).find(entry => entry.id === input.versionId)
   if (!version) throw new Error("Model pricing version not found.")
-  const budgetContext = await repricingBudgetContext()
   const calculate = (event: UsageEvent | undefined) => {
     if (!event || event.id !== input.eventId) throw new Error("Usage event not found.")
     if (event.sharedUsage?.role === "consumer") return { status: "shared-consumer" as const }
@@ -1877,24 +1874,30 @@ export async function repriceExactUsageEvent(input: { eventId: string; modelId: 
     const before = memory.events.get(input.eventId)
     const result = calculate(before)
     status = result.status
+    // No await between the fence check and the progress advance: a supersession
+    // cannot interleave, so the event, its checkpoint and the budget revision
+    // move together.
+    if (input.fence) assertRepricingJobFenceMemory(input.fence.jobId, input.fence.index)
     if (result.after) {
       memory.projection = projectMemoryUsage(memory.projection, currentWorkspaceId(), before ? { ...before } : undefined, { ...result.after })
       memory.events.set(input.eventId, result.after)
-      if (budgetContext) {
-        const window = memory.window || budgetContext.window
-        memory.window = nextBudgetRevision(window)
-      }
+      if (memory.budgets.size > 0) memory.window = nextBudgetRevision(memory.window || defaultWindow())
     }
+    if (input.fence) recordRepricingJobProgressMemory(input.fence.jobId, input.fence.index)
   } else {
     status = await db().runTransaction(async transaction => {
       const reference = eventsRef().doc(input.eventId)
       const snapshot = await transaction.get(reference)
       const result = calculate(snapshot.exists ? snapshot.data() as UsageEvent : undefined)
+      if (input.fence) await assertRepricingJobFence(transaction, input.fence.jobId, input.fence.index)
       if (result.after) {
-        if (budgetContext) {
+        // The budget existence check, window advance and event write are all
+        // inside this fenced transaction. A superseded job rolls back every
+        // one of them, including any budget revision.
+        if ((await transaction.get(budgetsRef().limit(1))).size > 0) {
           const windowReference = windowRef()
           const window = await transaction.get(windowReference)
-          transaction.set(windowReference, nextBudgetRevision(window.exists ? window.data() as BudgetWindow : budgetContext.window))
+          transaction.set(windowReference, nextBudgetRevision(window.exists ? { ...defaultWindow(), ...window.data() } as BudgetWindow : defaultWindow()))
         }
         transaction.set(reference, result.after)
       }
@@ -1908,13 +1911,6 @@ export async function repriceExactUsageEvent(input: { eventId: string; modelId: 
     invalidateBudgetReadCaches()
   }
   return status
-}
-
-async function repricingBudgetContext(): Promise<RepricingBudgetContext | null> {
-  const budgets = await listBudgets()
-  if (!budgets.length) return null
-  const window = await getBudgetWindow()
-  return { window }
 }
 
 function nextBudgetRevision(window: BudgetWindow) {

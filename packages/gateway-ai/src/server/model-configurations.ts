@@ -6,7 +6,7 @@ import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { cleanReasoningEffort, normalizeModelDefaultPayload } from "../contracts/combo-reasoning"
 import { protocolPaths, type Model } from "../contracts/domain"
 import type { ModelConfigurationPatch, ModelConfigurationTarget, ModelEditorIdentity, ReviewedModelConfiguration } from "../contracts/model-editor"
-import { configuredModelTiers, prepareRepricingTargets, stageRepricingJob, repricingCommitted, activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
+import { configuredModelTiers, prepareRepricingTargets, stageSupersedingRepricingJobInMemory, stageSupersedingRepricingJobInTransaction, repricingCommitted, activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
 import { bumpRoutingRevision, commitMemoryModelConfigurations, invalidateRoutingCaches, memoryModelConfiguration, memoryModelRoutingReferences, memoryProviderConfiguration, modelInTransaction, modelRoutingReferencesInTransaction, prepareMemoryModelIdentity, providerInTransaction, sqliteUpsertModelInTransaction, stageModelConfiguration } from "./store"
 import { gatewayModelId } from "./model-identifiers"
 import { memoryModelHasActiveShare, modelHasActiveShareInTransaction } from "./model-shares"
@@ -119,7 +119,7 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
   const workspaceId = currentWorkspaceId()
   if (typeof providerId !== "string" || !providerId || modelId !== undefined && (typeof modelId !== "string" || !modelId)) throw new Error("Model target is invalid.")
   const patch = normalizePatch(input)
-  if (repriceFromVersion !== undefined && (!modelId || !patch.pricing || repriceFromVersion !== null && typeof repriceFromVersion !== "string")) throw new Error("Select a model and change its pricing first.")
+  if (repriceFromVersion !== undefined && (!modelId || repriceFromVersion !== null && typeof repriceFromVersion !== "string")) throw new Error("Select a model before repricing.")
   const tier=patch.requestDefaults?.serviceTier
   if (tier && !(patch.pricing?.serviceTiers.map(t=>t.serviceTier) ?? (modelId ? await configuredModelTiers(modelId):[])).includes(tier)) throw new Error("Select a configured service tier.")
   const job = repriceFromVersion !== undefined && modelId ? await prepareRepricingTargets(modelId) : undefined
@@ -135,8 +135,11 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
     const prepared = prepareMemoryModelIdentity(providerId, { ...normalized, originalId: modelId })
     const model = applyPatch(prepared.model, patch)
     const versions = patch.pricing ? prepareMemoryModelPricing([{ modelId: model.id, ...patch.pricing }]) : []
-    if (job && (activeMemoryModelPricingId(model.id) !== repriceFromVersion || !versions[0])) throw new Error("Pricing is unchanged or was updated since this editor opened.")
-    if (job) stageRepricingJob(model.id, versions[0].id, job)
+    const activeVersionId = activeMemoryModelPricingId(model.id)
+    if (job && activeVersionId !== repriceFromVersion) throw new Error("Pricing changed since this editor opened.")
+    const repriceVersionId = versions[0]?.id ?? activeVersionId
+    if (job && !repriceVersionId) throw new Error("Add pricing before repricing history.")
+    if (job) stageSupersedingRepricingJobInMemory(model.id, repriceVersionId, job, versions)
     prepared.commit(model)
     commitMemoryModelPricing(versions)
     appendMemoryAudit(audit)
@@ -156,11 +159,16 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
     const saved = await sqliteUpsertModelInTransaction(transaction, providerId, { ...normalized, originalId: modelId })
     const model = applyPatch(saved, patch)
     stageModelConfiguration(transaction, model)
-    if (job && await activeModelPricingIdInTransaction(transaction, model.id) !== repriceFromVersion) throw new Error("Pricing changed since this editor opened.")
-    const version = patch.pricing && await saveChangedModelPricingInTransaction(transaction, { modelId: model.id, ...patch.pricing }, model.id)
+    let activeVersionId: string | null = null
     if (job) {
-      if (!version) throw new Error("Change pricing before repricing history.")
-      stageRepricingJob(model.id, version.id, job, transaction)
+      activeVersionId = await activeModelPricingIdInTransaction(transaction, model.id)
+      if (activeVersionId !== repriceFromVersion) throw new Error("Pricing changed since this editor opened.")
+    }
+    const version = patch.pricing ? await saveChangedModelPricingInTransaction(transaction, { modelId: model.id, ...patch.pricing }, model.id) : undefined
+    if (job) {
+      const repriceVersionId = version?.id ?? activeVersionId
+      if (!repriceVersionId) throw new Error("Add pricing before repricing history.")
+      await stageSupersedingRepricingJobInTransaction(transaction, model.id, repriceVersionId, job)
     }
     stageAudit(transaction, audit)
     return model
