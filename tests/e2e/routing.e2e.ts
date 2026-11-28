@@ -1,4 +1,14 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+async function addComboMember(page: Page, dialog: Locator, name: string, modelId: string) {
+  await dialog.getByRole("button", { name: "Select a local or shared model" }).click()
+  await page.getByRole("option", { name: new RegExp(`${escapeRegExp(name)} ${escapeRegExp(modelId)}$`) }).click()
+  await dialog.getByRole("button", { name: "Add model" }).click()
+}
 
 async function authenticate(page: Page) {
   let login = await page.request.post("/api/auth/login", {
@@ -97,9 +107,7 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   const dialog = page.getByRole("dialog")
   await dialog.getByPlaceholder("auto", { exact: true }).fill("my-cool-model")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("My Cool Model")
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /^alias-target\/target-model\s/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
+  await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(dialog).toBeHidden()
   const comboTable = page.getByRole("table", { name: "Combos", exact: true })
@@ -114,9 +122,7 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
   await dialog.getByPlaceholder("auto", { exact: true }).fill("my-cool-model")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Duplicate")
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /^alias-target\/target-model\s/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
+  await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(page.getByText("Combo gateway ID is already in use.")).toBeVisible()
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click()
@@ -134,6 +140,111 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
 
 })
 
+test("combo model picker searches names and IDs and keeps the dialog open", async ({ page }) => {
+  await authenticate(page)
+  await seedProviderAndModel(page)
+  await page.goto("/dashboard/ai/routing")
+  await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
+  const dialog = page.getByRole("dialog")
+  const trigger = dialog.getByRole("button", { name: "Select a local or shared model" })
+  await trigger.click()
+  const search = page.getByRole("combobox", { name: "Search models" })
+  await expect(search).toBeVisible()
+
+  await search.fill("target-model-2")
+  const option = page.getByRole("option", { name: /Target Model Two alias-target\/target-model-2$/ })
+  await expect(option).toBeVisible()
+  await expect(option).toContainText("alias-target/target-model-2")
+  await expect(page.getByRole("option")).toHaveCount(1)
+
+  await page.keyboard.press("Escape")
+  await expect(search).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await trigger.click()
+  await expect(search).toHaveValue("")
+  await expect(page.getByRole("option", { name: /Target Model Two alias-target\/target-model-2$/ })).toBeVisible()
+
+  await page.getByRole("option", { name: /Target Model Two alias-target\/target-model-2$/ }).click()
+  const selectedTrigger = dialog.getByRole("button", { name: /Target Model Two alias-target\/target-model-2$/ })
+  await expect(selectedTrigger).toBeVisible()
+  await expect(selectedTrigger).toContainText("alias-target/target-model-2")
+  await dialog.getByRole("button", { name: "Add model" }).click()
+  await expect(dialog.getByRole("button", { name: "Drag alias-target/target-model-2 to reorder" })).toBeVisible()
+  await dialog.getByRole("button", { name: "Close" }).click()
+})
+
+test("combo model picker fits a narrow dialog", async ({ page }) => {
+  await authenticate(page)
+  await seedProviderAndModel(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/dashboard/ai/routing")
+  await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
+  const dialog = page.getByRole("dialog", { name: "Add combo" })
+  await dialog.getByRole("button", { name: "Select a local or shared model" }).click()
+
+  const popover = page.locator('[data-slot="popover-content"]')
+  const popoverBox = await popover.boundingBox()
+  expect(popoverBox).not.toBeNull()
+  expect(popoverBox!.x).toBeGreaterThanOrEqual(0)
+  expect(popoverBox!.y).toBeGreaterThanOrEqual(0)
+  expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(390)
+  expect(popoverBox!.y + popoverBox!.height).toBeLessThanOrEqual(844)
+
+  await page.getByRole("option", { name: /Target Model alias-target\/target-model$/ }).click()
+  const triggerBox = await dialog.getByRole("button", { name: /Target Model/ }).boundingBox()
+  const addBox = await dialog.getByRole("button", { name: "Add model" }).boundingBox()
+  expect(triggerBox).not.toBeNull()
+  expect(addBox).not.toBeNull()
+  expect(triggerBox!.x + triggerBox!.width).toBeLessThanOrEqual(addBox!.x)
+  expect(addBox!.x + addBox!.width).toBeLessThanOrEqual(390)
+  await dialog.getByRole("button", { name: "Close" }).click()
+})
+
+test("combo model picker distinguishes duplicate names and restores focus after keyboard select", async ({ page }) => {
+  await authenticate(page)
+  await page.route("**/api/admin/combos", route => route.fulfill({ json: {
+    combos: [],
+    models: [
+      { id: "twin-one", providerId: "provider", gatewayModelId: "twin/one", name: "Twin Model", upstreamModel: "twin/one", enabled: true, createdAt: "" },
+      { id: "twin-two", providerId: "provider", gatewayModelId: "twin/two", name: "Twin Model", upstreamModel: "twin/two", enabled: true, createdAt: "" },
+      { id: "orion", providerId: "provider", gatewayModelId: "orion/prime", name: "Orion Prime", upstreamModel: "orion/prime", enabled: true, createdAt: "" },
+    ],
+    sharedModels: [{ id: "twin-shared", ownerWorkspaceId: "owner", ownerWorkspaceName: "Owner", sourceGatewayModelId: "owner/twin", sourceModelName: "Twin Model", qualifiedModelId: "owner/owner/twin", status: "active" }],
+  } }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/dashboard/ai/routing")
+  await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
+  const dialog = page.getByRole("dialog", { name: "Add combo" })
+  const trigger = dialog.getByRole("button", { name: "Select a local or shared model" })
+  await trigger.click()
+
+  const search = page.getByRole("combobox", { name: "Search models" })
+  await expect(page.getByRole("option", { name: /Orion Prime orion\/prime$/ })).toBeVisible()
+  await search.fill("Twin Model")
+  await expect(page.getByRole("option", { name: /Orion Prime orion\/prime$/ })).toHaveCount(0)
+  await expect(page.getByRole("option")).toHaveCount(3)
+  await expect(page.getByText("Local models (3)", { exact: true })).toBeVisible()
+  await expect(page.getByText("Shared models (1)", { exact: true })).toBeVisible()
+  await expect(page.getByRole("option", { name: /Twin Model twin\/one$/ })).toBeVisible()
+  await expect(page.getByRole("option", { name: /Twin Model twin\/two$/ })).toBeVisible()
+  await expect(page.getByRole("option", { name: /Twin Model owner\/owner\/twin$/ })).toBeVisible()
+
+  await page.keyboard.press("Home")
+  await page.keyboard.press("Enter")
+  await expect(page.locator('[data-slot="popover-content"]')).toBeHidden()
+  const selectedLocal = dialog.getByRole("button", { name: /Twin Model twin\/one/ })
+  await expect(selectedLocal).toBeFocused()
+  await expect(selectedLocal).toContainText("twin/one")
+
+  await selectedLocal.press("Enter")
+  await page.getByRole("option", { name: /Twin Model owner\/owner\/twin$/ }).click()
+  const selectedShared = dialog.getByRole("button", { name: /Twin Model owner\/owner\/twin/ })
+  await expect(selectedShared).toContainText("Shared")
+  await dialog.getByRole("button", { name: "Add model" }).click()
+  await expect(dialog.getByRole("button", { name: "Drag owner/owner/twin to reorder" })).toBeVisible()
+  await dialog.getByRole("button", { name: "Close" }).click()
+})
+
 test("Model routing menu creates, reorders and deletes a fallback combo", async ({ page }) => {
   await authenticate(page)
   await seedProviderAndModel(page)
@@ -144,12 +255,8 @@ test("Model routing menu creates, reorders and deletes a fallback combo", async 
   const dialog = page.getByRole("dialog")
   await dialog.getByPlaceholder("auto", { exact: true }).fill("coding-fallback")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Coding fallback")
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /^alias-target\/target-model\s/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /alias-target\/target-model-2/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
+  await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
+  await addComboMember(page, dialog, "Target Model Two", "alias-target/target-model-2")
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(dialog).toBeHidden()
 
@@ -183,12 +290,8 @@ test("Model routing keeps open and closed fallback cards stable when reordered i
   const dialog = page.getByRole("dialog")
   await dialog.getByPlaceholder("auto", { exact: true }).fill("open-closed-reorder")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Open closed reorder")
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /^alias-target\/target-model\s/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /alias-target\/target-model-2/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
+  await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
+  await addComboMember(page, dialog, "Target Model Two", "alias-target/target-model-2")
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(dialog).toBeHidden()
 
@@ -272,9 +375,7 @@ test("Model routing applies OpenAI Fast to a combo member", async ({ page }) => 
   const dialog = page.getByRole("dialog")
   await dialog.getByPlaceholder("auto", { exact: true }).fill("fast-member-combo")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Fast member combo")
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /^alias-target\/target-model\s/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
+  await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
   const tierTrigger=dialog.getByRole("combobox",{name:"Service tier"})
   await expect(tierTrigger).toHaveAttribute("title", `Provider default (${longTier})`)
   expect(await tierTrigger.locator('[data-slot="select-value"] span').evaluate(el=>el.scrollWidth>el.clientWidth && getComputedStyle(el).textOverflow==="ellipsis")).toBe(true)
@@ -296,9 +397,7 @@ test("Model routing effort autocomplete accepts custom values and suggests prese
   const dialog = page.getByRole("dialog")
   await dialog.getByPlaceholder("auto", { exact: true }).fill("effort-autocomplete")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Effort autocomplete")
-  await dialog.getByRole("combobox").filter({ hasText: "Select a local or shared model" }).click()
-  await page.getByRole("option", { name: /^alias-target\/target-model\s/ }).click()
-  await dialog.getByRole("button", { name: "Add model" }).click()
+  await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
 
   await dialog.getByRole("combobox", { name: "Reasoning" }).click()
   await page.getByRole("option", { name: "Override client" }).click()
