@@ -56,6 +56,27 @@ test("error event after finish_reason keeps the stream failed", async () => {
   expect(collected.completedNormally).toBe(false)
 })
 
+test("openai-chat inclusive prompt tokens are not double counted in streamed usage", async () => {
+  const usage = chunk({ choices: [], usage: { prompt_tokens: 81715, completion_tokens: 509, total_tokens: 82224, cache_read_input_tokens: 80896 } })
+  const collected = await collectStreamUsage(sse(contentChunk + finishChunk + usage + "data: [DONE]\n\n"), "openai", 1)
+  expect(collected.completedNormally).toBe(true)
+  expect(collected.usage).toEqual({ input: 81715, output: 509, cached: 80896 })
+})
+
+test("openai-chat split usage frames merge inclusive input and cache once", async () => {
+  const first = chunk({ choices: [], usage: { prompt_tokens: 81715, cache_read_input_tokens: 80896 } })
+  const second = chunk({ choices: [], usage: { completion_tokens: 509 } })
+  const collected = await collectStreamUsage(sse(contentChunk + finishChunk + first + second + "data: [DONE]\n\n"), "openai", 1)
+  expect(collected.terminalEventSeen).toBe(true)
+  expect(collected.usage).toEqual({ input: 81715, output: 509, cached: 80896 })
+})
+
+test("openai-chat observed flat usage stays without cache fields", async () => {
+  const usage = chunk({ choices: [], usage: { prompt_tokens: 5, completion_tokens: 8, total_tokens: 13 } })
+  const collected = await collectStreamUsage(sse(contentChunk + finishChunk + usage + "data: [DONE]\n\n"), "openai", 1)
+  expect(collected.usage).toEqual({ input: 5, output: 8 })
+})
+
 test("anthropic message_stop remains terminal", async () => {
   const collected = await collectStreamUsage(sse("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"), "anthropic")
   expect(collected.completedNormally).toBe(true)

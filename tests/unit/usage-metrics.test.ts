@@ -47,6 +47,52 @@ describe("usage metric extraction", () => {
     })).toEqual({ input: 1000, output: 4, cached: 850, cacheCreation: 30 })
   })
 
+  test("does not double count OpenAI Chat cached input inside prompt_tokens", () => {
+    const payload = {
+      usage: { prompt_tokens: 81715, completion_tokens: 509, total_tokens: 82224, cache_read_input_tokens: 80896 },
+    }
+    for (const profile of ["openai", "anthropic"] as const) {
+      expect(extractUsageMetrics(payload, profile)).toEqual({ input: 81715, output: 509, cached: 80896 })
+    }
+  })
+
+  test("keeps camel-case cache aliases and cache creation beside inclusive prompt_tokens", () => {
+    const payload = {
+      usage: { prompt_tokens: 81715, completion_tokens: 509, cacheReadInputTokens: 80896, cacheCreationInputTokens: 1024 },
+    }
+    for (const profile of ["openai", "anthropic"] as const) {
+      expect(extractUsageMetrics(payload, profile)).toEqual({ input: 81715, output: 509, cached: 80896, cacheCreation: 1024 })
+    }
+  })
+
+  test("keeps numeric input_tokens precedence over prompt_tokens even at zero", () => {
+    const payload = {
+      usage: { input_tokens: 0, prompt_tokens: 81715, output_tokens: 509, cache_read_input_tokens: 80896 },
+    }
+    for (const profile of ["openai", "anthropic"] as const) {
+      expect(extractUsageMetrics(payload, profile)).toEqual({ input: 80896, output: 509, cached: 80896 })
+    }
+  })
+
+  test("reads the captured TokenHarbor cache-hit usage without re-adding cache reads", () => {
+    const cold = { prompt_tokens: 7450, completion_tokens: 1, total_tokens: 7451 }
+    const cached = { prompt_tokens: 7450, completion_tokens: 1, total_tokens: 7451, prompt_tokens_details: {}, cache_creation_input_tokens: 0, cache_read_input_tokens: 7424 }
+    for (const profile of ["openai", "anthropic"] as const) {
+      expect(extractUsageMetrics({ choices: [], usage: cold }, profile)).toEqual({ input: 7450, output: 1 })
+      expect(extractUsageMetrics({ choices: [], usage: cached }, profile)).toEqual({ input: 7450, output: 1, cached: 7424, cacheCreation: 0 })
+    }
+    const normalized = normalizeUsageMetrics(extractUsageMetrics({ choices: [], usage: cached }))
+    expect(normalized.inputTokens - normalized.cacheReadTokens).toBe(26)
+    expect(normalized).toMatchObject({ inputTokens: 7450, outputTokens: 1, cacheReadTokens: 7424, cacheUsageKnown: true, usageCompleteness: "complete" })
+  })
+
+  test("reads the observed flat chat usage without inventing cache fields", () => {
+    const payload = { choices: [], usage: { prompt_tokens: 5, completion_tokens: 8, total_tokens: 13 } }
+    for (const profile of ["openai", "anthropic"] as const) {
+      expect(extractUsageMetrics(payload, profile)).toEqual({ input: 5, output: 8 })
+    }
+  })
+
   test("reads Gemini native usage metadata", () => {
     expect(extractUsageMetrics({
       usageMetadata: {
@@ -117,6 +163,33 @@ describe("usage metric extraction", () => {
       cacheCreationMicrosPerMillion: 12_500_000,
     })).toMatchObject({ costMicros: 283_750, pricingConfidence: "assumed" })
     expect((normalized as { cacheReadProvided?: boolean }).cacheReadProvided).toBe(false)
+  })
+
+  test("settles inclusive chat input as uncached plus cached without crossing an exclusive-total context tier", () => {
+    const usage = normalizeUsageMetrics(extractUsageMetrics({
+      usage: { prompt_tokens: 81715, completion_tokens: 509, total_tokens: 82224, cache_read_input_tokens: 80896 },
+    }))
+    expect(usage).toMatchObject({ inputTokens: 81715, outputTokens: 509, cacheReadTokens: 80896, totalTokens: 82224 })
+    expect(usage.inputTokens - usage.cacheReadTokens).toBe(819)
+    const pricing = {
+      inputMicrosPerMillion: 10_000_000,
+      outputMicrosPerMillion: 50_000_000,
+      cacheReadMicrosPerMillion: 1_000_000,
+      cacheCreationMicrosPerMillion: 0,
+      contextTiers: [{
+        id: "exclusive-total",
+        thresholdTokens: 100_000,
+        inputMicrosPerMillion: 20_000_000,
+        outputMicrosPerMillion: 100_000_000,
+        cacheReadMicrosPerMillion: 2_000_000,
+        cacheCreationMicrosPerMillion: 0,
+      }],
+    }
+    const settled = calculateCostMicros(usage, pricing)
+    expect(settled).toMatchObject({ costMicros: 114_536, pricingContextTier: "standard", pricingConfidence: "exact" })
+    expect(settled.pricingContextTier).not.toBe("context-100000")
+    expect(calculateCostMicros(normalizeUsageMetrics({ input: 162611, output: 509, cached: 80896 }), pricing))
+      .toMatchObject({ pricingContextTier: "context-100000" })
   })
 
   test("sanitizes negative and overflowing provider counts", () => {

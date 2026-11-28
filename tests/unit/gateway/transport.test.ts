@@ -354,6 +354,75 @@ test("includes OpenAI Chat stream usage only when requested from an Anthropic pr
   expect(text).toContain('"usage":')
 })
 
+test("accounts native OpenAI Chat JSON inclusive prompt tokens once", async () => {
+  const hybrid = {
+    id: "chatcmpl-1", object: "chat.completion", created: 1, model,
+    choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 81715, completion_tokens: 509, total_tokens: 82224, cache_read_input_tokens: 80896 },
+  }
+  fetchMock.mockResolvedValueOnce(Response.json(hybrid))
+  const target = resolved("openai-chat")
+  const body = clientRequest("openai-chat")
+  const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-chat")
+  const result = await proxyToProvider(requestFor("openai-chat", body), target, prepared, "openai-chat")
+  expect(result.usage).toMatchObject({ input: 81715, output: 509, cached: 80896 })
+  expect((await result.response.json() as { usage: unknown }).usage).toEqual(hybrid.usage)
+})
+
+test("accounts inclusive prompt tokens when converting a native Chat response for an Anthropic client", async () => {
+  const hybrid = {
+    id: "chatcmpl-1", object: "chat.completion", created: 1, model,
+    choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 81715, completion_tokens: 509, total_tokens: 82224, cache_read_input_tokens: 80896 },
+  }
+  fetchMock.mockResolvedValueOnce(Response.json(hybrid))
+  const target = resolved("openai-chat")
+  const body = clientRequest("anthropic-messages")
+  const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "anthropic-messages")
+  const result = await proxyToProvider(requestFor("anthropic-messages", body), target, prepared, "anthropic-messages")
+  expect(result.usage).toMatchObject({ input: 81715, output: 509, cached: 80896 })
+  const converted = await result.response.json() as { usage?: Record<string, unknown> }
+  expect(converted.usage).toBeDefined()
+})
+
+test("filters unrequested usage-only Chat frames but keeps their accounting", async () => {
+  const wire = [
+    { choices: [{ index: 0, delta: { content: "ok" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    { choices: [], usage: { prompt_tokens: 81715, completion_tokens: 509, total_tokens: 82224, cache_read_input_tokens: 80896 } },
+  ].map((frame) => `data: ${JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model, ...frame })}\n\n`).join("") + "data: [DONE]\n\n"
+  const target = resolved("openai-chat")
+  const body = clientRequest("openai-chat", "client-model", true)
+  fetchMock.mockResolvedValueOnce(new Response(wire, { headers: { "content-type": "text/event-stream" } }))
+  const filtered = await proxyToProvider(requestFor("openai-chat", body), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-chat"), "openai-chat")
+  const filteredText = await filtered.response.text()
+  expect(filteredText).not.toContain('"choices":[]')
+  expect((await filtered.streamUsage)?.usage).toMatchObject({ input: 81715, output: 509, cached: 80896 })
+
+  const requestedBody = { ...body, stream_options: { include_usage: true } }
+  fetchMock.mockResolvedValueOnce(new Response(wire, { headers: { "content-type": "text/event-stream" } }))
+  const requested = await proxyToProvider(requestFor("openai-chat", requestedBody), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(requestedBody)), target, "openai-chat"), "openai-chat")
+  const requestedText = await requested.response.text()
+  expect(requestedText).toContain('"choices":[]')
+  expect(requestedText).toContain('"cache_read_input_tokens":80896')
+  expect((await requested.streamUsage)?.usage).toMatchObject({ input: 81715, output: 509, cached: 80896 })
+})
+
+test("accounts the captured TokenHarbor cache-hit usage over SSE", async () => {
+  const wire = [
+    { choices: [{ index: 0, delta: { content: "ok" }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    { choices: [], usage: { prompt_tokens: 7450, completion_tokens: 1, total_tokens: 7451, prompt_tokens_details: {}, cache_creation_input_tokens: 0, cache_read_input_tokens: 7424 } },
+  ].map((frame) => `data: ${JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model, ...frame })}\n\n`).join("") + "data: [DONE]\n\n"
+  fetchMock.mockResolvedValueOnce(new Response(wire, { headers: { "content-type": "text/event-stream" } }))
+  const target = resolved("openai-chat")
+  const body = { ...clientRequest("openai-chat", "client-model", true), stream_options: { include_usage: true } }
+  const result = await proxyToProvider(requestFor("openai-chat", body), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-chat"), "openai-chat")
+  const text = await result.response.text()
+  expect(text).toContain('"cache_read_input_tokens":7424')
+  expect((await result.streamUsage)?.usage).toEqual({ input: 7450, output: 1, cached: 7424, cacheCreation: 0 })
+})
+
 test("drains comment-only SSE frames and multiline events across split CRLF/LF chunks", async () => {
   const completed = upstreamResponse("openai-responses")
   const completedPayload = { type: "response.completed", response: completed }

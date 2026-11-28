@@ -25,12 +25,16 @@ function tokenCount(value: number | undefined) {
   return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))
 }
 
-function firstNumber(record: Record<string, unknown> | undefined, keys: string[]) {
+function firstNumberEntry(record: Record<string, unknown> | undefined, keys: string[]) {
   for (const key of keys) {
     const value = numericValue(record?.[key])
-    if (value !== undefined) return value
+    if (value !== undefined) return { key, value }
   }
   return undefined
+}
+
+function firstNumber(record: Record<string, unknown> | undefined, keys: string[]) {
+  return firstNumberEntry(record, keys)?.value
 }
 
 export function mergeUsage(current: UsageMetrics | undefined, next: UsageMetrics | undefined) {
@@ -71,9 +75,10 @@ export function extractUsageMetrics(payload: Record<string, unknown>, profile: S
   const effectiveServiceTier = reported === "standard" ? "default" : profile === "openai" && reported === "fast" ? "priority" : reported
   let result: UsageMetrics | undefined = effectiveServiceTier ? { effectiveServiceTier } : undefined
   for (const source of sources) {
-    let input = firstNumber(source, [
+    const selectedInput = firstNumberEntry(source, [
       "input_tokens", "prompt_tokens", "inputTokens", "promptTokenCount", "inputTokenCount", "input_token_count",
     ])
+    let input = selectedInput?.value
     const output = firstNumber(source, [
       "output_tokens", "completion_tokens", "outputTokens", "candidatesTokenCount", "outputTokenCount", "output_token_count",
     ])
@@ -87,7 +92,9 @@ export function extractUsageMetrics(payload: Record<string, unknown>, profile: S
       ?? firstNumber(source, ["cache_creation_input_tokens", "cacheCreationInputTokens", "cache_write_tokens", "cacheWriteInputTokens"])
     const anthropicCacheRead = firstNumber(source, ["cache_read_input_tokens", "cacheReadInputTokens"])
     const anthropicCacheCreation = firstNumber(source, ["cache_creation_input_tokens", "cacheCreationInputTokens"])
-    if (input !== undefined && (anthropicCacheRead !== undefined || anthropicCacheCreation !== undefined)) {
+    // Anthropic input_tokens excludes cached input, but OpenAI Chat prompt_tokens
+    // already includes it. Only an exclusive input alias needs the cache added.
+    if (input !== undefined && selectedInput?.key !== "prompt_tokens" && (anthropicCacheRead !== undefined || anthropicCacheCreation !== undefined)) {
       input += (anthropicCacheRead || 0) + (anthropicCacheCreation || 0)
     }
     const extracted = {
