@@ -223,7 +223,8 @@ for (const publicView of [false, true]) {
         if (!publicView && width >= 768) await expect(page.locator('[data-slot="sidebar"][data-state="expanded"]')).toBeVisible()
         if (publicView) await expect(page.locator('[data-slot="sidebar"]')).toHaveCount(0)
         const card = (title: string) => page.locator('[data-slot="card"]').filter({ has: page.getByText(title, { exact: true }) })
-        expect(await card("Most used models").evaluate(element => getComputedStyle(element).alignSelf)).toBe(width >= 1280 ? "stretch" : "flex-start")
+        // Chrome serializes the flex-start alias as flow-start since Chrome 158.
+        expect(await card("Most used models").evaluate(element => getComputedStyle(element).alignSelf)).toMatch(width >= 1280 ? /^stretch$/ : /^(?:flex|flow)-start$/)
         await expect(card("Top keys by cost").locator('[data-slot="card-description"]')).toHaveCount(0)
         for (const [title, description] of [["Usage Trend", "Token usage over time"], ["Usage table", "Per-key detail"], ["Most used models", "Ranked by recorded requests"]] as const) {
           const header = card(title).locator('[data-slot="card-header"]')

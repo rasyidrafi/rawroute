@@ -91,10 +91,18 @@ test("provider dialog and protocol select remain usable in a short viewport", as
   const dialogViewport = dialog.locator('[data-slot="scroll-area-viewport"]').first()
   await expect(dialog).toBeVisible()
   const footer = dialog.locator('[data-slot="dialog-footer"]')
+  const footerEdgeOffset = () => footer.evaluate(element => Math.abs(element.getBoundingClientRect().bottom - element.closest('[data-slot="dialog-content"]')!.getBoundingClientRect().bottom))
   await expect(footer).toBeInViewport({ ratio: 1 })
-  const initialBottom = await footer.evaluate(element => element.getBoundingClientRect().bottom)
+  await expect.poll(footerEdgeOffset).toBeLessThanOrEqual(1)
   await expectWheelScrolls(dialogViewport)
-  await expect.poll(() => footer.evaluate(element => Math.round(element.getBoundingClientRect().bottom))).toBe(Math.round(initialBottom))
+  // Compare the footer with the dialog's own bottom edge because the opening zoom
+  // animation scales the whole popup. Sampling the middle of the content keeps the
+  // check meaningful: a footer scrolling with the content would drop below the
+  // dialog edge instead of staying pinned to it.
+  await dialogViewport.evaluate(element => { element.scrollTop = (element.scrollHeight - element.clientHeight) / 2 })
+  await expect.poll(() => dialogViewport.evaluate(element => element.scrollTop > 0 && element.scrollTop < element.scrollHeight - element.clientHeight)).toBe(true)
+  await expect.poll(footerEdgeOffset).toBeLessThanOrEqual(1)
+  await expect(footer).toBeInViewport({ ratio: 1 })
 
   await dialogViewport.evaluate((element) => { element.scrollTop = 0 })
   await dialog.locator('[data-slot="select-trigger"]').first().click()

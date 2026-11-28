@@ -45,7 +45,8 @@ test("Overview loads scoped aggregates and four compact recent attempts with ret
         return right.y >= left.y + left.height && Math.abs(left.x - right.x) < 1 && Math.abs(left.height - right.height) > 1
       }).toBe(true)
       if (width === 390) {
-        expect(await models.evaluate(element => getComputedStyle(element).alignSelf)).toBe("flex-start")
+        // Chrome serializes the flex-start alias as flow-start since Chrome 158.
+        expect(await models.evaluate(element => getComputedStyle(element).alignSelf)).toMatch(/^(?:flex|flow)-start$/)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
         const recentContent = recent.locator('[data-slot="card-content"]')
         await expect(recentContent).toHaveCSS("overflow-x", "clip")
