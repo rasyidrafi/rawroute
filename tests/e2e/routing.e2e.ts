@@ -7,6 +7,7 @@ function escapeRegExp(value: string) {
 async function addComboMember(page: Page, dialog: Locator, name: string, modelId: string) {
   await dialog.getByRole("button", { name: "Select a local or shared model" }).click()
   await page.getByRole("option", { name: new RegExp(`${escapeRegExp(name)} ${escapeRegExp(modelId)}$`) }).click()
+  await expect(page.locator('[data-slot="popover-content"]')).toBeHidden()
   await dialog.getByRole("button", { name: "Add model" }).click()
 }
 
@@ -104,7 +105,7 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await expect(page.getByText("No combos yet.", { exact: false })).toBeVisible()
 
   await page.getByRole("button", { name: "Add combo" }).click()
-  const dialog = page.getByRole("dialog")
+  const dialog = page.getByRole("dialog", { name: /(Add|Edit) combo/ })
   await dialog.getByPlaceholder("auto", { exact: true }).fill("my-cool-model")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("My Cool Model")
   await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
@@ -125,12 +126,12 @@ test("Model routing creates, deduplicates and deletes a single-model combo", asy
   await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
   await dialog.getByRole("button", { name: "Add combo" }).click()
   await expect(page.getByText("Combo gateway ID is already in use.")).toBeVisible()
-  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click()
+  await page.getByRole("dialog", { name: /(Add|Edit) combo/ }).getByRole("button", { name: "Close" }).click()
   await expect(page.getByRole("table").filter({ hasText: "Models / fallback order" }).getByRole("row")).toHaveCount(2)
 
   await page.getByRole("button", { name: "Edit My Cool Model" }).click()
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("My Cool Model Edited")
-  await page.getByRole("dialog").getByRole("button", { name: "Save changes" }).click()
+  await page.getByRole("dialog", { name: /(Add|Edit) combo/ }).getByRole("button", { name: "Save changes" }).click()
   await expect(page.getByText("My Cool Model Edited")).toBeVisible()
   await expect(page.getByText("my-cool-model")).toBeVisible()
 
@@ -145,7 +146,7 @@ test("combo model picker searches names and IDs and keeps the dialog open", asyn
   await seedProviderAndModel(page)
   await page.goto("/dashboard/ai/routing")
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
-  const dialog = page.getByRole("dialog")
+  const dialog = page.getByRole("dialog", { name: /(Add|Edit) combo/ })
   const trigger = dialog.getByRole("button", { name: "Select a local or shared model" })
   await trigger.click()
   const search = page.getByRole("combobox", { name: "Search models" })
@@ -165,6 +166,7 @@ test("combo model picker searches names and IDs and keeps the dialog open", asyn
   await expect(page.getByRole("option", { name: /Target Model Two alias-target\/target-model-2$/ })).toBeVisible()
 
   await page.getByRole("option", { name: /Target Model Two alias-target\/target-model-2$/ }).click()
+  await expect(page.locator('[data-slot="popover-content"]')).toBeHidden()
   const selectedTrigger = dialog.getByRole("button", { name: /Target Model Two alias-target\/target-model-2$/ })
   await expect(selectedTrigger).toBeVisible()
   await expect(selectedTrigger).toContainText("alias-target/target-model-2")
@@ -191,6 +193,7 @@ test("combo model picker fits a narrow dialog", async ({ page }) => {
   expect(popoverBox!.y + popoverBox!.height).toBeLessThanOrEqual(844)
 
   await page.getByRole("option", { name: /Target Model alias-target\/target-model$/ }).click()
+  await expect(page.locator('[data-slot="popover-content"]')).toBeHidden()
   const triggerBox = await dialog.getByRole("button", { name: /Target Model/ }).boundingBox()
   const addBox = await dialog.getByRole("button", { name: "Add model" }).boundingBox()
   expect(triggerBox).not.toBeNull()
@@ -238,6 +241,7 @@ test("combo model picker distinguishes duplicate names and restores focus after 
 
   await selectedLocal.press("Enter")
   await page.getByRole("option", { name: /Twin Model owner\/owner\/twin$/ }).click()
+  await expect(page.locator('[data-slot="popover-content"]')).toBeHidden()
   const selectedShared = dialog.getByRole("button", { name: /Twin Model owner\/owner\/twin/ })
   await expect(selectedShared).toContainText("Shared")
   await dialog.getByRole("button", { name: "Add model" }).click()
@@ -252,7 +256,7 @@ test("Model routing menu creates, reorders and deletes a fallback combo", async 
   await expect(page.getByText("No combos yet.", { exact: false })).toBeVisible()
 
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
-  const dialog = page.getByRole("dialog")
+  const dialog = page.getByRole("dialog", { name: /(Add|Edit) combo/ })
   await dialog.getByPlaceholder("auto", { exact: true }).fill("coding-fallback")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Coding fallback")
   await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
@@ -287,7 +291,7 @@ test("Model routing keeps open and closed fallback cards stable when reordered i
   await seedProviderAndModel(page)
   await page.goto("/dashboard/ai/routing")
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
-  const dialog = page.getByRole("dialog")
+  const dialog = page.getByRole("dialog", { name: /(Add|Edit) combo/ })
   await dialog.getByPlaceholder("auto", { exact: true }).fill("open-closed-reorder")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Open closed reorder")
   await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
@@ -372,7 +376,7 @@ test("Model routing applies OpenAI Fast to a combo member", async ({ page }) => 
   page.on("dialog", dialog => dialog.accept())
   await page.goto("/dashboard/ai/routing")
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
-  const dialog = page.getByRole("dialog")
+  const dialog = page.getByRole("dialog", { name: /(Add|Edit) combo/ })
   await dialog.getByPlaceholder("auto", { exact: true }).fill("fast-member-combo")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Fast member combo")
   await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
@@ -394,7 +398,7 @@ test("Model routing effort autocomplete accepts custom values and suggests prese
   await seedProviderAndModel(page)
   await page.goto("/dashboard/ai/routing")
   await page.getByRole("main").getByRole("button", { name: "Add combo" }).click()
-  const dialog = page.getByRole("dialog")
+  const dialog = page.getByRole("dialog", { name: /(Add|Edit) combo/ })
   await dialog.getByPlaceholder("auto", { exact: true }).fill("effort-autocomplete")
   await dialog.getByPlaceholder("Automatic fallback", { exact: true }).fill("Effort autocomplete")
   await addComboMember(page, dialog, "Target Model", "alias-target/target-model")
