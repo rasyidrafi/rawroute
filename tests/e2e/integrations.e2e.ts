@@ -36,6 +36,7 @@ for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 700 })
     for (const name of ["OpenCode", "Codex"]) {
       await expect(page.getByRole("heading", { name: "Choose your tool" })).toBeVisible()
+      const catalogContent = (await page.locator('[data-slot="page-content"]').boundingBox())!
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
       expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
       await page.getByRole("link", { name: `View ${name} setup guide` }).click()
@@ -49,8 +50,13 @@ for (const width of [390, 1440]) {
       expect(descriptionBounds.x).toBe(titleBounds.x)
       expect(descriptionBounds.y).toBeGreaterThanOrEqual(titleBounds.y + titleBounds.height)
       await expect(page.getByRole("heading", { name: `Set up ${name}`, exact: true })).toBeVisible()
+      await expect.poll(async () => {
+        const bounds = await page.locator('[data-slot="page-content"]').boundingBox()
+        return bounds ? [bounds.x, bounds.width] : null
+      }).toEqual([catalogContent.x, catalogContent.width])
       await page.reload()
       const guideCard = page.locator('[data-slot="card"]').filter({ has: page.getByRole("heading", { name: `Set up ${name}`, exact: true }) })
+      await expect(guideCard).toBeVisible()
       const steps = guideCard.locator('[data-slot="card-content"] ol > li')
       await expect(steps).toHaveCount(3)
       await expect(steps.nth(1).getByRole("heading", { name: "Configure your provider" })).toBeVisible()

@@ -12,7 +12,6 @@ import { LoadError, NotFoundState } from "@rawroute/ui/resource-feedback"
 import { AiContentSkeleton as DashboardContentSkeleton } from "../skeletons"
 import type { ProviderAccountDetail } from "../../contracts/provider-account"
 import { providerPagePath } from "../../contracts/pages"
-import { formatAppDate } from "@rawroute/observability/contracts/timezone"
 import { ProviderAccountOverview } from "./provider-account-overview"
 
 const accountKey = (providerId: string, apiKeyId: string) => `/api/admin/providers/${encodeURIComponent(providerId)}/api-keys/${encodeURIComponent(apiKeyId)}/account`
@@ -48,26 +47,24 @@ export function ProviderApiKeyDetailContent({ workspaceId, providerId, apiKeyId 
   if (error instanceof ApiRequestError && error.status === 404) {
     return <NotFoundState label="API key not found" backHref={providerPagePath(providerId)} backLabel="Back to provider" />
   }
-  if (isLoading || (data === undefined && !error)) return <DashboardContentSkeleton variant="provider-key-detail" />
+  if (data === undefined && (isLoading || !error)) return <DashboardContentSkeleton variant="provider-key-detail" />
   if (data === undefined) return <LoadError title="Account unavailable" error={error instanceof Error ? error : new Error("Unable to read account data.")} retrying={busy} onRetry={() => void refresh()} />
   return <DashboardPage>
     <ApiKeyHeading providerId={providerId} title={data.apiKey.name} refreshing={busy} onRefresh={refresh} />
-    <p className="text-sm text-muted-foreground">{data.provider.name} · {data.apiKey.enabled ? "Enabled" : "Disabled"} · Added {formatAppDate(data.apiKey.createdAt)}</p>
-    {data.status === "supported" && <p className="text-sm text-muted-foreground">{data.sharedAccountNote}</p>}
     {!!error && <Alert variant="destructive"><AlertDescription>Account refresh failed. Showing the last loaded data.</AlertDescription></Alert>}
-    <AccountBody data={data} />
+    <AccountBody data={data} refreshing={refreshing} />
   </DashboardPage>
 }
 
-function AccountBody({ data }: { data: ProviderAccountDetail }) {
-  if (data.status === "supported" && data.account) return <ProviderAccountOverview account={data.account} fetchedAt={data.fetchedAt} sectionErrors={data.sectionErrors} />
+function AccountBody({ data, refreshing }: { data: ProviderAccountDetail; refreshing: boolean }) {
+  if (data.status === "supported" && data.account) return <ProviderAccountOverview account={data.account} fetchedAt={data.fetchedAt} sectionErrors={data.sectionErrors} refreshing={refreshing} />
   if (data.status === "unsupported") return <Alert><AlertDescription>{data.message ?? "This provider does not offer an account overview."}</AlertDescription></Alert>
   return <Alert variant="destructive"><AlertDescription>{data.message ?? "Unable to read account data."}</AlertDescription></Alert>
 }
 
 function ApiKeyHeading({ providerId, title, refreshing, onRefresh }: { providerId: string; title?: string; refreshing: boolean; onRefresh: () => Promise<unknown> }) {
   return <div>
-    <Button nativeButton={false} variant="ghost" className="-ml-3" render={<Link to={providerPagePath(providerId)} />}><ArrowLeftIcon />Back to provider</Button>
+    <Button nativeButton={false} variant="ghost" className="-ml-3 mb-3" render={<Link to={providerPagePath(providerId)} />}><ArrowLeftIcon />Back to provider</Button>
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div>
         <h2 className="text-2xl font-semibold tracking-tight">{title ?? "API key"}</h2>

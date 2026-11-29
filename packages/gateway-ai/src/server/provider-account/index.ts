@@ -1,4 +1,4 @@
-import { detectKnownProvider, isVerifiedKenariOrigin } from "../../contracts/provider-detection"
+import { supportsProviderAccount } from "../../contracts/provider-detection"
 import type { Provider } from "../../contracts/domain"
 import type { ProviderAccountDetail, ProviderAccountSection, ProviderAccountSectionError } from "../../contracts/provider-account"
 import { fetchKenariAccount, KenariError, KenariKeyNotAllowedError } from "./kenari"
@@ -9,7 +9,7 @@ const unknownSections: Record<ProviderAccountSection, "unavailable"> = { balance
 
 /** Bearer authentication and canonical Kenari origin are both required. Account endpoints are fixed; provider baseUrl is never used to build them. */
 export function providerAccountAdapter(provider: Provider) {
-  return provider.authType === "bearer" && detectKnownProvider(provider.baseUrl)?.id === "kenari" && isVerifiedKenariOrigin(provider.baseUrl) && provider.prefix !== "codex" ? fetchKenariAccount : undefined
+  return supportsProviderAccount(provider) ? fetchKenariAccount : undefined
 }
 
 export const SHARED_ACCOUNT_NOTE = "Account data visible to this key. Other keys from the same account can show the same figures."

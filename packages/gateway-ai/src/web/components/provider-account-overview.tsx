@@ -5,12 +5,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@rawroute/ui/card"
 import type { ProviderAccount, ProviderAccountSectionError } from "../../contracts/provider-account"
 import { formatAppDateTime } from "@rawroute/observability/contracts/timezone"
 import { Alert, AlertDescription } from "@rawroute/ui/alert"
+import { RefreshScrim } from "@rawroute/ui/loading-layout"
 
 /**
  * Neutral presentation for a provider account overview. Only fields present
  * on live data are rendered; absent values stay absent.
  */
-export function ProviderAccountOverview({ account, fetchedAt, sectionErrors = [] }: { account: ProviderAccount; fetchedAt?: string; sectionErrors?: ProviderAccountSectionError[] }) {
+export function ProviderAccountOverview({ account, fetchedAt, sectionErrors = [], refreshing = false }: { account: ProviderAccount; fetchedAt?: string; sectionErrors?: ProviderAccountSectionError[]; refreshing?: boolean }) {
   const failed = sectionErrors.filter((error) => error.section === "balance" || error.section === "quota" || error.section === "usage")
   return <section aria-label="Account overview" className="space-y-4">
     <div className="flex flex-wrap items-end justify-between gap-3">
@@ -22,10 +23,10 @@ export function ProviderAccountOverview({ account, fetchedAt, sectionErrors = []
     </div>
     {!!failed.length && <Alert variant="destructive"><AlertDescription>{failed.map((error) => sectionLabel(error.section)).join(", ")} unavailable.</AlertDescription></Alert>}
     <div className="grid gap-4 xl:grid-cols-[1fr_2fr]">
-      <BalanceCard account={account} />
-      <QuotaCard account={account} />
+      <BalanceCard account={account} refreshing={refreshing} />
+      <QuotaCard account={account} refreshing={refreshing} />
     </div>
-    <UsageCard account={account} />
+    <UsageCard account={account} refreshing={refreshing} />
   </section>
 }
 
@@ -33,9 +34,10 @@ function sectionLabel(section: ProviderAccountSectionError["section"]) {
   return section === "balance" ? "Balance" : section === "quota" ? "Quota" : "Usage"
 }
 
-function BalanceCard({ account }: { account: ProviderAccount }) {
+function BalanceCard({ account, refreshing }: { account: ProviderAccount; refreshing: boolean }) {
   if (account.available === undefined && account.balance === undefined && account.reserved === undefined) return null
-  return <Card>
+  return <Card className="relative" aria-busy={refreshing || undefined}>
+    <RefreshScrim refreshing={refreshing} />
     <CardHeader><CardTitle variant="icon"><WalletIcon className="size-5" />Available balance</CardTitle></CardHeader>
     <CardContent>
       {account.available !== undefined && <p className="text-3xl font-semibold tracking-tight">{account.available}</p>}
@@ -52,9 +54,10 @@ function BalanceRow({ label, value }: { label: string; value: string }) {
   return <div className="flex justify-between gap-4"><span className="text-muted-foreground">{label}</span><span className="font-medium">{value}</span></div>
 }
 
-function QuotaCard({ account }: { account: ProviderAccount }) {
+function QuotaCard({ account, refreshing }: { account: ProviderAccount; refreshing: boolean }) {
   if (!account.windows?.length) return null
-  return <Card>
+  return <Card className="relative" aria-busy={refreshing || undefined}>
+    <RefreshScrim refreshing={refreshing} />
     <CardHeader><CardTitle>Plan limits</CardTitle></CardHeader>
     <CardContent>
       <div className="grid gap-5 md:grid-cols-3">
@@ -74,7 +77,7 @@ function QuotaCard({ account }: { account: ProviderAccount }) {
   </Card>
 }
 
-function UsageCard({ account }: { account: ProviderAccount }) {
+function UsageCard({ account, refreshing }: { account: ProviderAccount; refreshing: boolean }) {
   const stats = [
     { label: "Requests", value: account.requests },
     { label: "Input tokens", value: account.inputTokens },
@@ -83,7 +86,8 @@ function UsageCard({ account }: { account: ProviderAccount }) {
     { label: "Catalog value", value: account.catalogValue },
   ].filter((stat): stat is { label: string; value: string } => stat.value !== undefined)
   if (!stats.length && !account.models?.length) return null
-  return <Card aria-label="Usage">
+  return <Card aria-label="Usage" className="relative" aria-busy={refreshing || undefined}>
+    <RefreshScrim refreshing={refreshing} />
     <CardHeader>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <CardTitle variant="icon"><ActivityIcon className="size-5" />Usage</CardTitle>

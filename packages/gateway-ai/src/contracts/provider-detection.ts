@@ -31,3 +31,7 @@ export function isVerifiedKenariOrigin(baseUrl: string): boolean {
     return false
   }
 }
+
+export function supportsProviderAccount(provider: { authType: string; baseUrl: string; prefix: string }): boolean {
+  return provider.authType === "bearer" && detectKnownProvider(provider.baseUrl)?.id === "kenari" && isVerifiedKenariOrigin(provider.baseUrl) && provider.prefix !== "codex"
+}

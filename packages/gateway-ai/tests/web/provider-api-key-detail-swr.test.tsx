@@ -156,6 +156,8 @@ test("editing the key through the provider page refreshes the mounted account de
   await mount()
 
   await waitFor(() => Boolean(container.textContent?.includes("Indie-old") && buttonByLabel("Edit Mounted replace")), "provider detail and account detail did not load")
+  expect(container.textContent).not.toContain("Account data visible to this key")
+  expect(container.textContent).not.toContain("Kenari · Enabled · Added")
   expect(state.accountGets).toBe(1)
 
   await click(buttonByLabel("Edit Mounted replace"))

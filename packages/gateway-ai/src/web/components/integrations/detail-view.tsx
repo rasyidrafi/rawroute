@@ -12,8 +12,8 @@ export function IntegrationDetailView({ integration }: { integration: Integratio
   const Icon = guide.icon
   const baseUrl = useIntegrationBaseUrl()
   const [config, terminal] = integrationSnippets(integration, baseUrl)
-  return <DashboardPage spacing="normal" width="narrow">
-    <div><Button variant="ghost" nativeButton={false} role="link" render={<Link to={pagePaths.integrations} />}><ArrowLeftIcon data-icon="inline-start" />Back to integrations</Button></div>
+  return <DashboardPage spacing="normal">
+    <div><Button variant="ghost" nativeButton={false} role="link" className="-ml-3" render={<Link to={pagePaths.integrations} />}><ArrowLeftIcon data-icon="inline-start" />Back to integrations</Button></div>
     <Card>
     <CardHeader><header className="flex items-center gap-3">
       <div className="flex size-12 shrink-0 items-center justify-center rounded-lg border bg-muted/30"><Icon className="size-6" /></div>

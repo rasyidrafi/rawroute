@@ -1,4 +1,5 @@
 import { aiPagePaths as pagePaths, providerApiKeyPagePath } from "../../contracts/pages"
+import { supportsProviderAccount } from "../../contracts/provider-detection"
 import { providerApiKeyAccountGenerationCacheKey } from "./provider-api-key-detail-view"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clipboard"
@@ -444,8 +445,9 @@ type ProviderKeyRowProps = {
 }
 
 function ProviderKeyRow({ apiKey, index, apiKeyCount, provider, isOAuthProvider, usageData, usageError, usageLoading, isPending, moveProviderApiKey, setToggleAccount, deleteCodexAccount, setResetAccount, editApiKey, deleteProviderApiKey }: ProviderKeyRowProps) {
-  const pendingKey = `delete-provider-api-key:${apiKey.id}`
-
+  const navigate = useNavigate()
+  const accountPath = providerApiKeyPagePath(provider.id, apiKey.id)
+  const canOpenAccount = supportsProviderAccount(provider)
   const showQuota = isOAuthProvider && apiKey.credentialKind === "codex-oauth"
   const accountUsage = usageData?.accounts[apiKey.id]
   const rowError = showQuota ? codexUsageError(accountUsage, usageError?.message) : undefined
@@ -453,15 +455,19 @@ function ProviderKeyRow({ apiKey, index, apiKeyCount, provider, isOAuthProvider,
   const codexActionCell = <CodexAccountActions apiKey={apiKey} isPending={isPending} setToggleAccount={setToggleAccount} deleteCodexAccount={deleteCodexAccount} />
   if (provider.prefix === "codex" && rowError) return <TableRow key={apiKey.id} variant="error">{orderCell}<TableCell colSpan={6} density="comfortable"
             className="whitespace-normal"><div className="flex min-w-0 flex-col gap-1"><span className="font-medium text-destructive">{apiKey.name}</span><span className="break-words text-sm text-destructive">{rowError}</span></div></TableCell>{codexActionCell}</TableRow>
-  return <TableRow key={apiKey.id} variant={apiKey.enabled ? "default" : "disabled"}>
+  return <TableRow key={apiKey.id} variant={apiKey.enabled ? "default" : "disabled"} className={canOpenAccount ? "cursor-pointer" : undefined} onClick={canOpenAccount ? () => navigate(accountPath) : undefined}>
       {orderCell}
-      <TableCell text="label">{apiKey.name}</TableCell>
+      <TableCell text="label">{canOpenAccount ? <Link to={accountPath} className="hover:underline" onClick={(event) => event.stopPropagation()}>{apiKey.name}</Link> : apiKey.name}</TableCell>
       <ProviderKeyMetadata apiKey={apiKey} isOAuthProvider={isOAuthProvider} accountUsage={accountUsage} usageLoading={usageLoading && !usageData} />
       {isOAuthProvider && (showQuota ? <CodexQuotaTableCell accountUsage={accountUsage} loading={usageLoading && !usageData} error={usageError?.message} /> : <TableCell tone="muted">N/A</TableCell>)}
       {isOAuthProvider && <AccountResetCell apiKey={apiKey} usageData={usageData} isPending={isPending} setResetAccount={setResetAccount} />}
       <TableCell text="small" tone="muted" className="align-middle">{formatAppDate(apiKey.createdAt)}</TableCell>
-      {provider.prefix === "codex" ? codexActionCell : <TableCell density="flush" className="align-middle"><div className="flex items-center justify-end gap-1"><Button aria-label={`Edit ${apiKey.name}`} size="icon-sm" variant="outline" onClick={() => editApiKey(apiKey)}><PencilIcon /></Button><Button aria-label={`${apiKey.enabled ? "Disable" : "Enable"} ${apiKey.name}`} aria-busy={isPending(`toggle-provider-api-key:${apiKey.id}`)} size="icon-sm" variant="outline" disabled={isPending(`toggle-provider-api-key:${apiKey.id}`)} onClick={() => setToggleAccount(apiKey)}><PowerIcon /></Button><ConfirmAction title={`Delete ${apiKey.name}?`} description="Requests currently routed through this key will fail." pending={isPending(pendingKey)} onConfirm={() => deleteProviderApiKey(apiKey)}><Trash2Icon /></ConfirmAction><Button nativeButton={false} aria-label={`View account for ${apiKey.name}`} title="View account" size="icon-sm" variant="outline" render={<Link to={providerApiKeyPagePath(provider.id, apiKey.id)} />}><ChevronRightIcon /></Button></div></TableCell>}
+      {provider.prefix === "codex" ? codexActionCell : <ProviderKeyActions apiKey={apiKey} accountPath={accountPath} isPending={isPending} editApiKey={editApiKey} setToggleAccount={setToggleAccount} deleteProviderApiKey={deleteProviderApiKey} />}
     </TableRow>
+}
+
+function ProviderKeyActions({ apiKey, accountPath, isPending, editApiKey, setToggleAccount, deleteProviderApiKey }: Pick<ProviderKeyRowProps, "apiKey" | "isPending" | "editApiKey" | "setToggleAccount" | "deleteProviderApiKey"> & { accountPath: string }) {
+  return <TableCell density="flush" className="align-middle" onClick={(event) => event.stopPropagation()}><div className="flex items-center justify-end gap-1"><Button aria-label={`Edit ${apiKey.name}`} size="icon-sm" variant="outline" onClick={() => editApiKey(apiKey)}><PencilIcon /></Button><Button aria-label={`${apiKey.enabled ? "Disable" : "Enable"} ${apiKey.name}`} aria-busy={isPending(`toggle-provider-api-key:${apiKey.id}`)} size="icon-sm" variant="outline" disabled={isPending(`toggle-provider-api-key:${apiKey.id}`)} onClick={() => setToggleAccount(apiKey)}><PowerIcon /></Button><ConfirmAction title={`Delete ${apiKey.name}?`} description="Requests currently routed through this key will fail." pending={isPending(`delete-provider-api-key:${apiKey.id}`)} onConfirm={() => deleteProviderApiKey(apiKey)}><Trash2Icon /></ConfirmAction><Button nativeButton={false} aria-label={`View account for ${apiKey.name}`} title="View account" size="icon-sm" variant="outline" render={<Link to={accountPath} />}><ChevronRightIcon /></Button></div></TableCell>
 }
 
 function CodexResetDialog({ resetAccount, setResetAccount, resetConfirmation, setResetConfirmation, isPending, redeemReset }: {
@@ -500,7 +506,7 @@ function CredentialToggleDialog({ toggleAccount, setToggleAccount, isPending, on
 function AccountOrderCell({ apiKey, index, apiKeyCount, isPending, moveProviderApiKey }: Pick<ProviderKeyRowProps, "apiKey" | "index" | "apiKeyCount" | "isPending" | "moveProviderApiKey">) {
   const moveUpPending = isPending(`move-provider-api-key:${apiKey.id}:-1`)
   const moveDownPending = isPending(`move-provider-api-key:${apiKey.id}:1`)
-  return <TableCell className="align-middle"><div className="flex items-center gap-0.5"><Button aria-label={`Move ${apiKey.name} up`} aria-busy={moveUpPending} title="Move up" size="icon-xs" variant="outline" disabled={index === 0 || moveUpPending || moveDownPending} onClick={() => void moveProviderApiKey(index, -1)}>{moveUpPending ? <LoadingSpinner /> : <ChevronUpIcon />}</Button><Button aria-label={`Move ${apiKey.name} down`} aria-busy={moveDownPending} title="Move down" size="icon-xs" variant="outline" disabled={index === apiKeyCount - 1 || moveUpPending || moveDownPending} onClick={() => void moveProviderApiKey(index, 1)}>{moveDownPending ? <LoadingSpinner /> : <ChevronDownIcon />}</Button></div></TableCell>
+  return <TableCell className="align-middle" onClick={(event) => event.stopPropagation()}><div className="flex items-center gap-0.5"><Button aria-label={`Move ${apiKey.name} up`} aria-busy={moveUpPending} title="Move up" size="icon-xs" variant="outline" disabled={index === 0 || moveUpPending || moveDownPending} onClick={() => void moveProviderApiKey(index, -1)}>{moveUpPending ? <LoadingSpinner /> : <ChevronUpIcon />}</Button><Button aria-label={`Move ${apiKey.name} down`} aria-busy={moveDownPending} title="Move down" size="icon-xs" variant="outline" disabled={index === apiKeyCount - 1 || moveUpPending || moveDownPending} onClick={() => void moveProviderApiKey(index, 1)}>{moveDownPending ? <LoadingSpinner /> : <ChevronDownIcon />}</Button></div></TableCell>
 }
 
 function CodexAccountActions({ apiKey, isPending, setToggleAccount, deleteCodexAccount }: Pick<ProviderKeyRowProps, "apiKey" | "isPending" | "setToggleAccount" | "deleteCodexAccount">) {
