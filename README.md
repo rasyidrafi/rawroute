@@ -151,9 +151,8 @@ Use scoped checks during development: lint, separate typechecking and relevant
 tests for source changes; build and focused browser tests for affected browser
 flows. Prose-only edits need no runtime suites. See `AGENTS.md` for acceptance rules.
 
-`TMPDIR=/tmp/opencode bun run verify` remains the full suite: unit/integration tests,
-lint, typechecking, a production build and browser tests using installed Google
-Chrome. CI runs these checks on pull requests and main code pushes; only main builds
-publish images. Build/start independently with `bun run build` and `bun run start`.
+`bun run verify` intentionally aborts; use scoped checks locally. CI runs the full
+checks on pull requests and main code pushes; only main builds publish images.
+Build/start independently with `bun run build` and `bun run start`.
 
 Third-party attributions are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).

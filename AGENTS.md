@@ -77,12 +77,8 @@
   when interactions/layout change; copy-only changes do not require the full browser
   suite. Verify selected tests initialize their prerequisites. Finish lint before
   Chrome starts, build once, and never rebuild `dist` while browser tests serve it.
-- Keep `bun run verify` as full verification. Run
-  `TMPDIR=/tmp/opencode bun run verify` without an external timeout before integration
-  acceptance of security/auth, persistence/migrations, workspace isolation/deletion,
-  shared contracts/UI/platform, gateway execution lifecycle, dependency/tooling changes, or
-  changes whose impact cannot be bounded. Full CI checks run on pull requests before
-  merge; full acceptance is not required after each local iteration.
+- Never run `bun run verify`: it intentionally aborts. Use scoped checks locally;
+  full CI checks run on pull requests and main code pushes.
 - Distinguish this task's edits from the integration candidate. Integration scope
   includes all staged, unstaged, untracked, deleted and renamed files since the last
   verified baseline. Preserve unrelated work. Reuse passing checks only when their

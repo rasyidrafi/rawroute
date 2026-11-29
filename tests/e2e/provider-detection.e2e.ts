@@ -1,11 +1,6 @@
-import { expect, test } from "@playwright/test"
+import { expect, test } from "./authenticated.fixture"
 
 test("provider detection follows the URL hostname", async ({ page }) => {
-  const login = await page.request.post("/api/auth/login", { data: { password: "123456" } })
-  expect(login.ok()).toBe(true)
-  if ((await (await page.request.get("/api/admin/account")).json()).mustChangePassword) {
-    expect((await page.request.post("/api/admin/account/password", { data: { password: "private-password" } })).ok()).toBe(true)
-  }
   await page.goto("/dashboard/ai/providers")
   await page.getByRole("button", { name: "Add provider" }).click()
   const dialog = page.getByRole("dialog")
