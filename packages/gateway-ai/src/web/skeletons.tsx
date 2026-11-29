@@ -36,12 +36,33 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
     "aliases": <AliasesSkeleton />,
     "provider-detail": <ProviderDetailSkeleton codex={false} />,
     "codex-detail": <ProviderDetailSkeleton codex />,
+    "provider-key-detail": <ProviderApiKeyDetailSkeleton />,
     "budgets": <BudgetsSkeleton />,
   }
   const normal = ["budgets"].includes(variant)
   return <DashboardPage spacing={normal ? "normal" : "wide"} width="default" aria-busy="true" aria-label="Loading dashboard" data-slot="dashboard-content-skeleton" data-variant={variant}>
     {content[variant]}
   </DashboardPage>
+}
+
+function ProviderApiKeyDetailSkeleton() {
+  return <>
+    <div>
+      <Skeleton className="mb-3 h-8 w-36" />
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><Skeleton className="h-8 w-56 max-w-full" /></div>
+        <Skeleton className="h-8 w-24" />
+      </div>
+    </div>
+    <div className="grid gap-4 xl:grid-cols-[1fr_2fr]">
+      <LoadingCard title="Available balance"><Skeleton className="h-8 w-32" /><Skeleton className="mt-3 h-4 w-48" /></LoadingCard>
+      <LoadingCard title="Plan limits"><div className="grid gap-5 md:grid-cols-3">{[0, 1, 2].map(index => <div key={index}><Skeleton className="h-4 w-20" /><Skeleton className="mt-3 h-2 w-full" /><Skeleton className="mt-3 h-4 w-32" /></div>)}</div></LoadingCard>
+    </div>
+    <LoadingCard title="Usage">
+      <div className="grid grid-cols-2 gap-5 lg:grid-cols-5">{[0, 1, 2, 3, 4].map(index => <div key={index}><Skeleton className="h-4 w-20" /><Skeleton className="mt-2 h-6 w-24" /></div>)}</div>
+      <div className="mt-6 border-t pt-4"><div className="flex justify-between"><Skeleton className="h-5 w-24" /><Skeleton className="h-5 w-20" /></div><div className="mt-4 space-y-3">{[0, 1, 2].map(index => <div key={index} className="grid grid-cols-[minmax(0,1fr)_minmax(60px,2fr)_auto] items-center gap-4"><Skeleton className="h-4 w-full" /><Skeleton className="h-1.5 w-full" /><Skeleton className="h-4 w-12" /></div>)}</div></div>
+    </LoadingCard>
+  </>
 }
 
 function EndpointKeySkeleton() {

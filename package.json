@@ -23,6 +23,7 @@
   "dependencies": {},
   "devDependencies": {
     "yaml": "^2.9.1",
+    "@happy-dom/global-registrator": "21.0.4",
     "@playwright/test": "1.62.0",
     "@shadcn/lint": "^0.2.0",
     "@types/bun": "^1.3.0",

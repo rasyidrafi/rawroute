@@ -16,3 +16,18 @@ export function detectKnownProvider(baseUrl: string): KnownProvider | undefined 
     return undefined
   }
 }
+
+/**
+ * Kenari account reads require the exact canonical origin. Hostname-based
+ * detection alone would let userinfo, path, and non-https bases reach
+ * the adapter, so it additionally demands canonical https scheme and
+ * no credentials, port, trailing slash, or extra path.
+ */
+export function isVerifiedKenariOrigin(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl)
+    return url.protocol === "https:" && url.hostname === "kenari.id" && !url.username && !url.password && !url.port && url.pathname === "/v1" && !url.search && !url.hash
+  } catch {
+    return false
+  }
+}

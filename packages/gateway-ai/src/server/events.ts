@@ -39,6 +39,8 @@ export const serverEvents = {
   "admin.provider.save.failed": { message: "Provider save failed", source: "admin" },
   "admin.provider.api.key.deleted": { message: "Provider API key deleted", source: "admin" },
   "admin.provider.api.key.delete.failed": { message: "Provider API key delete failed", source: "admin" },
+  "admin.provider.api.key.account.read": { message: "Provider API key account read", source: "admin" },
+  "admin.provider.api.key.account.read.failed": { message: "Provider API key account read failed", source: "admin" },
   "admin.provider.api.key.saved": { message: "Provider API key saved", source: "admin" },
   "admin.provider.api.key.save.failed": { message: "Provider API key save failed", source: "admin" },
   "admin.provider.api.keys.reordered": { message: "Provider API keys reordered", source: "admin" },

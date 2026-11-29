@@ -5,6 +5,7 @@ import { OverviewView } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
 import { IntegrationsView } from "./components/integrations-view"
 import { IntegrationDetailView } from "./components/integrations/detail-view"
+import { ProviderApiKeyDetailView } from "./components/provider-api-key-detail-view"
 
 const EndpointKeyView = lazy(() => import("./components/endpoint-key-view").then(module => ({ default: module.EndpointKeyView })))
 const ProvidersView = lazy(() => import("./components/providers-view").then(module => ({ default: module.ProvidersView })))
@@ -29,6 +30,7 @@ export const aiViews = {
   providers: <ProvidersView />,
   codex: <ProviderDetailView providerId="codex" />,
   provider: <ProviderPage />,
+  providerApiKey: <ProviderApiKeyDetailView />,
   modelCatalog: <ModelCatalogView />,
   aliases: <AliasesView />,
   integrations: <IntegrationsView />,

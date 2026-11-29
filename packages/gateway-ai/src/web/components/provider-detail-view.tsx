@@ -1,11 +1,12 @@
-import { aiPagePaths as pagePaths } from "../../contracts/pages"
+import { aiPagePaths as pagePaths, providerApiKeyPagePath } from "../../contracts/pages"
+import { providerApiKeyAccountGenerationCacheKey } from "./provider-api-key-detail-view"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clipboard"
 import { useCodexLogin } from "../use-codex-login"
 import { CodexLoginDialog } from "./codex-login-dialog"
 import { CodexResetCreditsInfo } from "./codex-reset-credits"
 import { useCallback, useState } from "react"
-import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
+import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Link, useNavigate, useSearchParams } from "react-router"
 import useSWR, { useSWRConfig, type KeyedMutator } from "swr"
@@ -51,6 +52,7 @@ type ProviderDetailActionInput = {
   apiPatch: ReturnType<typeof useDashboardApi>["apiPatch"]
   mutate: KeyedMutator<ProviderDetailResponse>
   refreshCachedResource: ReturnType<typeof useSWRConfig>["mutate"]
+  providerApiKeyAccountGenerationCacheKey: (apiKeyId: string) => string[]
   pending: React.Dispatch<React.SetStateAction<Set<string>>>
   resetConfirmation: string
   setResetAccount: React.Dispatch<React.SetStateAction<ProviderApiKey | null>>
@@ -59,7 +61,11 @@ type ProviderDetailActionInput = {
   setProviderKeyOpen: React.Dispatch<React.SetStateAction<boolean>>
 }
 
-function createProviderDetailActions({ provider, providerId, apiKeys, apiPost, apiDelete, apiPatch, mutate, refreshCachedResource, pending, resetConfirmation, setResetAccount, setResetConfirmation, editingProviderApiKey, setProviderKeyOpen }: ProviderDetailActionInput) {
+function createProviderDetailActions({ provider, providerId, apiKeys, apiPost, apiDelete, apiPatch, mutate, refreshCachedResource, providerApiKeyAccountGenerationCacheKey, pending, resetConfirmation, setResetAccount, setResetConfirmation, editingProviderApiKey, setProviderKeyOpen }: ProviderDetailActionInput) {
+  const invalidateAccount = async (apiKeyId: string) => {
+    const generation = `${Date.now()}:${Math.random().toString(36).slice(2)}`
+    await refreshCachedResource(providerApiKeyAccountGenerationCacheKey(apiKeyId), generation, { revalidate: false })
+  }
   return {
     redeemReset: (account: ProviderApiKey) => withPendingAction(`reset:${account.id}`, pending, async () => {
       await apiPost(`/api/admin/oauth-providers/${account.id}/reset`, { confirmation: resetConfirmation })
@@ -84,12 +90,14 @@ function createProviderDetailActions({ provider, providerId, apiKeys, apiPost, a
     }, (error) => toast.error(error instanceof Error ? error.message : "Unable to update Codex account")).then((result) => result ?? false),
     setProviderApiKeyEnabled: (account: ProviderApiKey) => withPendingAction(`toggle-provider-api-key:${account.id}`, pending, async () => {
       await apiPost(`/api/admin/providers/${provider.id}/api-keys`, { providerApiKey: { originalId: account.id, name: account.name, key: "__unchanged__", enabled: !account.enabled } })
+      await invalidateAccount(account.id)
       await Promise.all([mutate(), refreshCachedResource("/api/admin/providers")])
       toast.success(`API key ${account.enabled ? "disabled" : "enabled"}`)
       return true
     }, (error) => toast.error(error instanceof Error ? error.message : "Unable to update API key")).then((result) => result ?? false),
     saveProviderApiKey: (apiKey: ProviderApiKeyInput) => withPendingAction("save-provider-api-key", pending, async () => {
       await apiPost(`/api/admin/providers/${provider.id}/api-keys`, { providerApiKey: apiKey })
+      if (apiKey.originalId) await invalidateAccount(apiKey.originalId)
       toast.success(editingProviderApiKey ? "Provider API key updated" : "Provider API key added")
       await mutate()
       await refreshCachedResource("/api/admin/providers")
@@ -98,6 +106,7 @@ function createProviderDetailActions({ provider, providerId, apiKeys, apiPost, a
     }, (error) => toast.error(error instanceof Error ? error.message : "Request failed")).then((result) => result ?? false),
     deleteProviderApiKey: (apiKey: ProviderApiKey) => withPendingAction(`delete-provider-api-key:${apiKey.id}`, pending, async () => {
       await apiDelete(`/api/admin/providers/${providerId}/api-keys/${apiKey.id}`)
+      await invalidateAccount(apiKey.id)
       toast.success("Provider API key deleted")
       await mutate()
       await refreshCachedResource("/api/admin/providers")
@@ -117,8 +126,9 @@ function createProviderDetailActions({ provider, providerId, apiKeys, apiPost, a
 }
 
 function ProviderDetailContent({ providerId, data, mutate, refreshing }: { providerId: string; data: ProviderDetailResponse; mutate: KeyedMutator<ProviderDetailResponse>; refreshing: boolean }) {
-  const { fetcher, apiPost, apiDelete, apiPatch } = useDashboardApi()
+  const { fetcher, apiPost, apiDelete, apiPatch, workspaceId } = useDashboardApi()
   const { mutate: refreshCachedResource } = useSWRConfig()
+  const providerApiKeyAccountGenerationCacheKeyFor = (apiKeyId: string) => providerApiKeyAccountGenerationCacheKey(workspaceId, providerId, apiKeyId)
   const usageKey = providerUsageKey(data.provider)
   const { data: usageData, error: usageError, isLoading: usageLoading } = useSWR<UsageResponse>(usageKey, fetcher, {
     refreshInterval: (usage) => Object.values(usage?.accounts || {}).some(account => account.refreshPending) ? 2000 : 300000,
@@ -141,7 +151,7 @@ function ProviderDetailContent({ providerId, data, mutate, refreshing }: { provi
   const isPending = (key: string) => pending.has(key)
 
   const { provider, apiKeys } = data
-  const actions = createProviderDetailActions({ provider, providerId, apiKeys, apiPost, apiDelete, apiPatch, mutate, refreshCachedResource, pending: setPending, resetConfirmation, setResetAccount, setResetConfirmation, editingProviderApiKey, setProviderKeyOpen })
+  const actions = createProviderDetailActions({ provider, providerId, apiKeys, apiPost, apiDelete, apiPatch, mutate, refreshCachedResource, providerApiKeyAccountGenerationCacheKey: providerApiKeyAccountGenerationCacheKeyFor, pending: setPending, resetConfirmation, setResetAccount, setResetConfirmation, editingProviderApiKey, setProviderKeyOpen })
   const isOAuthProvider = usesOAuthCredentials(provider)
 
   return <DashboardPage>
@@ -450,7 +460,7 @@ function ProviderKeyRow({ apiKey, index, apiKeyCount, provider, isOAuthProvider,
       {isOAuthProvider && (showQuota ? <CodexQuotaTableCell accountUsage={accountUsage} loading={usageLoading && !usageData} error={usageError?.message} /> : <TableCell tone="muted">N/A</TableCell>)}
       {isOAuthProvider && <AccountResetCell apiKey={apiKey} usageData={usageData} isPending={isPending} setResetAccount={setResetAccount} />}
       <TableCell text="small" tone="muted" className="align-middle">{formatAppDate(apiKey.createdAt)}</TableCell>
-      {provider.prefix === "codex" ? codexActionCell : <TableCell density="flush" className="align-middle"><div className="flex items-center justify-end gap-1"><Button aria-label={`Edit ${apiKey.name}`} size="icon-sm" variant="outline" onClick={() => editApiKey(apiKey)}><PencilIcon /></Button><Button aria-label={`${apiKey.enabled ? "Disable" : "Enable"} ${apiKey.name}`} aria-busy={isPending(`toggle-provider-api-key:${apiKey.id}`)} size="icon-sm" variant="outline" disabled={isPending(`toggle-provider-api-key:${apiKey.id}`)} onClick={() => setToggleAccount(apiKey)}><PowerIcon /></Button><ConfirmAction title={`Delete ${apiKey.name}?`} description="Requests currently routed through this key will fail." pending={isPending(pendingKey)} onConfirm={() => deleteProviderApiKey(apiKey)}><Trash2Icon /></ConfirmAction></div></TableCell>}
+      {provider.prefix === "codex" ? codexActionCell : <TableCell density="flush" className="align-middle"><div className="flex items-center justify-end gap-1"><Button aria-label={`Edit ${apiKey.name}`} size="icon-sm" variant="outline" onClick={() => editApiKey(apiKey)}><PencilIcon /></Button><Button aria-label={`${apiKey.enabled ? "Disable" : "Enable"} ${apiKey.name}`} aria-busy={isPending(`toggle-provider-api-key:${apiKey.id}`)} size="icon-sm" variant="outline" disabled={isPending(`toggle-provider-api-key:${apiKey.id}`)} onClick={() => setToggleAccount(apiKey)}><PowerIcon /></Button><ConfirmAction title={`Delete ${apiKey.name}?`} description="Requests currently routed through this key will fail." pending={isPending(pendingKey)} onConfirm={() => deleteProviderApiKey(apiKey)}><Trash2Icon /></ConfirmAction><Button nativeButton={false} aria-label={`View account for ${apiKey.name}`} title="View account" size="icon-sm" variant="outline" render={<Link to={providerApiKeyPagePath(provider.id, apiKey.id)} />}><ChevronRightIcon /></Button></div></TableCell>}
     </TableRow>
 }
 

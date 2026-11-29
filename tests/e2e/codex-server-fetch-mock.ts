@@ -41,5 +41,27 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
   }
 
+  if (url.origin === "https://kenari.id") {
+    const auth = new Headers(init?.headers).get("authorization")
+    const marker = auth === "Bearer kn-e2e-test-secret" ? 0 : auth === "Bearer kn-second-e2e" ? 1 : auth === "Bearer kn-replaced-secret" ? 3 : auth === "Bearer kn-first-should-map-first" ? 0 : 2
+    const suffix = marker === 0 ? "" : `-e2e-${marker}`
+    const available = (5000000 + marker * 1000000)
+    if (url.pathname === "/v1/account/balance" && method === "GET") {
+      return Response.json({ object: "account.balance", balance_micro_idr: available, reserved_micro_idr: 0, available_micro_idr: available, currency: "IDR" })
+    }
+    if (url.pathname === "/v1/account/quota" && method === "GET") {
+      const used = 12000 + marker * 3000
+      return Response.json({ plan: { name: `Indie${suffix}`, windows: { week: { budget_rp: 75000, used_rp: used, remaining_rp: 75000 - used, used_frac: used / 75000, resets_at: "2026-10-13T07:12:00Z" } } }, coupon: null, alert_pct: 80 })
+    }
+    if (url.pathname === "/v1/usage" && method === "GET") {
+      return Response.json({
+        object: "usage.summary", start: 0, end: 0,
+        data: [{ model: `deepseek-v4-flash${suffix}`, billing_kind: "payg", requests: 10 + marker * 7, prompt_tokens: 1000, completion_tokens: 500, cached_prompt_tokens: 0, cache_write_prompt_tokens: 0, cost_micro_idr: 1000000 + marker * 250000, catalog_micro_idr: 1000000 + marker * 250000 }],
+        total: { requests: 10 + marker * 7, prompt_tokens: 1000, completion_tokens: 500, cached_prompt_tokens: 0, cache_write_prompt_tokens: 0, cost_micro_idr: 1000000 + marker * 250000, catalog_micro_idr: 1000000 + marker * 250000 },
+      })
+    }
+    return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 })
+  }
+
   return realFetch(input, init)
 }) as typeof fetch

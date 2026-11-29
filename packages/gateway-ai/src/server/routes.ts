@@ -28,6 +28,7 @@ import * as ApiAdminOauthProvidersCodexDevicePoll from "./routes/api/admin/oauth
 import * as ApiAdminOauthProvidersCodexDeviceStart from "./routes/api/admin/oauth-providers/codex/device/start/index"
 import * as ApiAdminOauthProviders from "./routes/api/admin/oauth-providers/index"
 import * as ApiAdminOauthProvidersUsage from "./routes/api/admin/oauth-providers/usage/index"
+import * as ApiAdminProvidersByProviderApiKeysByApikeyAccount from "./routes/api/admin/providers/by-provider/api-keys/by-apikey/account/index"
 import * as ApiAdminProvidersByProviderApiKeysByApikey from "./routes/api/admin/providers/by-provider/api-keys/by-apikey/index"
 import * as ApiAdminProvidersByProviderApiKeysReorder from "./routes/api/admin/providers/by-provider/api-keys/reorder/index"
 import * as ApiAdminProvidersByProviderApiKeys from "./routes/api/admin/providers/by-provider/api-keys/index"
@@ -82,6 +83,7 @@ export const aiServerRoutes = { id: "ai", routes: [
   apiRoute(ApiAdminOauthProvidersCodexDeviceStart, "workspace", "/api/admin/oauth-providers/codex/device/start"),
   apiRoute(ApiAdminOauthProviders, "workspace", "/api/admin/oauth-providers"),
   apiRoute(ApiAdminOauthProvidersUsage, "workspace", "/api/admin/oauth-providers/usage"),
+  apiRoute(ApiAdminProvidersByProviderApiKeysByApikeyAccount, "workspace", "/api/admin/providers/:providerId/api-keys/:apiKeyId/account"),
   apiRoute(ApiAdminProvidersByProviderApiKeysByApikey, "workspace", "/api/admin/providers/:providerId/api-keys/:apiKeyId"),
   apiRoute(ApiAdminProvidersByProviderApiKeysReorder, "workspace", "/api/admin/providers/:providerId/api-keys/reorder"),
   apiRoute(ApiAdminProvidersByProviderApiKeys, "workspace", "/api/admin/providers/:providerId/api-keys"),

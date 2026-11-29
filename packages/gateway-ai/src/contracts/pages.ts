@@ -8,6 +8,7 @@ export const aiPages = {
   endpoint: { path: "/dashboard/ai/endpoint", skeleton: "endpoint-key", title: "Endpoint & Key", scope: "workspace", owner: "ai", app: "ai-gateway" },
   providers: { path: "/dashboard/ai/providers", skeleton: "providers", title: "Providers", scope: "workspace", owner: "ai", app: "ai-gateway" },
   provider: { path: "/dashboard/ai/providers/:providerId", skeleton: "provider-detail", title: "Provider", scope: "workspace", owner: "ai", app: "ai-gateway" },
+  providerApiKey: { path: "/dashboard/ai/providers/:providerId/api-keys/:apiKeyId", skeleton: "provider-key-detail", title: "API key account", scope: "workspace", owner: "ai", app: "ai-gateway" },
   codex: { path: "/dashboard/ai/codex-providers", skeleton: "codex-detail", title: "Codex Providers", scope: "workspace", owner: "ai", app: "ai-gateway" },
   modelCatalog: { path: "/dashboard/ai/model-catalog", skeleton: "model-catalog", title: "Model Catalog", scope: "workspace", owner: "ai", app: "ai-gateway" },
   aliases: { path: "/dashboard/ai/routing", skeleton: "aliases", title: "Alias & Combos", scope: "workspace", owner: "ai", app: "ai-gateway" },
@@ -22,6 +23,12 @@ export const aiPagePaths = { ...pagePathsFor(aiPages), publicKeyUsage: publicUsa
 
 export function providerPagePath(providerId: string) {
   return providerId === "codex" ? aiPagePaths.codex : aiPagePaths.provider.replace(":providerId", encodeURIComponent(providerId))
+}
+
+export function providerApiKeyPagePath(providerId: string, apiKeyId: string) {
+  return aiPagePaths.providerApiKey
+    .replace(":providerId", encodeURIComponent(providerId))
+    .replace(":apiKeyId", encodeURIComponent(apiKeyId))
 }
 
 export function keyUsagePagePath(keyId: string) {

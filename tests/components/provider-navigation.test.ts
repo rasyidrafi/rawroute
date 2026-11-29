@@ -27,7 +27,7 @@ test("providers use a list page and a dynamic detail page", () => {
   expect(detail).toContain("weeklyExhaustionEnabled: false")
   expect(detail).toContain('aria-label="Also redeem when weekly quota is exhausted"')
   expect(detail).toContain("<CodexLoginDialog login={login} />")
-  expect(detail.match(/nativeButton=\{false\}/g)).toHaveLength(1)
+  expect(detail.match(/nativeButton=\{false\}/g)).toHaveLength(2)
   expect(loginDialog.match(/nativeButton=\{false\}/g)).toHaveLength(1)
   expect(list.match(/nativeButton=\{false\}/g)).toHaveLength(2)
 })
