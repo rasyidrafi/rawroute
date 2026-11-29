@@ -66,6 +66,7 @@ test("provider and routing editors share model state and reviewed bulk changes a
   const beforeC = await detail(c, cb)
   const change = await page.request.post("/api/admin/model-editor", { headers, data: { providerId: c, modelId: cb, identity: {}, patch: { pricing: pricing(9000000) } } })
   expect(change.ok()).toBe(true)
+  await expect(dialog.getByRole("button", { name: "Apply 2 models" }).locator("svg.lucide-save")).toBeVisible()
   await dialog.getByRole("button", { name: "Apply 2 models" }).click()
   await expect(dialog.getByRole("alert")).toContainText("reload the review")
   expect((await detail(a, aa)).currentVersion.id).toBe(beforeA.currentVersion.id)

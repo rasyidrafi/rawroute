@@ -142,10 +142,12 @@ export function EndpointKeyView() {
                 <div className="text-sm font-medium">{key.name}</div>
                 <code className="block truncate text-xs text-muted-foreground">{maskApiKey(key.key)}</code>
               </div>
-              <Button aria-label={`Copy ${key.name}`} size="icon-sm" variant="outline" onClick={() => { void copy(key.key, "Copied") }}><CopyIcon /></Button>
-              <Button aria-label={`Edit ${key.name}`} size="icon-sm" variant="outline" onClick={() => { setEditingKey(key); setEditingName(key.name) }}><PencilIcon /></Button>
-              <Button aria-label={`Rotate ${key.name}`} size="icon-sm" variant="outline" disabled={isPending(`rotate-api-key:${key.id}`)} onClick={() => setRotatingKey(key)}><RefreshCwIcon /></Button>
-              <ConfirmAction title={`Delete ${key.name}?`} description="Clients using this key will immediately lose access." pending={isPending(pendingKey)} onConfirm={() => deleteKey(key)}><Trash2Icon /></ConfirmAction>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button aria-label={`Copy ${key.name}`} size="icon-sm" variant="outline" onClick={() => { void copy(key.key, "Copied") }}><CopyIcon /></Button>
+                <Button aria-label={`Edit ${key.name}`} size="icon-sm" variant="outline" onClick={() => { setEditingKey(key); setEditingName(key.name) }}><PencilIcon /></Button>
+                <Button aria-label={`Rotate ${key.name}`} size="icon-sm" variant="outline" disabled={isPending(`rotate-api-key:${key.id}`)} onClick={() => setRotatingKey(key)}><RefreshCwIcon /></Button>
+                <ConfirmAction title={`Delete ${key.name}?`} description="Clients using this key will immediately lose access." pending={isPending(pendingKey)} onConfirm={() => deleteKey(key)}><Trash2Icon /></ConfirmAction>
+              </div>
             </div>
           })}
         </CardContent>

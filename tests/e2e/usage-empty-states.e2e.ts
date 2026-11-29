@@ -424,12 +424,15 @@ test("public shared key detail renders its recorded daily usage trend", async ({
   payload.range = { label: "Budget window", ...range, granularity: "daily" }
   await page.route("**/api/auth/session", route => route.fulfill({ json: { authenticated: false } }))
   await page.route("**/api/public/workspaces", route => route.fulfill({ json: { workspaces: [{ id: "public-workspace", name: "Public workspace", isDefault: true }] } }))
-  await page.route("**/api/public/usage/keys/opaque-public-id?*", route => route.fulfill({ json: { usage: payload, recent: { events: [] } } }))
+  const event = { id: "public-event", gatewayModelId: "model", modelName: "Model", keyName: "Shared workspace", status: 200, usageAvailable: true, totalTokens: 2, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, pricingConfidence: "exact", costMicros: 1, durationMs: 10, completedAt: "2026-10-12T12:00:00.000Z" }
+  await page.route("**/api/public/usage/keys/opaque-public-id?*", route => route.fulfill({ json: { usage: payload, recent: { events: [event] } } }))
 
   await page.goto("/usage/keys/opaque-public-id?workspace=public-workspace")
   const card = (title: string) => page.locator('[data-slot="card"]').filter({ has: page.locator('[data-slot="card-title"]', { hasText: new RegExp(`^${title}$`) }) })
   const dailyChart = card("Usage Trend")
   await expect(page.getByRole("heading", { name: "Shared workspace", exact: true })).toBeVisible()
+  await expect(card("Recent requests").getByRole("cell", { name: "Shared workspace", exact: true })).toBeVisible()
+  await expect(card("Recent requests").getByText("Unknown key")).toHaveCount(0)
   await expect(page.getByRole("tab")).toHaveCount(0)
   await expect(card("Budget balance").getByText("Average daily tokens so far", { exact: true })).toBeVisible()
   await expect(card("Budget balance").getByText("240", { exact: true })).toBeVisible()

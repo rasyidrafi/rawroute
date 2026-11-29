@@ -76,7 +76,7 @@ test("public usage detail reads are unauthenticated, key-scoped, and expose no m
 
   const response = await callRoute("/api/public/usage/keys/:keyId", "GET", `http://localhost/api/public/usage/keys/${publicId}?workspace=${workspace.id}`, { keyId: publicId })
   expect(response.status).toBe(200)
-  const detail = await response.json() as { usage: { range: { granularity: string }; summary: { tokens: number }; trend: Array<{ tokens: number }> } }
+  const detail = await response.json() as { usage: { range: { granularity: string }; summary: { tokens: number }; trend: Array<{ tokens: number }> }; recent: { events: Array<{ keyName: string; gatewayKeyId?: string }> } }
   const body = JSON.stringify(detail)
   expect(body).toContain("public-detail-event")
   expect(body).toContain("Visible key")
@@ -84,6 +84,8 @@ test("public usage detail reads are unauthenticated, key-scoped, and expose no m
   expect(body).toContain('"toolCount":0')
   expect(body).not.toContain(secret)
   expect(body).not.toContain(internalKeyId)
+  expect(detail.recent.events.length).toBeGreaterThan(0)
+  expect(detail.recent.events.every(event => event.keyName === "Visible key" && event.gatewayKeyId === undefined)).toBe(true)
   expect(body).not.toContain("private-provider-id")
   expect(body).not.toContain("private-provider-model-id")
   expect(body).not.toContain("private public-usage prompt")

@@ -52,12 +52,11 @@ function Choice({ name, value, label, checked = false }: { name: string; value: 
   return <Field orientation="horizontal"><Checkbox id={id} name={name} value={value} defaultChecked={checked} /><FieldLabel htmlFor={id}>{label}</FieldLabel></Field>
 }
 
-function DialogForm({ children, label, pending, disabled, save, validate, onSubmit }: {
+function DialogForm({ children, label, pending, disabled, validate, onSubmit }: {
   children: ReactNode
   label: string
   pending: boolean
   disabled?: boolean
-  save?: boolean
   validate?: (data: FormData) => string | undefined
   onSubmit: (data: FormData) => Promise<boolean>
 }) {
@@ -71,7 +70,7 @@ function DialogForm({ children, label, pending, disabled, save, validate, onSubm
     try { await onSubmit(data) }
     catch (submitError) { setError(submitError instanceof Error ? submitError.message : "Storage operation failed.") }
   }
-  return <form onSubmit={event => { void submit(event) }}><FieldGroup>{children}{error && <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>}</FieldGroup><DialogFooter className="mt-4"><FormSubmitButton save={save} pending={pending} disabled={disabled} idleLabel={label} pendingLabel="Saving…" /></DialogFooter></form>
+  return <form onSubmit={event => { void submit(event) }}><FieldGroup>{children}{error && <Alert variant="destructive"><CircleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>}</FieldGroup><DialogFooter className="mt-4"><FormSubmitButton pending={pending} disabled={disabled} idleLabel={label} pendingLabel="Saving…" /></DialogFooter></form>
 }
 
 function statusLabel(status: CapabilityStatus | undefined) { return status || "Not checked" }
@@ -84,7 +83,7 @@ function sendAsForm(send: Send, input: Record<string, unknown>) {
 }
 
 function ConnectionForm({ connection, busy, onSave }: { connection?: StorageConnection; busy: boolean; onSave: (data: FormData) => Promise<boolean> }) {
-  return <DialogForm save={Boolean(connection)} label={connection ? "Save connection and clear checks" : "Add connection"} pending={busy} onSubmit={onSave}>
+  return <DialogForm label={connection ? "Save connection and clear checks" : "Add connection"} pending={busy} onSubmit={onSave}>
     {connection && <p className="text-sm text-muted-foreground">Enter replacement upstream credentials. Saving clears capability checks so you can verify the new connection.</p>}
     <TextField name="name" label="Connection name" placeholder="Production storage" value={connection?.name} />
     <TextField name="endpoint" label="Upstream S3 endpoint" placeholder="https://s3.us-east-1.amazonaws.com" type="url" value={connection?.endpoint} />
@@ -95,7 +94,7 @@ function ConnectionForm({ connection, busy, onSave }: { connection?: StorageConn
 }
 
 function ConnectionCapabilitiesForm({ connection, busy, onSave }: { connection: StorageConnection; busy: boolean; onSave: (data: FormData) => Promise<boolean> }) {
-  return <DialogForm key={`${connection.revision}:${JSON.stringify(connection.capabilities)}:${JSON.stringify(connection.options)}`} save label="Save capability checks" pending={busy} onSubmit={data => onSave(data)}>
+  return <DialogForm key={`${connection.revision}:${JSON.stringify(connection.capabilities)}:${JSON.stringify(connection.options)}`} label="Save capability checks" pending={busy} onSubmit={data => onSave(data)}>
     <FieldSet><FieldLegend>Verified operations</FieldLegend><FieldDescription>Only mark operations you have tested. Multipart access requires all five multipart operations. Verify raw key handling before enabling dot segments, repeated slashes, or literal percent escapes.</FieldDescription>
       {storageActions.map(action => <Choice key={action} name="actions" value={action} label={`${action} — ${connection.capabilities[action]?.status || "unknown"} (${connection.capabilities[action]?.source || "no evidence"})`} checked={connection.capabilities[action]?.status === "supported"} />)}
       <Choice name="ranges" value="supported" label={`Single-range downloads — ${connection.options?.ranges?.status || "unknown"}`} checked={connection.options?.ranges?.status === "supported"} />
@@ -194,7 +193,7 @@ function KeyPolicyForm({ data, clientKey, busy, onSave }: { data: StorageDashboa
   const bucketIds = new Set(clientKey.policy.bucketIds)
   const actions = new Set(clientKey.policy.actions)
   const activeBuckets = data.buckets.filter(bucket => bucket.state === "active")
-  return <DialogForm save label="Save client policy" pending={busy || Boolean(clientKey.revokedAt)} disabled={Boolean(clientKey.revokedAt)} onSubmit={onSave}>
+  return <DialogForm label="Save client policy" pending={busy || Boolean(clientKey.revokedAt)} disabled={Boolean(clientKey.revokedAt)} onSubmit={onSave}>
     <FieldSet><FieldLegend>Allowed buckets</FieldLegend>{activeBuckets.length ? activeBuckets.map(bucket => <Choice key={bucket.id} name="bucketIds" value={bucket.id} label={bucket.name} checked={bucketIds.has(bucket.id)} />) : <FieldDescription>No active buckets are available.</FieldDescription>}</FieldSet>
     <FieldSet><FieldLegend>Allowed actions</FieldLegend>{storageActions.map(action => <Choice key={action} name="actions" value={action} label={action} checked={actions.has(action)} />)}</FieldSet>
   </DialogForm>

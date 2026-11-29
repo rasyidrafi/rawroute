@@ -26,7 +26,7 @@ export function keyDisplayLabel(name: string | null | undefined, keyId: string) 
 
 export function requestLogKeyLabel(event: { keyName?: string | null; gatewayKeyId?: string; sharedUsage?: UsageEvent["sharedUsage"] }) {
   if (event.sharedUsage?.role === "owner") return `Shared usage · ${event.sharedUsage.peerWorkspaceName || event.sharedUsage.peerWorkspaceId}`
-  return event.gatewayKeyId ? keyDisplayLabel(event.keyName, event.gatewayKeyId) : "Unknown key"
+  return event.gatewayKeyId ? keyDisplayLabel(event.keyName, event.gatewayKeyId) : event.keyName?.trim() || "Unknown key"
 }
 
 /** Only consumer ingress correlation joins attempts. Historical attempts stay standalone. */

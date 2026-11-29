@@ -4,7 +4,7 @@ import { DashboardPage } from "@rawroute/ui/page-layout"
 import { useEffect, useMemo, useState } from "react"
 import { addDays, format } from "date-fns"
 import type { DateRange } from "react-day-picker"
-import { CalendarDaysIcon, ChartNoAxesCombinedIcon, CheckIcon, Clock3Icon, DollarSignIcon, KeyRoundIcon, Link2Icon, PencilIcon, PlusIcon, PowerIcon, RefreshCwIcon, SaveIcon, ShieldCheckIcon, SparklesIcon, WalletCardsIcon, XIcon } from "lucide-react"
+import { CalendarDaysIcon, ChartNoAxesCombinedIcon, CheckIcon, Clock3Icon, DollarSignIcon, KeyRoundIcon, Link2Icon, PencilIcon, PowerIcon, RefreshCwIcon, SaveIcon, ShieldCheckIcon, SparklesIcon, WalletCardsIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import useSWR, { type KeyedMutator } from "swr"
 
@@ -182,7 +182,7 @@ export function BudgetsView() {
             {!availableApiKeys.length && <EmptyState title={data.apiKeys.length ? "All gateway keys have budgets" : "No gateway keys available"} description={data.apiKeys.length ? "Create another gateway key to add a separate budget." : "Create a gateway key on the Endpoint & API key page before configuring a budget."} icon={KeyRoundIcon} variant="compact" treatment="embedded" className="max-w-sm items-start text-left" />}
           </div>
           <div className="relative min-w-0 basis-40 grow"><DollarSignIcon aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input inset="icon" aria-label="Weekly USD" value={limit} onChange={(event) => setLimit(sanitizeNonNegativeDraft(event.target.value))} type="number" min="0.01" step="0.01" placeholder="e.g. 25.00" /></div>
-          <Button className="w-full sm:w-auto" aria-busy={isPending("create-budget")} onClick={() => { if (apiKeyId) void actions.create(apiKeyId, limit) }} disabled={isPending("create-budget") || !apiKeyId}>{isPending("create-budget") ? <LoadingSpinner /> : <PlusIcon />}Create budget</Button>
+          <Button className="w-full sm:w-auto" aria-busy={isPending("create-budget")} onClick={() => { if (apiKeyId) void actions.create(apiKeyId, limit) }} disabled={isPending("create-budget") || !apiKeyId}>{isPending("create-budget") ? <LoadingSpinner /> : <SaveIcon />}Create budget</Button>
         </div>
         <Tabs defaultValue="unlimited" spacing="comfortable">
           <TabsList aria-label="Budget limit controls">

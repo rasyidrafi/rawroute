@@ -119,7 +119,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
           <div className="border-t p-3"><Textarea name="headers" placeholder='{"X-Client-Name": "rawroute"}' defaultValue={JSON.stringify(provider?.headers || {}, null, 2)} variant="code" /></div>
         </details>
       </div>
-      <DialogFooter><FormSubmitButton save={!provider} pending={pending} idleLabel={provider ? "Update provider" : "Save provider"} pendingLabel={provider ? "Updating provider..." : "Saving provider..."} /></DialogFooter>
+      <DialogFooter><FormSubmitButton pending={pending} idleLabel={provider ? "Update provider" : "Save provider"} pendingLabel={provider ? "Updating provider..." : "Saving provider..."} /></DialogFooter>
     </form>
   )
 }

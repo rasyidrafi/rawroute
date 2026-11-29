@@ -24,6 +24,7 @@ test("gateway API keys can be rotated to a custom token without changing identit
     await page.goto("/dashboard/ai/endpoint")
     await page.getByRole("button", { name: "Create key", exact: true }).click()
     const createDialog = page.getByRole("dialog")
+    await expect(createDialog.getByRole("button", { name: "Create key", exact: true }).locator("svg.lucide-save")).toBeVisible()
     await createDialog.getByLabel("Key Name").fill(keyName)
     await createDialog.getByLabel("Key Value").fill(originalToken)
     await createDialog.getByRole("button", { name: "Create key", exact: true }).click()
@@ -34,8 +35,13 @@ test("gateway API keys can be rotated to a custom token without changing identit
     const original = (await endpointKeys()).find(apiKey => apiKey.name === keyName)
     expect(original).toBeDefined()
 
+    const actions = page.getByRole("button", { name: `Copy ${keyName}` }).locator("..")
+    await expect(actions.getByRole("button")).toHaveCount(4)
+    await expect(actions).toHaveCSS("gap", "4px")
+
     await page.getByRole("button", { name: `Rotate ${keyName}` }).click()
     const rotateDialog = page.getByRole("dialog")
+    await expect(rotateDialog.getByRole("button", { name: "Replace key", exact: true }).locator("svg.lucide-save")).toBeVisible()
     await expect(rotateDialog.getByText(/immediately disables its current token for new requests/)).toBeVisible()
     await rotateDialog.getByLabel("Replacement Key Value").fill(replacementToken)
     await rotateDialog.getByRole("button", { name: "Replace key", exact: true }).click()

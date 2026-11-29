@@ -4,7 +4,7 @@ import { initializeAiPersistence, queryLocalRequestLogs } from "../../packages/g
 
 import { listRequestLogs, recordUsageEvent } from "../../packages/gateway-ai/src/server/analytics"
 import { parseRequestLogQuery, requestLogCursor, requestLogLatest, selectRequestLogGroups, type RequestLogQuery } from "../../packages/gateway-ai/src/server/request-logs"
-import { groupRequestLogEvents } from "../../packages/gateway-ai/src/contracts/request-logs"
+import { groupRequestLogEvents, requestLogKeyLabel } from "../../packages/gateway-ai/src/contracts/request-logs"
 import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
 import type { UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
 import { GET } from "../../packages/gateway-ai/src/server/routes/api/admin/request-logs/index"
@@ -17,6 +17,13 @@ process.env.SQLITE_PATH = ":memory:"
 afterAll(closeLocalDatabase)
 const query = { from: "2026-10-14T00:00:00.000Z", to: "2026-10-16T00:00:00.000Z", status: "all", model: "", key: "" } satisfies RequestLogQuery
 const event = (id: string, changes: Partial<UsageEvent> = {}): UsageEvent => ({ id, gatewayKeyId: "key", gatewayModelId: "model", protocol: "openai-chat", startedAt: query.from, completedAt: "2026-10-15T12:00:00.000Z", status: 200, durationMs: 10, inputTokens: 3, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 5, costMicros: 10, pricingConfidence: "exact", usageAvailable: true, ...changes })
+
+test("request key labels use public names without exposing internal IDs", () => {
+  expect(requestLogKeyLabel({ keyName: "Visible key" })).toBe("Visible key")
+  expect(requestLogKeyLabel({ keyName: " ", gatewayKeyId: "deleted-key" })).toBe("Unknown key · deleted-")
+  expect(requestLogKeyLabel({ keyName: null })).toBe("Unknown key")
+  expect(requestLogKeyLabel({ keyName: "Visible key", sharedUsage: { shareId: "s", role: "owner", peerWorkspaceId: "peer", peerWorkspaceName: "Peer", sourceGatewayModelId: "model" } })).toBe("Shared usage · Peer")
+})
 
 test("SQLite and memory paginate whole chains and filter final outcomes without hiding failed attempts", async () => {
   const collection = getSqliteDatabase().collection("history/chains/usageEvents")

@@ -2,7 +2,7 @@ import { HistoryCard } from "./components/provider-repricing-history"
 import { CombosTableSkeleton, modelsDescription, ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
-import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PencilIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
+import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PencilIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
 import { Input } from "@rawroute/ui/input"
 import { IntegrationsView } from "./components/integrations-view"
@@ -87,15 +87,14 @@ function BudgetsSkeleton() {
     </LoadingCard>
     <LoadingCard title={<><WalletCardsIcon className="size-5" />Budgets</>} description="Weekly USD limits for gateway API keys. Existing keys remain unlimited until configured." action={<Button variant="outline" disabled><RefreshCwIcon />Refresh</Button>}>
       <div className="grid gap-3 sm:grid-cols-2">{["Total budget allocated", "Total budget used"].map(title => <div key={title} className="rounded-xl border bg-muted/20 p-4"><div className="text-sm font-medium">{title}</div><Skeleton className="mt-2 h-8 w-28" /><Skeleton className="mt-3 h-4 w-full" /></div>)}</div>
-      <div className="flex flex-wrap items-end gap-3"><Skeleton className="h-8 min-w-0 basis-64 grow" /><Skeleton className="h-8 min-w-0 basis-40 grow" /><Button className="w-full sm:w-auto" disabled><PlusIcon />Create budget</Button></div>
+      <div className="flex flex-wrap items-end gap-3"><Skeleton className="h-8 min-w-0 basis-64 grow" /><Skeleton className="h-8 min-w-0 basis-40 grow" /><Button className="w-full sm:w-auto" disabled><SaveIcon />Create budget</Button></div>
       <Skeleton className="h-8 w-64 max-w-full" />
       <div className="flex flex-col gap-4">
         <div className="rounded-xl border">
           <div className="flex flex-col gap-4 border-b bg-muted/10 p-4 sm:flex-row sm:items-start sm:justify-between"><div><div className="font-medium">Unlimited Mode</div><p className="mt-1 text-sm text-muted-foreground">Activate a temporary budget bypass while keeping expensive models blocked.</p></div><Skeleton className="h-9 w-40 shrink-0" /></div>
           <div className="flex flex-col gap-3 p-4">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between"><div><div className="text-sm font-medium">Excluded models</div><p className="text-xs text-muted-foreground">These models cannot start new requests while Unlimited Mode is active.</p></div><Skeleton className="h-5 w-20 shrink-0" /></div>
-            <Skeleton className="h-8 w-full" />
-            <div className="max-h-80 divide-y overflow-hidden rounded-lg border">{[0, 1, 2].map(key => <div key={key} className="flex items-center gap-3 px-3 py-3"><Skeleton className="size-4 shrink-0" /><div className="flex min-w-0 flex-1 flex-col gap-2"><Skeleton className="h-4 w-40 max-w-full" /><Skeleton className="h-3 w-56 max-w-full" /></div></div>)}</div>
+            <div className="text-sm font-medium">Excluded models</div><Skeleton className="h-5 w-20" /><p className="text-xs text-muted-foreground">Exclude a combo to block its gateway ID, or a local model to block it across combos. Shared members also follow the owner workspace rules.</p>
+            <div className="overflow-hidden rounded-lg border"><div className="p-1 pb-0"><div className="relative flex h-8 items-center rounded-lg border border-input/30 bg-input/30"><SearchIcon className="pointer-events-none absolute left-2 size-4 opacity-50" /><Input disabled aria-label="Search excluded models" placeholder="Search name, ID, or provider..." variant="inline" inset="icon" /></div></div><div className="p-1"><Skeleton className="m-2 h-3 w-24" />{[0, 1, 2].map(key => <div key={key} className="flex items-center gap-3 px-2 py-1.5"><div className="flex min-w-0 flex-1 flex-col gap-2"><Skeleton className="h-4 w-40 max-w-full" /><Skeleton className="h-3 w-56 max-w-full" /></div><Skeleton className="size-4 shrink-0" /></div>)}</div></div>
             <div className="flex flex-col gap-3 rounded-lg border p-3 text-sm sm:flex-row sm:items-center sm:justify-between"><span className="text-muted-foreground">Saved changes apply to new requests immediately. Running requests are not interrupted.</span><Button disabled><SaveIcon />Save exclusions</Button></div>
           </div>
         </div>

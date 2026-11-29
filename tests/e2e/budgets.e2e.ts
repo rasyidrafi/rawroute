@@ -97,7 +97,18 @@ test("Beyond Limits saves selected model exceptions from the budgets page", asyn
   await page.getByRole("tab", { name: "Beyond Limits" }).click()
   await expect(page.getByText("Let selected models continue after a gateway key reaches its budget.")).toBeVisible()
   await page.getByRole("checkbox", { name: "Enabled" }).click()
-  await page.getByRole("tabpanel", { name: "Beyond Limits" }).getByText("Over-limit model", { exact: true }).click()
+  const allowed = page.getByRole("tabpanel", { name: "Beyond Limits" })
+  await expect(allowed.getByRole("group", { name: "Budget test provider" })).toBeVisible()
+  const search = allowed.getByRole("textbox", { name: "Search allowed models" })
+  await search.fill("budget-test/over-limit")
+  const model = allowed.getByRole("checkbox", { name: "Over-limit model" })
+  await model.focus()
+  await page.keyboard.press("Space")
+  await expect(model).toBeChecked()
+  await search.fill("no match")
+  await expect(allowed.getByText("No models match your search")).toBeVisible()
+  await search.fill("")
+  await expect(model).toBeChecked()
   await page.getByRole("button", { name: "Save settings" }).click()
   await expect(page.getByText("Beyond Limits settings saved")).toBeVisible()
 
@@ -111,7 +122,9 @@ test("Beyond Limits saves selected model exceptions from the budgets page", asyn
   await expect(page.getByRole("tabpanel").getByText("0 selected", { exact: true })).toBeVisible()
 
   await page.getByRole("tab", { name: "Unlimited Mode" }).click()
-  await page.getByRole("tabpanel", { name: "Unlimited Mode" }).getByText("Over-limit model", { exact: true }).click()
+  const unlimitedPanel = page.getByRole("tabpanel", { name: "Unlimited Mode" })
+  await unlimitedPanel.getByText("Over-limit model", { exact: true }).click()
+  await expect(unlimitedPanel.getByRole("checkbox", { name: "Over-limit model" })).toBeChecked()
   await page.getByRole("button", { name: "Save exclusions" }).click()
   await expect(page.getByText("Unlimited Mode exclusions saved")).toBeVisible()
   await page.getByRole("button", { name: "Activate" }).click()
@@ -134,4 +147,38 @@ test("Beyond Limits saves selected model exceptions from the budgets page", asyn
   await expect(page.getByRole("tabpanel").getByText("0 selected", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Save exclusions" })).toBeDisabled()
 
+})
+
+test("inline selectors group combos and preserve unavailable selections", async ({ page }) => {
+  await authenticate(page)
+  await page.route("**/api/admin/budgets", async route => {
+    const response = await route.fetch()
+    const data = await response.json()
+    await route.fulfill({ response, json: { ...data,
+      unlimited: { ...data.unlimited, excludedModelIds: ["removed-model"] },
+      modelOptions: [
+        { id: "provider/model", name: "Long model name", provider: "Provider", kind: "model", available: true, members: [] },
+        { id: "combo", name: "My combo", provider: "Combo", kind: "combo", available: true, members: ["provider/model", "other/model"] },
+        { id: "disabled", name: "Disabled model", provider: "Provider", kind: "model", available: false, members: [] },
+      ],
+    } })
+  })
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.goto("/dashboard/ai/budgets")
+  const panel = page.getByRole("tabpanel", { name: "Unlimited Mode" })
+  await expect(panel.getByRole("group", { name: "Provider", exact: true })).toContainText("Long model name")
+  await expect(panel.getByRole("group", { name: "Aliases & combos" })).toContainText("Members: provider/model → other/model")
+  await expect(panel.getByRole("group", { name: "Unavailable" })).toContainText("removed-model")
+  await expect(panel.getByRole("checkbox", { name: "removed-model" })).toBeChecked()
+  await expect(panel.getByText("Disabled model")).toHaveCount(0)
+  await panel.getByRole("textbox", { name: "Search excluded models" }).fill("other/model")
+  await expect(panel.getByRole("checkbox", { name: "My combo" })).toBeVisible()
+  await panel.getByRole("checkbox", { name: "My combo" }).check()
+  await panel.getByRole("textbox", { name: "Search excluded models" }).clear()
+  await panel.getByRole("checkbox", { name: "removed-model" }).click()
+  await expect(panel.getByRole("checkbox", { name: "removed-model" })).toHaveCount(0)
+  await expect(panel.getByText("1 selected")).toBeVisible()
+  await panel.getByRole("button", { name: "Clear all" }).click()
+  await expect(panel.getByText("0 selected")).toBeVisible()
+  await expectNoCardOverflow(page)
 })

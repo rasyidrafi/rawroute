@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "react-router"
-import { ArrowLeftIcon, CheckIcon, RefreshCwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
+import { ArrowLeftIcon, RefreshCwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "./alert-dialog"
 import { Button } from "./button"
@@ -10,8 +10,8 @@ import { LoadingSpinner } from "./loading-spinner"
 import { EmptyState, type EmptyStateProps } from "./empty-state"
 import { TableCell, TableRow } from "./table"
 
-export function FormSubmitButton({ pending, disabled, idleLabel, pendingLabel, save }: { pending: boolean; disabled?: boolean; idleLabel: string; pendingLabel: string; save?: boolean }) {
-  return <Button aria-busy={pending} disabled={pending || disabled} type="submit">{pending ? <LoadingSpinner /> : save ? <SaveIcon /> : <CheckIcon />}{pending ? pendingLabel : idleLabel}</Button>
+export function FormSubmitButton({ pending, disabled, idleLabel, pendingLabel }: { pending: boolean; disabled?: boolean; idleLabel: string; pendingLabel: string }) {
+  return <Button aria-busy={pending} disabled={pending || disabled} type="submit">{pending ? <LoadingSpinner /> : <SaveIcon />}{pending ? pendingLabel : idleLabel}</Button>
 }
 
 export function FormField({ label, children }: { label: string; children: ReactNode }) {
