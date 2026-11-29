@@ -5,9 +5,11 @@ import { BracesIcon, ChevronDownIcon } from "lucide-react"
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
 import { Switch } from "@rawroute/ui/switch"
 import { Input } from "@rawroute/ui/input"
+import { Badge } from "@rawroute/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
 import { Textarea } from "@rawroute/ui/textarea"
 import { supportedProviderAuthTypes } from "../../contracts/provider-capabilities"
+import { detectKnownProvider } from "../../contracts/provider-detection"
 import type { AuthType, Protocol, Provider } from "../../contracts/domain"
 import { protocolLabels } from "../../contracts/domain"
 
@@ -33,6 +35,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
   const [supportPromptCacheKey, setSupportPromptCacheKey] = useState(provider?.supportPromptCacheKey === true)
   const [reasoningSummaries, setReasoningSummaries] = useState(provider?.reasoningSummaries === true)
   const authOptions = supportedProviderAuthTypes()
+  const detectedProvider = detectKnownProvider(baseUrl)
 
   function setProtocolAndAuth(nextProtocol: Protocol) {
     setProtocol(nextProtocol)
@@ -94,7 +97,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
             </Select>
           </FormField>
         </div>
-        <FormField label="Base URL"><Input name="baseUrl" value={baseUrl} onChange={(event) => setBaseUrlAndAuth(event.target.value)} type="url" placeholder={protocol === "anthropic-messages" ? "https://api.anthropic.com" : "https://api.openai.com/v1"} required /></FormField>
+        <FormField label="Base URL"><div className="flex min-w-0 items-center rounded-lg border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"><Input variant="inline" name="baseUrl" value={baseUrl} onChange={(event) => setBaseUrlAndAuth(event.target.value)} type="url" placeholder={protocol === "anthropic-messages" ? "https://api.anthropic.com" : "https://api.openai.com/v1"} required /><span aria-live="polite" className="mr-2 shrink-0">{detectedProvider && <Badge variant="secondary">{detectedProvider.name} detected</Badge>}</span></div></FormField>
         <FormField label="Authentication">
           <Select value={authType} onValueChange={(value) => { if (value) setAuthType(value as AuthType) }} itemToStringLabel={(value) => authLabels[value as AuthType] || String(value)}>
             <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
