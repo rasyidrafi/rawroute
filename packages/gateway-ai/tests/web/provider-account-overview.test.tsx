@@ -65,3 +65,16 @@ test("quota progressbar exposes used percent and reset", () => {
   expect(markup).toContain('aria-valuenow="25"')
   expect(markup).toContain("Resets")
 })
+
+test("percentage-only windows use full width and authoritative statuses", () => {
+  const markup = renderToStaticMarkup(<ProviderAccountOverview refreshing account={{ windows: [
+    { label: "Pass", percent: 100 },
+    { label: "Free models", percent: 20, status: "disabled" },
+  ] }} />)
+  expect(markup).toContain("md:grid-cols-2")
+  expect(markup).not.toContain("xl:grid-cols-[1fr_2fr]")
+  expect(markup).toContain("Free models disabled")
+  expect(markup).not.toContain("Allowance exhausted")
+  expect(markup).not.toContain("Requests")
+  expect(markup).toContain('aria-busy="true"')
+})

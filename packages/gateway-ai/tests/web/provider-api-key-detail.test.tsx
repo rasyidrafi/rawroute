@@ -10,9 +10,8 @@ test("detail page links are built from owner metadata per provider and key", () 
 
 test("route loading skeleton matches the account layout", () => {
   const markup = renderToStaticMarkup(<AiContentSkeleton variant="provider-key-detail" />)
-  expect(markup).toContain("Available balance")
+  expect(markup).toContain("Account overview")
   expect(markup).toContain("Plan limits")
-  expect(markup).toContain("Usage")
   expect(markup).toContain('aria-busy="true"')
   expect(markup).not.toContain("Preview data")
   expect(markup).not.toContain("Indie")

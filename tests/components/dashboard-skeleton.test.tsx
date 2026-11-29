@@ -12,7 +12,7 @@ for (const [path, heading] of [
   ["/dashboard/settings", "Admin password"],
   ["/dashboard/system-logs", "System Logs"],
   ["/dashboard/ai/codex-providers", "Usage Limits"],
-  ["/dashboard/ai/providers/provider/api-keys/key", "Available balance"],
+  ["/dashboard/ai/providers/provider/api-keys/key", "Account overview"],
   ["/dashboard/ai/budgets", "Budget reset"],
   ["/dashboard/tools/overview", "Executor integration"],
   ["/dashboard/storage/connections", "Capability checks"],
@@ -32,7 +32,6 @@ for (const [path, heading] of [
     if (path === "/dashboard/ai/providers/provider/api-keys/key") {
       expect(markup).toContain('data-variant="provider-key-detail"')
       expect(markup).toContain("Plan limits")
-      expect(markup).toContain("Usage")
       expect(markup).not.toContain("Preview data")
       expect(markup).not.toContain("Indie")
       expect(markup).not.toContain("Rp 5")

@@ -10,10 +10,11 @@ export interface ProviderAccountUsageWindow {
 
 export interface ProviderAccountQuotaWindow {
   label: string
-  used: string
-  limit: string
+  used?: string
+  limit?: string
   percent: number
   resets?: string
+  status?: "exhausted" | "disabled" | "not-started"
 }
 
 export type ProviderAccountSection = "balance" | "quota" | "usage"

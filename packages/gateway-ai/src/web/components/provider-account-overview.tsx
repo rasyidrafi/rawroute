@@ -22,7 +22,7 @@ export function ProviderAccountOverview({ account, fetchedAt, sectionErrors = []
       {fetchedAt && <span className="text-xs text-muted-foreground">Fetched {formatAppDateTime(fetchedAt)}</span>}
     </div>
     {!!failed.length && <Alert variant="destructive"><AlertDescription>{failed.map((error) => sectionLabel(error.section)).join(", ")} unavailable.</AlertDescription></Alert>}
-    <div className="grid gap-4 xl:grid-cols-[1fr_2fr]">
+    <div className={account.windows?.length && (account.available !== undefined || account.balance !== undefined || account.reserved !== undefined) ? "grid gap-4 xl:grid-cols-[1fr_2fr]" : "grid gap-4"}>
       <BalanceCard account={account} refreshing={refreshing} />
       <QuotaCard account={account} refreshing={refreshing} />
     </div>
@@ -60,7 +60,7 @@ function QuotaCard({ account, refreshing }: { account: ProviderAccount; refreshi
     <RefreshScrim refreshing={refreshing} />
     <CardHeader><CardTitle>Plan limits</CardTitle></CardHeader>
     <CardContent>
-      <div className="grid gap-5 md:grid-cols-3">
+      <div className={account.windows.length === 1 ? "grid gap-5" : account.windows.length === 2 ? "grid gap-5 md:grid-cols-2" : "grid gap-5 md:grid-cols-3"}>
         {account.windows.map(window => <div key={window.label} className="min-w-0">
           <div className="flex items-center justify-between gap-2 text-sm">
             <span className="font-medium">{window.label}</span>
@@ -69,7 +69,8 @@ function QuotaCard({ account, refreshing }: { account: ProviderAccount; refreshi
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${window.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.percent}>
             <div className="h-full rounded-full bg-primary w-(--progress)" style={{ "--progress": `${window.percent}%` } as CSSProperties} />
           </div>
-          <p className="mt-3 text-sm font-medium">{window.used} <span className="font-normal text-muted-foreground">/ {window.limit}</span></p>
+          {window.used !== undefined && window.limit !== undefined && <p className="mt-3 text-sm font-medium">{window.used} <span className="font-normal text-muted-foreground">/ {window.limit}</span></p>}
+          {window.status && <p className="mt-3 text-sm text-muted-foreground">{window.status === "disabled" ? "Free models disabled" : window.status === "exhausted" ? "Allowance exhausted" : "Window not started"}</p>}
           {window.resets && <p className="mt-1 text-xs text-muted-foreground">Resets {formatAppDateTime(window.resets)}</p>}
         </div>)}
       </div>

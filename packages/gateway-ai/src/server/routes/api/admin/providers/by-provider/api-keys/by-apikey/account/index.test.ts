@@ -4,7 +4,7 @@ import { DEFAULT_WORKSPACE_ID } from "@rawroute/platform/contracts/workspace"
 import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { upsertProvider, upsertProviderApiKey, deleteProvider, deleteProviderApiKey, _resetMemoryBackend } from "../../../../../../../../store"
-import { setKenariFetchForTests } from "../../../../../../../../provider-account"
+import { setKenariFetchForTests, setTokenHarborFetchForTests } from "../../../../../../../../provider-account"
 import { GET } from "./index"
 
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
@@ -33,6 +33,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   setKenariFetchForTests(undefined)
+  setTokenHarborFetchForTests(undefined)
   await closeLocalDatabase()
   await closeLocalCache()
 })
@@ -274,4 +275,77 @@ test("deletion during upstream wait does not abort the already-dispatched read",
     expect(body.account.available).toBe("Rp 2")
   })
   resolvers.forEach((resolve) => resolve())
+})
+
+
+test("Token Harbor starts one selected-key account read inside a SQLite snapshot and awaits outside the queue", async () => {
+  await closeLocalDatabase()
+  Object.assign(process.env, { STORAGE_BACKEND: "sqlite", SQLITE_PATH: ":memory:" })
+  let release: (() => void) | undefined
+  let started: (() => void) | undefined
+  const ready = new Promise<void>(resolve => { started = resolve })
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const calls: string[] = []
+  setTokenHarborFetchForTests((async (_url, init) => {
+    calls.push(new Headers(init?.headers).get("authorization") ?? "")
+    started?.()
+    await hold
+    return Response.json({ on_plan: false, plan_name: null, plan_used_pct: 0, plan_exhausted: false, used_pct: 5, exhausted: false, models_enabled: true, activated: true, reset_at: null })
+  }) as typeof fetch)
+  await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({ name: "Harbor", prefix: "harbor", baseUrl: "https://tokenharbor.ai", protocol: "anthropic-messages", authType: "x-api-key", headers: {}, enabled: true })
+    const apiKey = await upsertProviderApiKey(provider.id, { name: "selected", key: "harbor-test-secret" })
+    const pending = GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
+    await ready
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        deleteProviderApiKey(provider.id, apiKey.id),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("SQLite write blocked by upstream request")), 2000) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      release?.()
+    }
+    const response = await pending
+    const text = await response.text()
+    expect(text).not.toContain("harbor-test-secret")
+    expect(JSON.parse(text).account.windows[0].percent).toBe(5)
+    expect(calls).toEqual(["Bearer harbor-test-secret"])
+  })
+})
+
+test("ineligible Token Harbor configurations make no outbound account calls", async () => {
+  let calls = 0
+  setTokenHarborFetchForTests((async () => { calls++; throw new Error("unexpected call") }) as unknown as typeof fetch)
+  await runInWorkspace(workspace, async () => {
+    for (const [index, baseUrl, protocol, authType] of [
+      [0, "https://api.tokenharbor.ai/v1", "openai-chat", "bearer"],
+      [1, "https://tokenharbor.ai/v1?redirect=evil", "openai-chat", "bearer"],
+      [2, "https://tokenharbor.ai/v1", "openai-chat", "x-api-key"],
+      [3, "https://tokenharbor.ai/v2", "anthropic-messages", "bearer"],
+    ] as const) {
+      const provider = await upsertProvider({ name: `Ineligible ${index}`, prefix: `ineligible-harbor-${index}`, baseUrl, protocol, authType, headers: {}, enabled: true })
+      const apiKey = await upsertProviderApiKey(provider.id, { name: "key", key: "synthetic-key" })
+      const response = await GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
+      expect((await response.json()).status).toBe("unsupported")
+    }
+  })
+  expect(calls).toBe(0)
+})
+
+test("Token Harbor upstream rejection returns a sanitized dashboard error state", async () => {
+  setTokenHarborFetchForTests((async () => Response.json({ error: "email_verification_required", message: "synthetic-key" }, { status: 403 })) as unknown as typeof fetch)
+  await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({ name: "Harbor", prefix: "harbor-rejected", baseUrl: "https://tokenharbor.ai/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true })
+    const apiKey = await upsertProviderApiKey(provider.id, { name: "key", key: "synthetic-key" })
+    const response = await GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).not.toContain("synthetic-key")
+    const body = JSON.parse(text)
+    expect(body.status).toBe("error")
+    expect(body.message).toContain("Verify the account email")
+    expect(body.account).toBeUndefined()
+  })
 })

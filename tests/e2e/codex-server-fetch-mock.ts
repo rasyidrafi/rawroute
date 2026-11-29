@@ -1,4 +1,5 @@
 const realFetch = globalThis.fetch.bind(globalThis)
+let tokenHarborCalls = 0
 
 function fakeIdToken() {
   const payload = Buffer.from(JSON.stringify({
@@ -39,6 +40,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (url.pathname === "/backend-api/wham/rate-limit-reset-credits/consume" && method === "POST") {
       return Response.json({ ok: true })
     }
+  }
+
+  if (url.origin === "https://tokenharbor.ai" && url.pathname === "/api/cli/free-tier" && method === "GET") {
+    const auth = new Headers(init?.headers).get("authorization")
+    if (auth !== "Bearer harbor-browser-test") return Response.json({ error: "unauthorized" }, { status: 401 })
+    tokenHarborCalls++
+    if (tokenHarborCalls === 2) return Response.json({ error: "email_verification_required", message: "Verify email" }, { status: 403 })
+    return Response.json({ on_plan: false, plan_name: null, plan_used_pct: 0, plan_exhausted: false, used_pct: 100, exhausted: false, models_enabled: true, activated: true, reset_at: null })
   }
 
   if (url.origin === "https://kenari.id") {

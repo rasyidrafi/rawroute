@@ -2,6 +2,7 @@
 // the user-editable provider name and of individual endpoint URLs.
 const knownProviders = [
   { id: "kenari", name: "Kenari", hostnames: ["kenari.id"] },
+  { id: "tokenharbor", name: "Token Harbor", hostnames: ["tokenharbor.ai"] },
 ] as const
 
 export type KnownProvider = (typeof knownProviders)[number]
@@ -32,6 +33,18 @@ export function isVerifiedKenariOrigin(baseUrl: string): boolean {
   }
 }
 
-export function supportsProviderAccount(provider: { authType: string; baseUrl: string; prefix: string }): boolean {
-  return provider.authType === "bearer" && detectKnownProvider(provider.baseUrl)?.id === "kenari" && isVerifiedKenariOrigin(provider.baseUrl) && provider.prefix !== "codex"
+export function isVerifiedTokenHarborOrigin(provider: { authType: string; baseUrl: string; protocol: string }): boolean {
+  try {
+    const url = new URL(provider.baseUrl)
+    if (url.protocol !== "https:" || url.hostname !== "tokenharbor.ai" || url.username || url.password || url.port || url.search || url.hash) return false
+    if (provider.protocol === "anthropic-messages") return url.pathname === "/" && (provider.authType === "bearer" || provider.authType === "x-api-key")
+    return (provider.protocol === "openai-chat" || provider.protocol === "openai-responses") && url.pathname === "/v1" && provider.authType === "bearer"
+  } catch {
+    return false
+  }
+}
+
+export function supportsProviderAccount(provider: { authType: string; baseUrl: string; prefix: string; protocol: string }): boolean {
+  if (provider.prefix === "codex") return false
+  return (provider.authType === "bearer" && isVerifiedKenariOrigin(provider.baseUrl)) || isVerifiedTokenHarborOrigin(provider)
 }

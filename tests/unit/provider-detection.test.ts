@@ -25,3 +25,21 @@ test("verifies the exact canonical Kenari origin before account reads", () => {
     expect(isVerifiedKenariOrigin(url)).toBe(false)
   }
 })
+
+test("Token Harbor detection is broad but account eligibility follows saved configurations", async () => {
+  const { supportsProviderAccount } = await import("../../packages/gateway-ai/src/contracts/provider-detection")
+  const { normalizeProviderBaseUrl } = await import("../../packages/gateway-ai/src/contracts/provider-capabilities")
+  expect(detectKnownProvider("https://api.tokenharbor.ai/v1")?.id).toBe("tokenharbor")
+  const provider = { prefix: "harbor", authType: "bearer", protocol: "openai-chat", baseUrl: "https://tokenharbor.ai/v1" }
+  expect(supportsProviderAccount(provider)).toBe(true)
+  for (const authType of ["bearer", "x-api-key"]) {
+    for (const input of ["https://tokenharbor.ai", "https://tokenharbor.ai/v1"]) {
+      expect(supportsProviderAccount({ ...provider, protocol: "anthropic-messages", authType, baseUrl: normalizeProviderBaseUrl("anthropic-messages", input) })).toBe(true)
+    }
+  }
+  for (const baseUrl of ["http://tokenharbor.ai/v1", "https://api.tokenharbor.ai/v1", "https://tokenharbor.ai:8443/v1", "https://user@tokenharbor.ai/v1", "https://tokenharbor.ai/v1?x=1", "https://tokenharbor.ai/v2"]) {
+    expect(supportsProviderAccount({ ...provider, baseUrl })).toBe(false)
+  }
+  expect(supportsProviderAccount({ ...provider, authType: "x-api-key" })).toBe(false)
+  expect(supportsProviderAccount({ ...provider, prefix: "codex" })).toBe(false)
+})

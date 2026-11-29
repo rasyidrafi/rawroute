@@ -202,3 +202,49 @@ test("provider API key account page stays usable at mobile width", async ({ page
   await page.getByRole("button", { name: "Refresh" }).click()
   await expect(page.getByRole("heading", { name: "Mobile key" })).toBeVisible()
 })
+
+test("percentage-only account refresh handles upstream rejection and transient dashboard errors", async ({ page }) => {
+  const headers = { "x-rawroute-workspace-id": "default" }
+  const created = await page.request.post("/api/admin/providers", { headers, data: { provider: { name: "Token Harbor", prefix: `harbor-${Date.now()}`, baseUrl: "https://tokenharbor.ai/v1", protocol: "anthropic-messages", authType: "x-api-key" } } })
+  expect(created.ok()).toBe(true)
+  const { providerId } = await created.json()
+  const key = await page.request.post(`/api/admin/providers/${providerId}/api-keys`, { headers, data: { providerApiKey: { name: "Harbor key", key: "harbor-browser-test" } } })
+  expect(key.ok()).toBe(true)
+  const apiKeys = (await (await page.request.get(`/api/admin/providers/${providerId}`, { headers })).json()).apiKeys
+  const keyId = apiKeys[0].id
+  const pattern = `**/api/admin/providers/${providerId}/api-keys/${keyId}/account`
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/dashboard/ai/providers/${providerId}/api-keys/${keyId}`)
+  await expect(page.getByText("100% used")).toBeVisible()
+  await expect(page.getByText("Allowance exhausted")).toHaveCount(0)
+  await expect(page.getByText("Available balance")).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+
+  let release: (() => void) | undefined
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(pattern, async route => { await held; await route.continue() })
+  await page.getByRole("button", { name: "Refresh", exact: true }).click()
+  await expect(page.getByText("Refreshing data...", { exact: true })).toHaveCount(1)
+  await expect(page.getByText("100% used")).toBeVisible()
+  const result = page.waitForResponse(response => response.url().endsWith(`/api-keys/${keyId}/account`))
+  release?.()
+  expect((await result).status()).toBe(200)
+  expect((await (await result).json()).status).toBe("error")
+  await expect(page.getByText("100% used")).toHaveCount(0)
+  await expect(page.getByText("Token Harbor denied access. Verify the account email and try again.")).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Harbor key" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Back to provider" })).toBeVisible()
+  await page.unroute(pattern)
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click()
+  await expect(page.getByText("100% used")).toBeVisible()
+  await page.route(pattern, route => route.fulfill({ status: 503, json: { error: { message: "Temporary failure" } } }))
+  await page.getByRole("button", { name: "Refresh", exact: true }).click()
+  await expect(page.getByText("Account refresh failed. Try again.")).toBeVisible()
+  await expect(page.getByText("100% used")).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: "Harbor key" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Back to provider" })).toBeVisible()
+  await page.unroute(pattern)
+  await page.getByRole("button", { name: "Refresh", exact: true }).click()
+  await expect(page.getByText("100% used")).toBeVisible()
+})

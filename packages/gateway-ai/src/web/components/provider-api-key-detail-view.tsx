@@ -51,8 +51,7 @@ export function ProviderApiKeyDetailContent({ workspaceId, providerId, apiKeyId 
   if (data === undefined) return <LoadError title="Account unavailable" error={error instanceof Error ? error : new Error("Unable to read account data.")} retrying={busy} onRetry={() => void refresh()} />
   return <DashboardPage>
     <ApiKeyHeading providerId={providerId} title={data.apiKey.name} refreshing={busy} onRefresh={refresh} />
-    {!!error && <Alert variant="destructive"><AlertDescription>Account refresh failed. Showing the last loaded data.</AlertDescription></Alert>}
-    <AccountBody data={data} refreshing={refreshing} />
+    {error ? <Alert variant="destructive"><AlertDescription>Account refresh failed. Try again.</AlertDescription></Alert> : <AccountBody data={data} refreshing={refreshing} />}
   </DashboardPage>
 }
 

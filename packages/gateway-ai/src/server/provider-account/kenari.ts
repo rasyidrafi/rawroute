@@ -22,12 +22,7 @@ type TransportResult =
   | { ok: true; json: unknown; contentType?: string }
   | { ok: false; status: number; code?: KenariCode }
 
-export interface KenariAccountResult {
-  account: ProviderAccount
-  sections: Record<"balance" | "quota" | "usage", ProviderAccountSectionStatus>
-  sectionErrors: ProviderAccountSectionError[]
-  partial: boolean
-}
+type KenariAccountResult = import("./index").ProviderAccountResult
 
 export class KenariError extends Error {
   constructor(message: string, readonly status: number) {
