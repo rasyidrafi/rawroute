@@ -181,7 +181,7 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
         </SortableContext>
       </DndContext>
     </div>
-    <DialogFooter><FormSubmitButton pending={pending} disabled={!members.length || members.some((member) => Boolean(payloadErrors[member.modelId]))} idleLabel={combo?.id ? "Save changes" : "Add combo"} pendingLabel="Testing and saving..." /></DialogFooter>
+    <DialogFooter><FormSubmitButton save={Boolean(combo?.id)} pending={pending} disabled={!members.length || members.some((member) => Boolean(payloadErrors[member.modelId]))} idleLabel={combo?.id ? "Save changes" : "Add combo"} pendingLabel="Testing and saving..." /></DialogFooter>
   </form>
 }
 
