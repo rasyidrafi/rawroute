@@ -1,5 +1,5 @@
 import "../../apps/console/src/server/composition"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -10,14 +10,24 @@ import { createWorkspace } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { aiServer } from "../../packages/gateway-ai/src/server/integration"
 import { admitGatewayExecution, resumeGatewayExecutions } from "../../packages/gateway-ai/src/server/gateway/admission"
-import { listUsageEvents, recordUsageEvent, resetAnalyticsForTests } from "../../packages/gateway-ai/src/server/analytics"
+import { getBudgetRows, listUsageEvents, recordUsageEvent, repriceExactUsageEvent, resetAnalyticsForTests, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
 import { getPricingJob, saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
-import { upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
+import { createApiKey, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
+import { POST as proxyRequest } from "../../packages/gateway-ai/src/server/routes/v1/proxy"
 import type { UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
 
 const environment = { ...process.env }
 let directory = ""
+let file: string
 let started = false
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "repricing-lifecycle-"))
+  file = join(directory, "test.sqlite")
+  process.env.SQLITE_PATH = file
+  process.env.STORAGE_BACKEND = "sqlite"
+  process.env.NODE_ENV = "test"
+  process.env.TIMEZONE = "UTC"
+})
 afterEach(async () => {
   await drainBackgroundTasks()
   if (started) await aiServer.stop()
@@ -30,12 +40,6 @@ afterEach(async () => {
 })
 
 test("AI startup resumes an interrupted persisted repricing job and shutdown drains it", async () => {
-  directory = mkdtempSync(join(tmpdir(), "repricing-lifecycle-"))
-  const file = join(directory, "test.sqlite")
-  process.env.SQLITE_PATH = file
-  process.env.STORAGE_BACKEND = "sqlite"
-  process.env.NODE_ENV = "test"
-  process.env.TIMEZONE = "UTC"
   const workspace = await createWorkspace("Repricing recovery")
   const { model, version } = await runInWorkspace(workspace, async () => {
     const provider = await upsertProvider({ name: "Synthetic", prefix: "synthetic", baseUrl: "https://offline.invalid", protocol: "openai-chat", authType: "none", headers: {}, enabled: true })
@@ -75,4 +79,49 @@ test("AI startup resumes an interrupted persisted repricing job and shutdown dra
     const buckets = db.query<{ requests: number; costMicros: number }, [string]>("SELECT requests, costMicros FROM usage_buckets WHERE workspaceId = ? ORDER BY granularity").all(workspace.id)
     expect(buckets).toEqual([{ requests: 2, costMicros: 28 }, { requests: 2, costMicros: 28 }])
   } finally { db.close() }
+})
+
+test("converted request tier and budget spend survive SQLite reopen and repricing", async () => {
+  const workspace = await createWorkspace("Converted request pricing")
+  const rates = { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
+  const { model, version, key } = await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({ name: "Anthropic", prefix: "anthropic", baseUrl: "https://offline.invalid", protocol: "anthropic-messages", authType: "none", enabled: true })
+    const model = await upsertModel(provider.id, { name: "Claude", gatewayModelId: "anthropic/claude", upstreamModel: "claude", enabled: true })
+    const version = await saveModelPricingVersion({ modelId: model.id, rates, contextTiers: [], serviceTiers: [] })
+    const key = await createApiKey("Chat key")
+    await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1000, enabled: true })
+    return { model, version, key }
+  })
+  const fetchTarget: { fetch: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch> } = globalThis
+  const upstream = spyOn(fetchTarget, "fetch").mockImplementation(async () => Response.json({
+    id: "msg_1", type: "message", role: "assistant", model: "claude", content: [], stop_reason: "end_turn",
+    usage: { input_tokens: 2, output_tokens: 1, speed: "standard" },
+  }))
+  try {
+    const response = await proxyRequest(new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: model.gatewayModelId, messages: [{ role: "user", content: "Hello" }], max_tokens: 16, service_tier: "priority" }),
+    }))
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(upstream).toHaveBeenCalledTimes(1)
+  } finally {
+    upstream.mockRestore()
+  }
+
+  await closeLocalDatabase()
+  resetAnalyticsForTests()
+  await runInWorkspace(workspace, async () => {
+    const to = new Date(Date.now() + 60_000).toISOString()
+    const metadata = { protocolConverted: true, requestedServiceTier: "priority", sentServiceTier: "auto", effectiveServiceTier: "default", costMicros: 3 }
+    const events = await listUsageEvents(undefined, to)
+    expect(events).toMatchObject([{ ...metadata, pricingVersionId: version.id }])
+    expect((await getBudgetRows()).find(row => row.apiKeyId === key.id)?.spentMicros).toBe(3)
+
+    const replacement = await saveModelPricingVersion({ modelId: model.id, rates: { ...rates, outputMicrosPerMillion: 4_000_000 }, contextTiers: [], serviceTiers: [] })
+    expect(await repriceExactUsageEvent({ eventId: events[0]!.id, modelId: model.id, versionId: replacement.id })).toBe("updated")
+    expect(await listUsageEvents(undefined, to)).toMatchObject([{ ...metadata, costMicros: 6, pricingVersionId: replacement.id }])
+    expect((await getBudgetRows()).find(row => row.apiKeyId === key.id)?.spentMicros).toBe(6)
+  })
 })

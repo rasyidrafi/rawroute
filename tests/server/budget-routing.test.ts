@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { testsInWorkspace } from "../helpers/workspace-test"
 const workspaceTest = testsInWorkspace("default")
 import { _resetMemoryBackend, createApiKey, upsertAlias, upsertCombo, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
-import { getBudgetRequestState, getBudgetRows, listRequestLogs, recordGatewayUsage, resetAnalyticsForTests, setBudgetBeyondLimitsSettings, setBudgetBypassEnabled, setBudgetUnlimitedSettings, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
+import { getBudgetRequestState, getBudgetRows, listRequestLogs, recordGatewayUsage, repriceExactUsageEvent, resetAnalyticsForTests, setBudgetBeyondLimitsSettings, setBudgetBypassEnabled, setBudgetUnlimitedSettings, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
 import { proxyGatewayRequest } from "../../packages/gateway-ai/src/server/gateway/gateway"
 import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { createWorkspace, listWorkspaces, resetWorkspacesForTests } from "../../packages/platform/src/server/runtime"
@@ -150,6 +150,45 @@ test("turning owner Unlimited Mode off does not interrupt an admitted shared str
 })
 
 const logQuery = () => ({ from: "2020-01-01T00:00:00.000Z", to: new Date(Date.now() + 60_000).toISOString(), status: "all" as const, model: "", key: "" })
+
+for (const stream of [false, true]) {
+  workspaceTest(`settles converted Chat requests at Anthropic standard rates (stream=${stream})`, async () => {
+    const provider = await upsertProvider({ name: "Anthropic", prefix: "anthropic", baseUrl: "https://anthropic.test", protocol: "anthropic-messages", authType: "none", enabled: true })
+    const model = await upsertModel(provider.id, { name: "Claude", gatewayModelId: "anthropic/claude", upstreamModel: "claude", enabled: true })
+    const version = await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
+    const key = await createApiKey("Chat key")
+    await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1000, enabled: true })
+    const message = { id: "msg_1", type: "message", role: "assistant", model: "claude", content: [], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 1, speed: "standard" } }
+    upstream.mockImplementation(async () => {
+      if (!stream) return Response.json(message)
+      const events = [
+        { type: "message_start", message: { ...message, stop_reason: null, usage: { input_tokens: 2, output_tokens: 0 } } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1, speed: "standard" } },
+        { type: "message_stop" },
+      ]
+      return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } })
+    })
+    const response = await proxyGatewayRequest(new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: model.gatewayModelId, messages: [{ role: "user", content: "Hello" }], max_tokens: 16, service_tier: "priority", stream }),
+    }))
+    expect(response.status).toBe(200)
+    await response.text()
+    await drainBackgroundTasks()
+    const forwarded = JSON.parse(String(upstream.mock.calls[0]?.[1]?.body))
+    expect(forwarded).not.toHaveProperty("service_tier")
+    expect(forwarded).not.toHaveProperty("speed")
+    const metadata = { protocolConverted: true, requestedServiceTier: "priority", sentServiceTier: "auto", effectiveServiceTier: "default", costMicros: 3 }
+    const { events } = await listRequestLogs(logQuery())
+    expect(events).toMatchObject([metadata])
+    expect((await getBudgetRows()).find(row => row.apiKeyId === key.id)?.spentMicros).toBe(3)
+
+    await repriceExactUsageEvent({ eventId: events[0]!.id, modelId: model.id, versionId: version.id })
+    expect((await listRequestLogs(logQuery())).events).toMatchObject([{ ...metadata, pricingVersionId: version.id }])
+    expect((await getBudgetRows()).find(row => row.apiKeyId === key.id)?.spentMicros).toBe(3)
+  })
+}
 
 workspaceTest("no-auth streaming accounting follows byte progress and settles after five minutes", async () => {
   const model = await pricedModel("progress")

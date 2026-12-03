@@ -38,3 +38,10 @@ test("requested-tier fallback keeps the upstream report and assumed evidence in 
   expect(markup).toContain("served: default; evidence: assumed; pricing: assumed")
   expect(markup).toContain("source: user payload")
 })
+
+test("converted requests display the provider tier while preserving the original request in the tooltip", () => {
+  const markup = renderToStaticMarkup(<ServiceTierField event={{ protocolConverted: true, requestedServiceTier: "priority", sentServiceTier: "auto", effectiveServiceTier: "default", pricingConfidence: "assumed" }} />)
+  expect(markup).toContain(">Standard</span>")
+  expect(markup).toContain("Requested: priority; sent by gateway: auto; served: default; evidence: confirmed")
+  expect(markup).toContain("source: upstream response")
+})

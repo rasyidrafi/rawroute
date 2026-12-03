@@ -56,6 +56,7 @@ export async function GET(request: Request, { keyId }: { keyId: string }) {
             durationMs: event.durationMs,
             completedAt: event.completedAt,
             ...normalizeRequestLogMetadata(event),
+            ...(event.protocolConverted ? { protocolConverted: true } : {}),
             keyName,
             modelName: event.routing?.modelName || modelLabels.get(event.gatewayModelId) || null,
           })),

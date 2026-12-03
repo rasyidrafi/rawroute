@@ -1,7 +1,7 @@
 import type { PricingServiceTier, Protocol } from "./domain"
 
 export type ServiceTierProfile = "openai" | "anthropic"
-export type ServiceTierContext = { requestedServiceTier?: string; sentServiceTier?: string; effectiveServiceTier?: string }
+export type ServiceTierContext = { protocolConverted?: boolean; requestedServiceTier?: string; sentServiceTier?: string; effectiveServiceTier?: string }
 
 /** Keep provider tier identifiers, not UI mode names, as the accounting key. */
 export function normalizeServiceTier(value: unknown): string | undefined {
@@ -34,14 +34,14 @@ export function applyServiceTierOverride(payload: Record<string, unknown>, tier:
   return next
 }
 
-/** A Standard response does not cancel an explicit non-Standard client tier. */
+/** A Standard response does not cancel an explicit non-Standard request to the provider. */
 export function selectServiceTier(context: ServiceTierContext) {
-  const requested = normalizeServiceTier(context.requestedServiceTier)
   const sent = normalizeServiceTier(context.sentServiceTier)
+  const requested = context.protocolConverted ? sent : normalizeServiceTier(context.requestedServiceTier)
   const reported = normalizeServiceTier(context.effectiveServiceTier)
   const effective = reported === "auto" ? undefined : reported
   if ((effective === "default" || effective === "standard") && requested && !["default", "standard", "auto"].includes(requested)) {
-    return { tier: requested, source: "user payload" as const }
+    return { tier: requested, source: context.protocolConverted ? "gateway payload" as const : "user payload" as const }
   }
   if (effective) return { tier: effective, source: "upstream response" as const }
   if (sent) return { tier: sent, source: "gateway payload" as const }

@@ -205,8 +205,8 @@ test("combo Fast override follows each member protocol and drives tier accountin
       : Response.json({ id: "resp", object: "response", status: "completed", model: "a", output: [], usage: { input_tokens: 1, output_tokens: 1, service_tier: "priority" } })
   }))
   for (const [providerProtocol, modelId, body] of [
-    ["openai-responses", "p/a", { model: "combo", input: "hello", service_tier: "flex" }],
-    ["anthropic-messages", "p/b", { model: "combo", input: "hello", service_tier: "flex" }],
+    ["openai-responses", "p/a", { model: "combo", input: "hello", store: false, service_tier: "flex" }],
+    ["anthropic-messages", "p/b", { model: "combo", input: "hello", store: false, service_tier: "flex" }],
   ] as const) {
     mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: providerProtocol === "anthropic-messages" ? "https://api.anthropic.com" : "https://api.example.com/v1", protocol: providerProtocol, authType: "none", headers: {}, enabled: true }])
     mocks.listModels.mockResolvedValue([{ id: modelId.slice(2), providerId: "p", gatewayModelId: modelId, name: modelId, upstreamModel: modelId.slice(2), enabled: true }])
@@ -216,8 +216,8 @@ test("combo Fast override follows each member protocol and drives tier accountin
     await response.text()
   }
   expect(sent.map(entry => entry.body)).toEqual([
-    expect.objectContaining({ model: "a", service_tier: "priority" }),
-    expect.objectContaining({ model: "b", speed: "fast" }),
+    expect.objectContaining({ model: "a", store: false, service_tier: "priority" }),
+    expect.objectContaining({ model: "b", speed: "fast", messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }),
   ])
   expect(sent[1]?.body).not.toHaveProperty("service_tier")
   expect(mocks.getBudgetRequestState.mock.calls.map(call => call[3])).toMatchObject([
@@ -1006,10 +1006,11 @@ test("logs the received protocol and the saved provider protocol", async () => {
 })
 
 test("routes every supported client/provider protocol direction", async () => {
+  const { POST } = await import("../../../packages/gateway-ai/src/server/routes/v1/proxy")
   const cases = [
-    { name: "openai-responses to openai-chat", providerProtocol: "openai-chat" as const, path: "/v1/responses", body: { model: "bynara/model-a", input: "hello" } },
+    { name: "openai-responses to openai-chat", providerProtocol: "openai-chat" as const, path: "/v1/responses", body: { model: "model-alias", input: "hello", store: false } },
     { name: "openai-chat to openai-responses", providerProtocol: "openai-responses" as const, path: "/v1/chat/completions", body: { model: "bynara/model-a", messages: [{ role: "user", content: "hello" }] } },
-    { name: "openai-responses to anthropic-messages", providerProtocol: "anthropic-messages" as const, path: "/v1/responses", body: { model: "bynara/model-a", input: "hello" } },
+    { name: "openai-responses to anthropic-messages", providerProtocol: "anthropic-messages" as const, path: "/v1/responses", body: { model: "model-alias", input: "hello", store: false } },
     { name: "anthropic-messages to openai-responses", providerProtocol: "openai-responses" as const, path: "/v1/messages", body: { model: "bynara/model-a", max_tokens: 32, messages: [{ role: "user", content: "hello" }] } },
     { name: "openai-chat to anthropic-messages", providerProtocol: "anthropic-messages" as const, path: "/v1/chat/completions", body: { model: "bynara/model-a", messages: [{ role: "user", content: "hello" }] } },
     { name: "anthropic-messages to openai-chat", providerProtocol: "openai-chat" as const, path: "/v1/messages", body: { model: "bynara/model-a", max_tokens: 32, messages: [{ role: "user", content: "hello" }] } },
@@ -1026,8 +1027,10 @@ test("routes every supported client/provider protocol direction", async () => {
       name: "Model A",
       upstreamModel: "upstream-a",
       enabled: true,
+      requestDefaults: { payload: { temperature: 0.4 } },
       createdAt: "2026-08-08T00:00:00.000Z",
     }])
+    mocks.listAliases.mockResolvedValue([{ alias: "model-alias", name: "Model alias", targetModelId: "bynara/model-a" }])
     const fetchMock = mock(async () => {
       if (scenario.providerProtocol === "openai-chat") return Response.json({ id: "chat-1", object: "chat.completion", created: 1, model: "upstream-a", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })
       if (scenario.providerProtocol === "openai-responses") return Response.json({ id: "resp-1", object: "response", created_at: 1, status: "completed", model: "upstream-a", output: [{ id: "msg-1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } })
@@ -1035,7 +1038,7 @@ test("routes every supported client/provider protocol direction", async () => {
     })
     spyOn(fetchTarget, "fetch").mockImplementation(fetchMock)
 
-    const response = await proxyGatewayRequest(new Request(`http://gateway${scenario.path}`, {
+    const response = await POST(new Request(`http://gateway${scenario.path}`, {
       method: "POST",
       headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
       body: JSON.stringify(scenario.body),
@@ -1046,7 +1049,12 @@ test("routes every supported client/provider protocol direction", async () => {
     const fetchCalls = (fetchMock as unknown as ReturnType<typeof mock>).mock.calls
     expect(String(fetchCalls[0]?.[0]), scenario.name).toContain(scenario.providerProtocol === "openai-responses" ? "/v1/responses" : scenario.providerProtocol === "anthropic-messages" ? "/v1/messages" : "/v1/chat/completions")
     const forwarded = JSON.parse(String(fetchCalls[0]?.[1]?.body)) as Record<string, unknown>
-    expect(forwarded.model, scenario.name).toBe("upstream-a")
+    expect(forwarded, scenario.name).toMatchObject({ model: "upstream-a", temperature: 0.4 })
+    if (scenario.path === "/v1/responses") {
+      expect(forwarded.messages, scenario.name).toEqual(scenario.providerProtocol === "anthropic-messages"
+        ? [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+        : [{ role: "user", content: "hello" }])
+    }
   }
 })
 
@@ -1065,48 +1073,19 @@ test("rejects unknown runtime models before calling the backend", async () => {
   expect(globalThis.fetch).not.toHaveBeenCalled()
 })
 
-test("rejects unsupported cross-protocol Responses continuation before budget admission or upstream I/O", async () => {
-  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", protocol: "openai-chat", authType: "none", enabled: true }])
-  mocks.listModels.mockResolvedValue([{ id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true }])
-  const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
-    method: "POST",
-    headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
-    body: JSON.stringify({ model: "p/a", previous_response_id: "prior", input: "follow up" }),
-  }))
-  expect(response.status).toBe(400)
-  expect(globalThis.fetch).not.toHaveBeenCalled()
-  expect(mocks.getBudgetRequestState).not.toHaveBeenCalled()
-})
-
-test("rejects JSON-object response mode for Anthropic before budget reservation or upstream I/O", async () => {
+test("reports a Rosetta request error before budget admission or upstream I/O", async () => {
   mocks.listProviders.mockResolvedValue([{ id: "anthropic", name: "Anthropic", prefix: "a", baseUrl: "https://anthropic.test", protocol: "anthropic-messages", authType: "none", enabled: true }])
   mocks.listModels.mockResolvedValue([{ id: "a-model", providerId: "anthropic", gatewayModelId: "a/model", name: "Model", upstreamModel: "model", enabled: true }])
   const response = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
     method: "POST",
     headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
-    body: JSON.stringify({ model: "a/model", messages: [{ role: "user", content: "hello" }], response_format: { type: "json_object" } }),
-  }))
-  expect(response.status).toBe(400)
-  expect(await response.json()).toMatchObject({ error: { code: "unsupported_protocol_conversion" } })
-  expect(globalThis.fetch).not.toHaveBeenCalled()
-  expect(mocks.getBudgetRequestState).not.toHaveBeenCalled()
-  expect(mocks.reserveBudgetAdmission).not.toHaveBeenCalled()
-})
-
-test("rejects unsupported Responses allowed-tool entries before budget reservation or upstream I/O", async () => {
-  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol: "openai-chat", authType: "none", enabled: true }])
-  mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "model", enabled: true }])
-  const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
-    method: "POST",
-    headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
     body: JSON.stringify({
-      model: "p/model",
-      input: "hello",
-      tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: {} } }],
-      tool_choice: { type: "allowed_tools", mode: "auto", tools: [{ type: "mcp", server_label: "docs" }] },
+      model: "a/model",
+      messages: [{ role: "user", content: [{ type: "file", file: { file_id: "file-1" } }] }],
     }),
   }))
   expect(response.status).toBe(400)
+  expect(await response.json()).toMatchObject({ error: { code: "unsupported_protocol_conversion", message: "no file data found" } })
   expect(globalThis.fetch).not.toHaveBeenCalled()
   expect(mocks.getBudgetRequestState).not.toHaveBeenCalled()
   expect(mocks.reserveBudgetAdmission).not.toHaveBeenCalled()

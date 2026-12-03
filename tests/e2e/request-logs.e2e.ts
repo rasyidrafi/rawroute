@@ -8,7 +8,7 @@ test("fallback request expands in execution order and survives refresh", async (
   const at = new Date().toISOString()
   const base = { gatewayKeyId: "key", keyName: "Rizky", modelName: "Astra", gatewayModelId: "provider/astra", routing: { modelId: "provider/astra", modelName: "Astra", routeName: "Clever" }, startedAt: at, completedAt: at, durationMs: 30, status: 200, usageAvailable: true, totalTokens: 100, inputTokens: 80, outputTokens: 20, cacheReadTokens: 0, cacheCreationTokens: 0, costMicros: 12, pricingConfidence: "exact", reasoningEffort: "low", toolCount: 0 }
   const main = { ...base, id: "attempt-main", requestId: "chain-123", requestedModel: "astra-auto", attemptIndex: 0, requestFinal: false, status: 400, usageAvailable: false, pricingConfidence: "unpriced" }
-  const fallback = { ...base, id: "attempt-fallback", requestId: "chain-123", requestedModel: "astra-auto", attemptIndex: 1, requestFinal: true }
+  const fallback = { ...base, id: "attempt-fallback", requestId: "chain-123", requestedModel: "astra-auto", attemptIndex: 1, requestFinal: true, protocolConverted: true, requestedServiceTier: "priority", sentServiceTier: "auto", effectiveServiceTier: "default" }
   await page.route("**/api/admin/request-logs?*", route => {
     const params = new URL(route.request().url()).searchParams
     return route.fulfill({ json: { events: [fallback, main, { ...base, id: "historical" }], models: [], keys: [], nextCursor: null, from: params.get("from"), to: params.get("to") } })
@@ -22,7 +22,7 @@ test("fallback request expands in execution order and survives refresh", async (
   await expect(group).not.toContainText("Partial cost")
   await expect(group).not.toContainText("Recorded span")
   const details = group.locator('[data-slot="request-identity-details"]')
-  await expect(details).toContainText("Tier:")
+  await expect(details.getByText("Standard", { exact: true })).toBeVisible()
   for (const [width, display, columns] of [[390, "grid", 1], [1280, "grid", 2], [1800, "flex", 0]] as const) {
     await page.setViewportSize({ width, height: 900 })
     await expect(details).toHaveCSS("display", display)

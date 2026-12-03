@@ -186,20 +186,24 @@ for (const client of protocols) for (const upstream of protocols) {
   })
 }
 
-test("rejects Responses continuation semantics before contacting a non-Responses provider", async () => {
+test("requires a JSON object for provider conversion", () => {
   const target = resolved("openai-chat")
-  for (const requestBody of [
-    { model: "client-model", previous_response_id: "resp-prior", input: "hello" },
-    { model: "client-model", input: [{ type: "item_reference", id: "item-prior" }] },
-  ]) expect(() => prepareProviderRequest(new TextEncoder().encode(JSON.stringify(requestBody)), target, "openai-responses")).toThrow("continuation references")
-  expect(globalThis.fetch).not.toHaveBeenCalled()
+  for (const body of ["{", "[]", "null", '"hello"']) {
+    expect(() => prepareProviderRequest(new TextEncoder().encode(body), target, "openai-responses")).toThrow("Request body must be a JSON object.")
+  }
 })
 
-test("rejects silently lossy cross-protocol options before contacting the provider", async () => {
+test("converts Chat requests with source-specific options", async () => {
   const target = resolved("anthropic-messages")
-  const body = { ...clientRequest("openai-chat"), seed: 7 }
-  expect(() => prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-chat")).toThrow("seed request option")
-  expect(globalThis.fetch).not.toHaveBeenCalled()
+  const body = { ...clientRequest("openai-chat"), seed: 7, service_tier: "priority" }
+  const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-chat")
+  const { response } = await proxyToProvider(requestFor("openai-chat", body), target, prepared, "openai-chat")
+  expect(response.status).toBe(200)
+  expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({
+    model,
+    max_tokens: 16,
+    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+  })
 })
 
 test("applies combo Fast to the selected upstream protocol", () => {
@@ -214,7 +218,7 @@ test("applies combo Fast to the selected upstream protocol", () => {
   expect(body).not.toHaveProperty("service_tier")
 })
 
-test("converts flat Responses allowed_tools to Chat shape and rejects unsupported entries", async () => {
+test("converts flat Responses allowed_tools to Chat shape", async () => {
   const target = resolved("openai-chat")
   const body = {
     model: "client-model",
@@ -228,11 +232,6 @@ test("converts flat Responses allowed_tools to Chat shape and rejects unsupporte
     type: "allowed_tools",
     allowed_tools: { mode: "auto", tools: [{ type: "function", name: "lookup" }] },
   })
-
-  fetchMock.mockClear()
-  const invalid = { ...body, tool_choice: { type: "allowed_tools", mode: "auto", tools: [{ type: "mcp", server_label: "docs" }] } }
-  expect(() => prepareProviderRequest(new TextEncoder().encode(JSON.stringify(invalid)), target, "openai-responses")).toThrow("tool-choice restriction")
-  expect(globalThis.fetch).not.toHaveBeenCalled()
 })
 
 test("tries eligible credentials in configured order without forwarding the gateway key", async () => {

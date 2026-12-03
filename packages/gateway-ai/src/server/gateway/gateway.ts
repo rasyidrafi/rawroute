@@ -609,7 +609,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
     } catch {
       await releaseBudgetReservationWithLog(reservation)
       if (!retry || retry.count !== dispatchedBefore) {
-        const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, startedAt, status: 502, response: undefined, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt), requestFinal: true }
+        const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, status: 502, response: undefined, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt), requestFinal: true }
         if (attempt && retry) attempt.pending = usageInput
         else await recordGatewayUsageWithRetry(usageInput).catch(() => undefined)
       }
@@ -624,7 +624,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
         try {
           const collected = streamUsage ? await streamUsage : { usage: undefined, completedNormally: false, terminalEventSeen: false, firstByteAt: undefined }
           const streamStatus = collected.completedNormally ? response.status : 502
-          await recordGatewayUsageWithRetry({ routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, startedAt, status: streamStatus, response: collected.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) })
+          await recordGatewayUsageWithRetry({ routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, status: streamStatus, response: collected.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) })
             .catch((recordingError) => recordLog("gateway.unable.to.persist.usage.event", { error: recordingError instanceof Error ? recordingError.message : "Unknown error" }, { level: "warn" }))
           const details = { status: streamStatus, terminalEvent: collected.terminalEventSeen, usageKnown: collected.usage !== undefined }
           recordLog(streamStatus < 400 ? "gateway.request.completed" : "gateway.request.failed", {
@@ -645,7 +645,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       return new Response(responseBody, { status: response.status, statusText: response.statusText, headers: responseHeaders(response.headers) })
     }
     const usage = upstreamUsage || actualResponseUsage(responseBody, response.headers.get("content-type"), tierProfile)
-    const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, startedAt, completedAt: new Date().toISOString(), status: response.status, response: usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) }
+    const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, completedAt: new Date().toISOString(), status: response.status, response: usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) }
     if (attempt && retry) attempt.pending = usageInput
     else await recordGatewayUsageWithRetry(usageInput).catch(() => recordLog("gateway.unable.to.persist.usage.event", {}, { level: "warn" }))
     if (response.ok) recordLog("gateway.request.completed", { status: response.status, ...completionDetails(Date.now() - startedAtMs, undefined, usage), streaming: false })
@@ -675,6 +675,7 @@ type GatewayUsageRecordingInput = {
   model: string
   providerModelId?: string
   protocol: Protocol
+  upstreamProtocol: Protocol
   startedAt: string
   completedAt?: string
   status: number
@@ -738,6 +739,7 @@ async function recordGatewayUsage(input: GatewayUsageRecordingInput) {
     gatewayModelId: input.model,
     providerModelId: input.providerModelId,
     protocol: input.protocol,
+    upstreamProtocol: input.upstreamProtocol,
     startedAt: input.startedAt,
     status: input.status,
     durationMs: Math.max(0, (input.completedAt ? Date.parse(input.completedAt) : Date.now()) - Date.parse(input.startedAt)),

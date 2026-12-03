@@ -199,6 +199,8 @@ export interface UsageEvent {
   reasoningEffort?: ReasoningEffort
   /** Number of declared tools/functions, absent when the request did not specify them. */
   toolCount?: number
+  /** The upstream protocol differed from the client protocol. */
+  protocolConverted?: boolean
   requestedServiceTier?: string
   sentServiceTier?: string
   effectiveServiceTier?: string

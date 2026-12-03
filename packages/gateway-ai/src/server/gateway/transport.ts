@@ -9,7 +9,7 @@ import {
 import { createHash } from "node:crypto"
 import { createOpenAIOAuthTransport, type OpenAIOAuthSession, type OpenAIOAuthTransport } from "@openai-oauth/core"
 import type { Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
-import { applyServiceTierOverride, requestServiceTier, serviceTierProfile } from "../../contracts/service-tier"
+import { applyServiceTierOverride } from "../../contracts/service-tier"
 import { mergeComboCustomPayload, applyReasoningOverride, stripReasoningFields, stripServiceTierFields } from "../../contracts/combo-reasoning"
 import { normalizeProviderBaseUrl, providerResponsesUrl } from "../../contracts/provider-capabilities"
 import { normalizeResponsesRequest } from "../request-normalization"
@@ -385,260 +385,6 @@ function objectValue(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-function containsResponsesReference(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(containsResponsesReference)
-  const record = objectValue(value)
-  if (!record) return false
-  return record.type === "item_reference" && typeof record.id === "string" || Object.values(record).some(containsResponsesReference)
-}
-
-function containsField(value: unknown, field: string): boolean {
-  if (Array.isArray(value)) return value.some((entry) => containsField(entry, field))
-  const record = objectValue(value)
-  if (!record) return false
-  return Object.hasOwn(record, field) || Object.values(record).some((entry) => containsField(entry, field))
-}
-
-function validateChatMessages(payload: Record<string, unknown>, target: Protocol) {
-  if (!Array.isArray(payload.messages)) return
-  for (const message of payload.messages) {
-    const record = objectValue(message)
-    if (!record || !["system", "developer", "user", "assistant", "tool"].includes(String(record.role))) {
-      throw new ProtocolConversionError("A Chat message role cannot be converted to this provider protocol.")
-    }
-    const role = record.role
-    if (role === "assistant" && target === "anthropic-messages" && record.refusal) {
-      throw new ProtocolConversionError("Assistant refusal metadata cannot be converted to this provider protocol.")
-    }
-    if (Array.isArray(record.content)) {
-      for (const part of record.content) {
-        const content = objectValue(part)
-        if (!content) throw new ProtocolConversionError("A Chat message content part cannot be converted to this provider protocol.")
-        const supported = content.type === "text"
-          || role === "user" && (content.type === "image_url" || content.type === "file")
-          || role === "assistant" && target === "openai-responses" && content.type === "refusal"
-        if (!supported) throw new ProtocolConversionError(`Chat content type ${String(content.type)} cannot be converted to this provider protocol.`)
-      }
-    }
-    if (role === "assistant" && Array.isArray(record.tool_calls)) {
-      for (const call of record.tool_calls) {
-        const toolCall = objectValue(call)
-        if (!toolCall || !["function", "custom"].includes(String(toolCall.type))) throw new ProtocolConversionError("This tool call cannot be converted to the selected provider protocol.")
-        const functionValue = objectValue(toolCall.function)
-        const customValue = objectValue(toolCall.custom)
-        const argumentsValue = toolCall.type === "function" ? functionValue?.arguments : customValue?.input
-        if (target === "anthropic-messages" && typeof argumentsValue === "string") {
-          try {
-            const parsed = objectValue(JSON.parse(argumentsValue))
-            if (!parsed) throw new Error()
-          } catch {
-            throw new ProtocolConversionError("Tool-call arguments must be a JSON object for this provider protocol.")
-          }
-        }
-      }
-    }
-    if (role === "tool" && Array.isArray(record.content) && record.content.some((part) => objectValue(part)?.type !== "text")) {
-      throw new ProtocolConversionError("Tool results with non-text content cannot be converted to this provider protocol.")
-    }
-  }
-}
-
-function validateResponsesInput(payload: Record<string, unknown>, target: Protocol) {
-  if (typeof payload.input === "string" || !Array.isArray(payload.input)) return
-  const allowedParts = target === "anthropic-messages"
-    ? new Set(["input_text", "output_text", "input_image", "input_file"])
-    : new Set(["input_text", "output_text", "input_image", "input_file", "input_audio", "input_video"])
-  const toolItemTypes = target === "openai-chat"
-    ? new Set(["function_call", "function_call_output", "custom_tool_call_output"])
-    : new Set(["function_call", "function_call_output"])
-  for (const item of payload.input) {
-    const record = objectValue(item)
-    if (!record) throw new ProtocolConversionError("A Responses input item cannot be converted to this provider protocol.")
-    if (toolItemTypes.has(String(record.type))) {
-      if (record.type === "function_call_output" && Array.isArray(record.output) && record.output.some((part) => !allowedParts.has(String(objectValue(part)?.type)))) {
-        throw new ProtocolConversionError("This tool result cannot be converted to the selected provider protocol.")
-      }
-      if (record.type === "function_call_output" && target === "anthropic-messages" && Array.isArray(record.output)) {
-        throw new ProtocolConversionError("Multimodal tool results cannot be converted to this provider protocol.")
-      }
-      if (record.type === "function_call_output" && target === "openai-chat" && Array.isArray(record.output) && record.output.some((part) => objectValue(part)?.type !== "input_text")) {
-        throw new ProtocolConversionError("This tool result cannot be converted to the selected provider protocol.")
-      }
-      if (record.type === "function_call" && target === "anthropic-messages") {
-        try {
-          if (!objectValue(JSON.parse(String(record.arguments)))) throw new Error()
-        } catch {
-          throw new ProtocolConversionError("Tool-call arguments must be a JSON object for this provider protocol.")
-        }
-      }
-      if (record.type === "custom_tool_call_output" && Array.isArray(record.output) && record.output.some((part) => objectValue(part)?.type !== "input_text")) {
-        throw new ProtocolConversionError("This tool result cannot be converted to the selected provider protocol.")
-      }
-      continue
-    }
-    if (record.type === "reasoning" && target === "openai-chat") {
-      if (record.encrypted_content || Array.isArray(record.summary) && record.summary.some((part) => objectValue(part)?.type !== "summary_text")) {
-        throw new ProtocolConversionError("Encrypted or unsupported reasoning history cannot be converted to this provider protocol.")
-      }
-      continue
-    }
-    if (record.type && record.type !== "message") throw new ProtocolConversionError(`Responses input type ${String(record.type)} cannot be converted to this provider protocol.`)
-    if (!["user", "assistant", "system", "developer"].includes(String(record.role))) throw new ProtocolConversionError("A Responses message role cannot be converted to this provider protocol.")
-    const roleParts = record.role === "user"
-      ? new Set([...allowedParts].filter((part) => part !== "output_text"))
-      : record.role === "assistant" ? new Set(["output_text", "input_text"])
-        : new Set(["input_text"])
-    if (Array.isArray(record.content) && record.content.some((part) => !roleParts.has(String(objectValue(part)?.type)))) {
-      throw new ProtocolConversionError("A Responses content part cannot be converted to this provider protocol.")
-    }
-    if (target === "openai-chat" && record.role === "user" && Array.isArray(record.content) && record.content.some((part) => objectValue(part)?.type === "output_text")) {
-      throw new ProtocolConversionError("Assistant output content cannot be used as user input in this provider protocol.")
-    }
-    if (target === "anthropic-messages" && Array.isArray(record.content) && record.content.some((part) => objectValue(part)?.type === "refusal")) {
-      throw new ProtocolConversionError("Responses refusal content cannot be converted to this provider protocol.")
-    }
-  }
-}
-
-function validateAnthropicMessages(payload: Record<string, unknown>, target: Protocol) {
-  if (!Array.isArray(payload.messages)) return
-  const userBlocks = new Set(["text", "image", "document", "tool_result"])
-  const assistantBlocks = new Set(["text", "thinking", "tool_use"])
-  const toolResultParts = target === "openai-chat" ? new Set(["text", "search_result", "tool_reference"]) : new Set(["text"])
-  for (const message of payload.messages) {
-    const record = objectValue(message)
-    if (!record || !["user", "assistant"].includes(String(record.role))) throw new ProtocolConversionError("An Anthropic message role cannot be converted to this provider protocol.")
-    if (!Array.isArray(record.content)) continue
-    const allowed = record.role === "user" ? userBlocks : assistantBlocks
-    for (const block of record.content) {
-      const value = objectValue(block)
-      if (!value || !allowed.has(String(value.type))) throw new ProtocolConversionError(`Anthropic content type ${String(value?.type)} cannot be converted to this provider protocol.`)
-      if (value.type === "tool_result" && Array.isArray(value.content) && value.content.some((part) => !toolResultParts.has(String(objectValue(part)?.type)))) {
-        throw new ProtocolConversionError("Multimodal Anthropic tool results cannot be converted to this provider protocol.")
-      }
-    }
-  }
-}
-
-function validateCrossProtocolTools(payload: Record<string, unknown>, client: Protocol, target: Protocol) {
-  if (!Array.isArray(payload.tools)) return
-  for (const tool of payload.tools) {
-    const record = objectValue(tool)
-    if (!record) throw new ProtocolConversionError("A tool declaration cannot be converted to this provider protocol.")
-    const type = String(record.type)
-    const supported = client === "openai-chat"
-      ? type === "function" || type === "custom"
-      : client === "openai-responses"
-        ? type === "function" || target === "openai-chat" && type === "custom" || ["web_search", "web_search_2025_08_26", "web_search_preview", "web_search_preview_2025_03_11"].includes(type)
-        : "input_schema" in record || ["web_search_20250305", "web_search_20260209"].includes(type)
-    if (!supported) throw new ProtocolConversionError(`Tool type ${type} cannot be converted to this provider protocol.`)
-  }
-}
-
-const crossProtocolFields: Record<Protocol, Partial<Record<Protocol, ReadonlySet<string>>>> = {
-  "openai-chat": {
-    "openai-responses": new Set(["model", "messages", "stream", "temperature", "top_p", "max_tokens", "max_completion_tokens", "n", "parallel_tool_calls", "metadata", "prompt_cache_key", "prompt_cache_options", "prompt_cache_retention", "reasoning_effort", "top_logprobs", "service_tier", "store", "safety_identifier", "user", "tools", "tool_choice", "functions", "function_call", "response_format", "verbosity", "stream_options", "web_search_options"]),
-    "anthropic-messages": new Set(["model", "messages", "stream", "temperature", "top_p", "max_tokens", "max_completion_tokens", "n", "stop", "tools", "tool_choice", "parallel_tool_calls", "response_format", "reasoning_effort", "metadata", "user", "service_tier", "stream_options", "web_search_options"]),
-  },
-  "openai-responses": {
-    "openai-chat": new Set(["model", "input", "instructions", "stream", "max_output_tokens", "temperature", "top_p", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "text", "metadata", "service_tier", "prompt_cache_key", "prompt_cache_retention", "safety_identifier", "include", "stream_options"]),
-    "anthropic-messages": new Set(["model", "input", "instructions", "stream", "max_output_tokens", "temperature", "top_p", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "text", "metadata", "service_tier"]),
-  },
-  "anthropic-messages": {
-    "openai-chat": new Set(["model", "system", "messages", "max_tokens", "temperature", "top_p", "stop_sequences", "tools", "tool_choice", "output_config", "thinking", "metadata", "service_tier", "stream"]),
-    "openai-responses": new Set(["model", "system", "messages", "max_tokens", "temperature", "top_p", "tools", "tool_choice", "thinking", "output_config", "metadata", "service_tier", "stream"]),
-  },
-}
-
-function assertCrossProtocolSemantics(payload: Record<string, unknown>, client: Protocol, upstream: Protocol, customPayload?: Record<string, unknown>) {
-  if (client === upstream) return
-  if (client === "openai-responses" && (typeof payload.previous_response_id === "string" || containsResponsesReference(payload.input))) {
-    throw new ProtocolConversionError("Responses continuation references are only supported by Responses providers.")
-  }
-  if (containsField(payload, "cache_control")) {
-    throw new ProtocolConversionError("Prompt cache controls cannot be converted between provider protocols.")
-  }
-  if (Object.hasOwn(payload, "prompt_cache_key") && upstream === "anthropic-messages") {
-    throw new ProtocolConversionError("Prompt cache keys are only supported by OpenAI-compatible providers.")
-  }
-  if (client === "openai-chat" && Object.hasOwn(payload, "n") && payload.n !== 1) {
-    throw new ProtocolConversionError("Multiple Chat completions cannot be converted to this provider protocol.")
-  }
-  const allowed = crossProtocolFields[client][upstream]
-  if (!allowed) throw new ProtocolConversionError("This protocol conversion is not supported.")
-  const customFields = new Set(Object.keys(customPayload || {}))
-  const unsupported = Object.keys(payload).find((key) => !allowed.has(key) && !customFields.has(key))
-  if (unsupported) throw new ProtocolConversionError(`The ${unsupported} request option is not supported by this provider protocol.`)
-  for (const key of ["metadata"]) {
-    const metadata = objectValue(payload[key])
-    if (!metadata || client !== "openai-chat" && upstream === "openai-chat" || upstream === "anthropic-messages") {
-      if (metadata && Object.keys(metadata).some((entry) => entry !== "user_id")) throw new ProtocolConversionError("Only metadata.user_id can be converted to this provider protocol.")
-    }
-  }
-  if (client === "openai-chat" && upstream === "anthropic-messages") {
-    const tier = payload.service_tier
-    if (tier !== undefined && tier !== "auto" && tier !== "standard_only") throw new ProtocolConversionError("The requested service tier cannot be converted to this provider protocol.")
-  }
-  if (client === "openai-responses" && upstream === "anthropic-messages") {
-    const tier = payload.service_tier
-    if (tier !== undefined && tier !== "auto" && tier !== "standard_only") throw new ProtocolConversionError("The requested service tier cannot be converted to this provider protocol.")
-  }
-  if (client === "openai-responses" && upstream === "openai-chat") {
-    const include = Array.isArray(payload.include) ? payload.include : []
-    if (include.some((entry) => entry !== "message.output_text.logprobs")) throw new ProtocolConversionError("The requested Responses include option cannot be converted to this provider protocol.")
-    const streamOptions = objectValue(payload.stream_options)
-    if (streamOptions && Object.keys(streamOptions).some((entry) => entry !== "include_obfuscation" && entry !== "include_usage")) throw new ProtocolConversionError("The requested stream option cannot be converted to this provider protocol.")
-  }
-  if (client === "openai-chat" && upstream === "openai-responses") {
-    const streamOptions = objectValue(payload.stream_options)
-    if (streamOptions && Object.keys(streamOptions).some((entry) => entry !== "include_obfuscation" && entry !== "include_usage")) throw new ProtocolConversionError("The requested stream option cannot be converted to this provider protocol.")
-  }
-  if (client === "openai-chat" && upstream === "anthropic-messages") {
-    const streamOptions = objectValue(payload.stream_options)
-    if (streamOptions && Object.keys(streamOptions).some((entry) => entry !== "include_usage")) throw new ProtocolConversionError("The requested stream option cannot be converted to this provider protocol.")
-    const searchOptions = objectValue(payload.web_search_options)
-    if (searchOptions && Object.keys(searchOptions).length) throw new ProtocolConversionError("The requested web search options cannot be converted to this provider protocol.")
-    const format = objectValue(payload.response_format)
-    if (format?.type === "json_object") throw new ProtocolConversionError("JSON object response mode cannot be converted to this provider protocol.")
-    const toolChoice = objectValue(payload.tool_choice)
-    if (typeof payload.tool_choice === "string" && !["auto", "none", "required"].includes(payload.tool_choice)) {
-      throw new ProtocolConversionError("The requested tool choice cannot be converted to this provider protocol.")
-    }
-    if (toolChoice && (toolChoice.type !== "function" || typeof objectValue(toolChoice.function)?.name !== "string")) {
-      throw new ProtocolConversionError("The requested tool choice cannot be converted to this provider protocol.")
-    }
-  }
-  if (client === "openai-chat") validateChatMessages(payload, upstream)
-  if (client === "openai-responses") validateResponsesInput(payload, upstream)
-  if (client === "anthropic-messages") validateAnthropicMessages(payload, upstream)
-  validateCrossProtocolTools(payload, client, upstream)
-  if (client === "openai-responses") {
-    const reasoning = objectValue(payload.reasoning)
-    if (reasoning && Object.keys(reasoning).some((entry) => entry !== "effort")) throw new ProtocolConversionError("The requested reasoning option cannot be converted to this provider protocol.")
-    const text = objectValue(payload.text)
-    if (upstream === "anthropic-messages" && text && Object.keys(text).some((entry) => entry !== "format")) throw new ProtocolConversionError("The requested text option cannot be converted to this provider protocol.")
-    const toolChoice = objectValue(payload.tool_choice)
-    if (typeof payload.tool_choice === "string" && !["auto", "none", "required"].includes(payload.tool_choice)) throw new ProtocolConversionError("The requested tool choice cannot be converted to this provider protocol.")
-    if (toolChoice && upstream === "anthropic-messages" && (toolChoice.type !== "function" || typeof toolChoice.name !== "string")) {
-      throw new ProtocolConversionError("The requested tool choice cannot be converted to this provider protocol.")
-    }
-    if (toolChoice && upstream === "openai-chat") {
-      if (toolChoice.type === "allowed_tools") {
-        if (!(["auto", "required"] as unknown[]).includes(toolChoice.mode) || !Array.isArray(toolChoice.tools) || toolChoice.tools.some((entry) => {
-          const value = objectValue(entry)
-          return !value || !["function", "custom"].includes(String(value.type)) || typeof value.name !== "string"
-        })) throw new ProtocolConversionError("The requested tool-choice restriction cannot be converted to this provider protocol.")
-      } else if (!["function", "custom"].includes(String(toolChoice.type)) || typeof toolChoice.name !== "string") {
-        throw new ProtocolConversionError("The requested tool choice cannot be converted to this provider protocol.")
-      }
-    }
-    if (upstream === "anthropic-messages" && Array.isArray(payload.tools) && payload.tools.some((tool) => {
-      const value = objectValue(tool)
-      return value?.type === "web_search" && (Object.hasOwn(value, "search_context_size") || Object.hasOwn(value, "user_location"))
-    })) throw new ProtocolConversionError("The requested web search options cannot be converted to this provider protocol.")
-  }
-}
-
 function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, client: Protocol) {
   let payload: Record<string, unknown>
   try {
@@ -651,7 +397,6 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   const forcedModelEffort = !resolved.reasoningPolicy && resolved.requestDefaults?.reasoning?.mode === "override" ? resolved.requestDefaults.reasoning.effort : undefined
   const tierPayload = resolved.serviceTierOverride ? stripServiceTierFields(payload) : payload
   const clientPayload = forcedModelEffort && client !== upstream ? stripReasoningFields(tierPayload) : tierPayload
-  assertCrossProtocolSemantics(clientPayload, client, upstream, resolved.customPayload)
   const converter = createConverter(client, upstream)
   const normalizedClientPayload = client === "openai-responses" ? normalizeResponsesRequest(clientPayload) : clientPayload
   let converted: Record<string, unknown>
@@ -781,10 +526,6 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   ) {
     converted.reasoning = { summary: "auto" }
   }
-  const tierProfile = serviceTierProfile(upstream)
-  const requestedTier = requestServiceTier(payload, serviceTierProfile(client))
-  const convertedTier = requestServiceTier(converted, tierProfile)
-  if (!resolved.serviceTierOverride && requestedTier && requestedTier !== convertedTier) throw new ProtocolConversionError("Service tier selection cannot be converted to this provider protocol.")
   if (upstream === "openai-chat" && converted.stream === true) {
     converted.stream_options = { ...objectValue(converted.stream_options), include_usage: true }
   }

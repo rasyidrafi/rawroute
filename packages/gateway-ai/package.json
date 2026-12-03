@@ -27,7 +27,7 @@
     "@rawroute/observability": "workspace:*",
     "@rawroute/platform": "workspace:*",
     "@rawroute/ui": "workspace:*",
-    "@zenmux/rosetta-ai": "1.0.41",
+    "@zenmux/rosetta-ai": "1.0.44",
     "date-fns": "^4.4.0",
     "lucide-react": "^1.27.0",
     "react": "19.2.7",

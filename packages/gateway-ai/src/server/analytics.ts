@@ -551,6 +551,7 @@ export interface GatewayUsageInput {
   requestBodyBytes?: number
   reasoningEffort?: string
   toolCount?: number
+  upstreamProtocol?: UsageEvent["protocol"]
   requestedServiceTier?: string
   sentServiceTier?: string
   metrics?: UsageMetrics
@@ -569,15 +570,17 @@ export async function createGatewayUsageEvent(input: GatewayUsageInput, resolved
     try { pricing = await getPricingForModel(input.gatewayModelId, input.providerModelId) }
     catch { pricing = undefined }
   }
-  const calculated = calculateCostMicros(normalized, pricing, requestMetadata)
-  const tierPricing = selectServiceTierPricing(pricing, requestMetadata)
+  const protocolConverted = input.upstreamProtocol !== undefined && input.upstreamProtocol !== input.protocol
+  const settlementTiers = { ...requestMetadata, protocolConverted }
+  const calculated = calculateCostMicros(normalized, pricing, settlementTiers)
+  const tierPricing = selectServiceTierPricing(pricing, settlementTiers)
   // Pricing confidence describes whether every pricing-relevant field was
   // observed. It does not describe whether the provider returned enough token
   // usage to justify replacing the measured calculation with a request
   // estimate. An omitted cache field keeps the confidence assumed, but a
   // complete input/output pair still gives us the measured settlement basis.
   const fallbackEligible = input.status >= 200 && input.status < 300 && normalized.usageCompleteness !== "complete"
-  const estimatedCost = input.estimatedUsage ? calculateCostMicros(normalizeUsageMetrics(input.estimatedUsage), pricing, requestMetadata).costMicros : input.assumedCostMicros
+  const estimatedCost = input.estimatedUsage ? calculateCostMicros(normalizeUsageMetrics(input.estimatedUsage), pricing, settlementTiers).costMicros : input.assumedCostMicros
   const suppliedAssumption = fallbackEligible && tierPricing.rates && Number.isSafeInteger(estimatedCost) && Number(estimatedCost) > 0
     ? Math.min(missingUsageEstimateMaxCostMicros, Number(estimatedCost))
     : undefined
@@ -604,6 +607,7 @@ export async function createGatewayUsageEvent(input: GatewayUsageInput, resolved
     ...(input.ttftMs !== undefined ? { ttftMs: Math.max(0, input.ttftMs) } : {}),
     ...(Number.isSafeInteger(input.requestBodyBytes) && Number(input.requestBodyBytes) > 0 ? { requestBodyBytes: Number(input.requestBodyBytes) } : {}),
     ...requestMetadata,
+    ...(protocolConverted ? { protocolConverted } : {}),
     ...normalized,
     costMicros: assumedCostMicros ?? calculated.costMicros,
     pricingConfidence: assumedCostMicros !== undefined ? "assumed" : calculated.pricingConfidence,

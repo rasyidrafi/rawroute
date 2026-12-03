@@ -1,7 +1,7 @@
 import { normalizeServiceTier, selectServiceTier, serviceTierLabel } from "../../contracts/service-tier"
 import type { UsageEvent } from "../../contracts/domain"
 
-type TierEvent = Pick<UsageEvent, "requestedServiceTier" | "sentServiceTier" | "effectiveServiceTier" | "pricingServiceTier" | "pricingConfidence">
+type TierEvent = Pick<UsageEvent, "protocolConverted" | "requestedServiceTier" | "sentServiceTier" | "effectiveServiceTier" | "pricingServiceTier" | "pricingConfidence">
 
 function tierDisplay(event: TierEvent) {
   const requested = normalizeServiceTier(event.requestedServiceTier)
