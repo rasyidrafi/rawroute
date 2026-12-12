@@ -446,7 +446,7 @@ test("catalog preview matches saved multiplier rates and context thresholds", as
   const preview = page.getByRole("dialog").last()
   await expect(preview.getByText(/Multiplier tiers use the standard rates/)).toBeVisible()
   await expect(preview.getByText("Service flex Cache creation: $2 → $0", { exact: true })).toBeVisible()
-  await expect(preview.getByText("Service flex Input: $0.5 → $1.5", { exact: true })).toBeVisible()
+  await expect(preview.getByText("Service flex Input: $0.50 → $1.50", { exact: true })).toBeVisible()
   await expect(preview.getByText("Service flex context 64000 Input: not configured → $3", { exact: true })).toBeVisible()
   await preview.getByRole("button", { name: "Apply to draft" }).click()
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
