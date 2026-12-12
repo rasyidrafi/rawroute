@@ -1,7 +1,8 @@
+import { useAccountAdapters } from "./use-account-adapters"
 import { CatalogDiscount } from "./catalog-discount"
 import { ModelPagination, modelsPerPage } from "./routing-table-layout"
 import { aiPagePaths as pagePaths, providerApiKeyPagePath } from "../../contracts/pages"
-import { supportsProviderAccount } from "../../contracts/provider-detection"
+import { accountMatch } from "../../contracts/provider-detection"
 import { providerApiKeyAccountGenerationCacheKey } from "./provider-api-key-detail-view"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clipboard"
@@ -297,6 +298,7 @@ function ProviderCredentialsCard({ provider, apiKeys, isOAuthProvider, usageData
   setResetAccount: (account: ProviderApiKey) => void
   refreshing: boolean
 }) {
+  const adapters = useAccountAdapters()
   return <Card className="relative" aria-busy={refreshing || undefined}>
     {refreshing && <RefreshScrim />}
     <ProviderCredentialsHeader provider={provider} isOAuthProvider={isOAuthProvider} login={login} onAdd={() => { setEditingProviderApiKey(null); setProviderKeyOpen(true) }} />
@@ -321,7 +323,7 @@ function ProviderCredentialsCard({ provider, apiKeys, isOAuthProvider, usageData
           </TableRow>
         </TableHeader>
         <TableBody>
-          {apiKeys.map((apiKey, index) => <ProviderKeyRow key={apiKey.id} apiKey={apiKey} index={index} provider={provider} isOAuthProvider={isOAuthProvider} usageData={usageData} usageError={usageError} usageLoading={usageLoading} isPending={isPending} moveProviderApiKey={actions.moveProviderApiKey} setToggleAccount={setToggleAccount} deleteCodexAccount={actions.deleteCodexAccount} setResetAccount={setResetAccount} deleteProviderApiKey={actions.deleteProviderApiKey} apiKeyCount={apiKeys.length} editApiKey={(account) => { setEditingProviderApiKey(account); setProviderKeyOpen(true) }} />)}
+          {apiKeys.map((apiKey, index) => <ProviderKeyRow canOpenAccount={!!accountMatch(provider, adapters, { providerId: provider.id, apiKeyId: apiKey.id })} key={apiKey.id} apiKey={apiKey} index={index} provider={provider} isOAuthProvider={isOAuthProvider} usageData={usageData} usageError={usageError} usageLoading={usageLoading} isPending={isPending} moveProviderApiKey={actions.moveProviderApiKey} setToggleAccount={setToggleAccount} deleteCodexAccount={actions.deleteCodexAccount} setResetAccount={setResetAccount} deleteProviderApiKey={actions.deleteProviderApiKey} apiKeyCount={apiKeys.length} editApiKey={(account) => { setEditingProviderApiKey(account); setProviderKeyOpen(true) }} />)}
           {!apiKeys.length && <EmptyTableRow title={provider.authType === "none" ? "No API keys required" : isOAuthProvider ? "No accounts yet" : "No API keys yet"} description={provider.authType === "none" ? "This provider does not require API keys." : isOAuthProvider ? "Connect an account to make this provider available for routing." : "Add an API key to route requests through this provider."} icon={KeyRoundIcon} colSpan={isOAuthProvider ? 8 : 6} />}
         </TableBody>
       </Table>
@@ -428,7 +430,7 @@ function ProviderModelRow(props: ProviderModelRowProps) {
   const linkedDetails = model.linked
   const gatewayModelId = model.gatewayModelId || model.id
   return <TableRow variant={model.enabled ? "default" : "disabled"}>
-    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<TableCell text="label">{model.name}{linked && linkedDetails?.listed && linkedDetails.followPricing && linkedDetails.promotion && <CatalogDiscount promotion={linkedDetails.promotion} />}{linked && <span className="ml-2 text-xs text-muted-foreground">{linkedDetails?.listed === false ? "Not in catalog" : "Linked"}</span>}</TableCell>
+    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<TableCell text="label">{model.name}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{linked && <span className="ml-2 text-xs text-muted-foreground">{linkedDetails?.listed === false ? "Not in catalog" : "Linked"}</span>}</TableCell>
     <TableCell><div className="flex items-center justify-between gap-2"><div className="min-w-0 font-mono text-xs font-medium"><span className="break-all">{gatewayModelId}</span></div><Button aria-label={`Copy gateway ID ${gatewayModelId}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(gatewayModelId, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
     <TableCell>{model.upstreamModel}</TableCell>
     {showProtocol && <TableCell>{protocolLabels[model.protocolOverride ?? provider.protocol]}</TableCell>}
@@ -562,6 +564,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
 }
 
 type ProviderKeyRowProps = {
+  canOpenAccount: boolean
   apiKey: ProviderApiKey
   index: number
   apiKeyCount: number
@@ -579,30 +582,30 @@ type ProviderKeyRowProps = {
   deleteProviderApiKey: (account: ProviderApiKey) => Promise<boolean>
 }
 
-function ProviderKeyRow({ apiKey, index, apiKeyCount, provider, isOAuthProvider, usageData, usageError, usageLoading, isPending, moveProviderApiKey, setToggleAccount, deleteCodexAccount, setResetAccount, editApiKey, deleteProviderApiKey }: ProviderKeyRowProps) {
+function ProviderKeyRow({ canOpenAccount, apiKey, index, apiKeyCount, provider, isOAuthProvider, usageData, usageError, usageLoading, isPending, moveProviderApiKey, setToggleAccount, deleteCodexAccount, setResetAccount, editApiKey, deleteProviderApiKey }: ProviderKeyRowProps) {
   const navigate = useNavigate()
-  const accountPath = providerApiKeyPagePath(provider.id, apiKey.id)
-  const canOpenAccount = supportsProviderAccount(provider)
+  const accountPath = canOpenAccount ? providerApiKeyPagePath(provider.id, apiKey.id) : undefined
   const showQuota = isOAuthProvider && apiKey.credentialKind === "codex-oauth"
+  const loadingUsage = usageLoading && !usageData
   const accountUsage = usageData?.accounts[apiKey.id]
   const rowError = showQuota ? codexUsageError(accountUsage, usageError?.message) : undefined
   const orderCell = <AccountOrderCell apiKey={apiKey} index={index} apiKeyCount={apiKeyCount} isPending={isPending} moveProviderApiKey={moveProviderApiKey} />
   const codexActionCell = <CodexAccountActions apiKey={apiKey} isPending={isPending} setToggleAccount={setToggleAccount} deleteCodexAccount={deleteCodexAccount} />
   if (provider.prefix === "codex" && rowError) return <TableRow key={apiKey.id} variant="error">{orderCell}<TableCell colSpan={6} density="comfortable"
             className="whitespace-normal"><div className="flex min-w-0 flex-col gap-1"><span className="font-medium text-destructive">{apiKey.name}</span><span className="break-words text-sm text-destructive">{rowError}</span></div></TableCell>{codexActionCell}</TableRow>
-  return <TableRow key={apiKey.id} variant={apiKey.enabled ? "default" : "disabled"} className={canOpenAccount ? "cursor-pointer" : undefined} onClick={canOpenAccount ? () => navigate(accountPath) : undefined}>
+  return <TableRow key={apiKey.id} variant={apiKey.enabled ? "default" : "disabled"} {...accountPath && { className: "cursor-pointer", onClick: () => navigate(accountPath) }}>
       {orderCell}
-      <TableCell text="label">{canOpenAccount ? <Link to={accountPath} className="hover:underline" onClick={(event) => event.stopPropagation()}>{apiKey.name}</Link> : apiKey.name}</TableCell>
-      <ProviderKeyMetadata apiKey={apiKey} isOAuthProvider={isOAuthProvider} accountUsage={accountUsage} usageLoading={usageLoading && !usageData} />
-      {isOAuthProvider && (showQuota ? <CodexQuotaTableCell accountUsage={accountUsage} loading={usageLoading && !usageData} error={usageError?.message} /> : <TableCell tone="muted">N/A</TableCell>)}
+      <TableCell text="label">{accountPath ? <Link to={accountPath} className="hover:underline" onClick={(event) => event.stopPropagation()}>{apiKey.name}</Link> : apiKey.name}</TableCell>
+      <ProviderKeyMetadata apiKey={apiKey} isOAuthProvider={isOAuthProvider} accountUsage={accountUsage} usageLoading={loadingUsage} />
+      {isOAuthProvider && (showQuota ? <CodexQuotaTableCell accountUsage={accountUsage} loading={loadingUsage} error={usageError?.message} /> : <TableCell tone="muted">N/A</TableCell>)}
       {isOAuthProvider && <AccountResetCell apiKey={apiKey} usageData={usageData} isPending={isPending} setResetAccount={setResetAccount} />}
       <TableCell text="small" tone="muted" className="align-middle">{formatAppDate(apiKey.createdAt)}</TableCell>
       {provider.prefix === "codex" ? codexActionCell : <ProviderKeyActions apiKey={apiKey} accountPath={accountPath} isPending={isPending} editApiKey={editApiKey} setToggleAccount={setToggleAccount} deleteProviderApiKey={deleteProviderApiKey} />}
     </TableRow>
 }
 
-function ProviderKeyActions({ apiKey, accountPath, isPending, editApiKey, setToggleAccount, deleteProviderApiKey }: Pick<ProviderKeyRowProps, "apiKey" | "isPending" | "editApiKey" | "setToggleAccount" | "deleteProviderApiKey"> & { accountPath: string }) {
-  return <TableCell density="flush" className="align-middle" onClick={(event) => event.stopPropagation()}><div className="flex items-center justify-end gap-1"><Button aria-label={`Edit ${apiKey.name}`} size="icon-sm" variant="outline" onClick={() => editApiKey(apiKey)}><PencilIcon /></Button><Button aria-label={`${apiKey.enabled ? "Disable" : "Enable"} ${apiKey.name}`} aria-busy={isPending(`toggle-provider-api-key:${apiKey.id}`)} size="icon-sm" variant="outline" disabled={isPending(`toggle-provider-api-key:${apiKey.id}`)} onClick={() => setToggleAccount(apiKey)}><PowerIcon /></Button><ConfirmAction title={`Delete ${apiKey.name}?`} description="Requests currently routed through this key will fail." pending={isPending(`delete-provider-api-key:${apiKey.id}`)} onConfirm={() => deleteProviderApiKey(apiKey)}><Trash2Icon /></ConfirmAction><Button nativeButton={false} aria-label={`View account for ${apiKey.name}`} title="View account" size="icon-sm" variant="outline" render={<Link to={accountPath} />}><ChevronRightIcon /></Button></div></TableCell>
+function ProviderKeyActions({ apiKey, accountPath, isPending, editApiKey, setToggleAccount, deleteProviderApiKey }: Pick<ProviderKeyRowProps, "apiKey" | "isPending" | "editApiKey" | "setToggleAccount" | "deleteProviderApiKey"> & { accountPath?: string }) {
+  return <TableCell density="flush" className="align-middle" onClick={(event) => event.stopPropagation()}><div className="flex items-center justify-end gap-1"><Button aria-label={`Edit ${apiKey.name}`} size="icon-sm" variant="outline" onClick={() => editApiKey(apiKey)}><PencilIcon /></Button><Button aria-label={`${apiKey.enabled ? "Disable" : "Enable"} ${apiKey.name}`} aria-busy={isPending(`toggle-provider-api-key:${apiKey.id}`)} size="icon-sm" variant="outline" disabled={isPending(`toggle-provider-api-key:${apiKey.id}`)} onClick={() => setToggleAccount(apiKey)}><PowerIcon /></Button><ConfirmAction title={`Delete ${apiKey.name}?`} description="Requests currently routed through this key will fail." pending={isPending(`delete-provider-api-key:${apiKey.id}`)} onConfirm={() => deleteProviderApiKey(apiKey)}><Trash2Icon /></ConfirmAction>{accountPath && <Button nativeButton={false} aria-label={`View account for ${apiKey.name}`} title="View account" size="icon-sm" variant="outline" render={<Link to={accountPath} />}><ChevronRightIcon /></Button>}</div></TableCell>
 }
 
 function CodexResetDialog({ resetAccount, setResetAccount, resetConfirmation, setResetConfirmation, isPending, redeemReset }: {

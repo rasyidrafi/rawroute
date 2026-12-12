@@ -1,3 +1,4 @@
+import { useAccountAdapters } from "./use-account-adapters"
 import { useState, type FormEvent } from "react"
 import { toast } from "sonner"
 
@@ -35,7 +36,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
   const [supportPromptCacheKey, setSupportPromptCacheKey] = useState(provider?.supportPromptCacheKey === true)
   const [reasoningSummaries, setReasoningSummaries] = useState(provider?.reasoningSummaries === true)
   const authOptions = supportedProviderAuthTypes()
-  const detectedProvider = detectKnownProvider(baseUrl)
+  const detectedProvider = detectKnownProvider(baseUrl, useAccountAdapters(), provider?.catalogLink?.providerId)
 
   function setProtocolAndAuth(nextProtocol: Protocol) {
     setProtocol(nextProtocol)

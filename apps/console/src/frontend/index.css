@@ -23,6 +23,8 @@
   --color-console-subtle: var(--color-slate-500);
   --color-console-skeleton: var(--color-slate-800);
   --color-success: var(--color-emerald-500);
+  --color-success-foreground: var(--color-emerald-700);
+  --color-success-bright: var(--color-emerald-300);
   --color-warning: var(--color-amber-500);
   --color-warning-foreground: var(--color-amber-600);
   --color-warning-bright: var(--color-amber-400);

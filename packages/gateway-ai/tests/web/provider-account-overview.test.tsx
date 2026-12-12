@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { ProviderAccountOverview } from "../../src/web/components/provider-account-overview"
+import { formatAccount } from "../../src/server/provider-account/format"
 import type { ProviderAccount } from "../../src/contracts/provider-account"
 
 test("renders only present fields and keeps catalog value distinct from charge", () => {
@@ -77,4 +78,81 @@ test("percentage-only windows use full width and authoritative statuses", () => 
   expect(markup).not.toContain("Allowance exhausted")
   expect(markup).not.toContain("Requests")
   expect(markup).toContain('aria-busy="true"')
+})
+
+test("private model access remains visible when a browser session expires", () => {
+  const markup = renderToStaticMarkup(<ProviderAccountOverview account={{ accessibleModels: ["model-one"] }}
+    sectionErrors={[{ section: "balance", status: 401, code: "session_rejected", message: "private message" }]} />)
+  expect(markup).toContain("Models available to this key (1)")
+  expect(markup).toContain("model-one")
+  expect(markup).toContain("Update the session cookie")
+  expect(markup).not.toContain("private message")
+  expect(markup).not.toContain("Plan limits")
+})
+
+test("a management balance and total charges are labeled as organization-wide", () => {
+  const markup = renderToStaticMarkup(<ProviderAccountOverview account={{ usageScope: "organization", available: "12 USD", charge: "5 USD" }} />)
+  expect(markup).toContain("Organization credit balance")
+  expect(markup).toContain("Organization total across all keys")
+  expect(markup).not.toContain("Visible to this key")
+})
+
+test("formats account notes, period end and repeated quota windows with expiry text", () => {
+  const account = formatAccount({
+    note: "Credits renew at the end of the period.",
+    periodEndsAt: "2026-12-30T08:02:05.000Z",
+    windows: [
+      { label: "Credits", expiresText: "2026-12-20 13:18:18" },
+      { label: "Credits", expiresText: "2026-12-25 13:18:18", remaining: 50, unit: "credits" },
+    ],
+  })
+  const markup = renderToStaticMarkup(<ProviderAccountOverview account={account} />)
+  expect(markup).toContain("Credits renew at the end of the period.")
+  expect(markup).toContain("Plan period ends 30 Dec 2026")
+  expect(markup).toContain("Expires 2026-12-20 13:18:18")
+  expect(markup).toContain("Expires 2026-12-25 13:18:18")
+  expect(markup).toContain("50 credits remaining")
+})
+
+test("labels snapshot capture dates by scope and section", () => {
+  const markup = renderToStaticMarkup(<ProviderAccountOverview account={{}} provenance={{
+    balance: { access: "snapshot", scope: "account", capturedAt: "2026-12-10T08:02:05.000Z" },
+    quota: { access: "snapshot", scope: "account", capturedAt: "2026-12-10T08:02:05.000Z" },
+    offers: { access: "snapshot", scope: "key", capturedAt: "2026-12-11T08:02:05.000Z" },
+    usage: { access: "management", scope: "organization", capturedAt: "2026-12-11T08:02:05.000Z" },
+  }} />)
+  expect(markup).toContain("Shared account snapshot captured 10 Dec 2026")
+  expect(markup).toContain("Balance, Quota")
+  expect(markup).toContain("This key snapshot captured 11 Dec 2026")
+  expect(markup).toContain("Private offers")
+  expect(markup).not.toContain("Organization snapshot")
+})
+
+test("shows current private offers separately from usage and omits expired offers", () => {
+  const endsAt = new Date(Date.now() + 86_400_000).toISOString()
+  const account = formatAccount({
+    charge: 5,
+    catalogValue: 9,
+    offers: [
+      { name: "Account promotion", state: "claimable", percent: 15, models: ["eligible-model"], endsAt },
+      { name: "Joined promotion", state: "joined", models: [], endsAt },
+      { name: "Automatic promotion", state: "automatic", models: [], endsAt },
+      { name: "Unavailable promotion", state: "unavailable", models: [], endsAt },
+      { name: "Expired promotion", state: "automatic", models: [], endsAt: "2020-01-01T00:00:00Z" },
+    ],
+  })
+  const markup = renderToStaticMarkup(<ProviderAccountOverview account={account} />)
+  expect(markup).toContain('aria-label="Private offers"')
+  expect(markup).toContain("Catalog value")
+  expect(markup).toContain("Available to claim")
+  expect(markup).toContain("15% off")
+  expect(markup).toContain("eligible-model")
+  expect(markup).toContain(">Joined<")
+  expect(markup).toContain(">Automatic<")
+  expect(markup).toContain(">Unavailable<")
+  expect(markup).not.toContain("Expired promotion")
+  expect(markup).not.toContain("<button")
+  expect(markup).not.toContain("<a ")
+  expect(renderToStaticMarkup(<ProviderAccountOverview account={{ offers: account.offers?.slice(-1) }} />))
+    .not.toContain("Private offers")
 })

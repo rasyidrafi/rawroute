@@ -27,7 +27,7 @@ test("bridge adds only Bynara and shares concurrent loads", async () => {
     calls++
     if (String(url).startsWith("https://models.dev")) return Response.json({ alpha: { models: { one: {} } } })
     expect(String(url)).toBe("http://bridge:3000/experimental/v2.0/api.json")
-    return Response.json({ alpha: { models: {} }, bynara: { name: "NaraRouter", models: { sol: {} } } })
+    return Response.json({ alpha: { models: {} }, bynara: { id: "bynara", name: "NaraRouter", x_catalog: { scope: "provider", stale_until: "2099-01-01T00:00:00Z" }, models: { sol: {} } } })
   } })
   const [providers, models] = await Promise.all([client.getProviders(), client.getModels()])
   expect(providers.map(p => p.name)).toEqual(["alpha", "NaraRouter"])
@@ -41,4 +41,89 @@ test("bridge failure leaves upstream intact", async () => {
     return Response.json({ alpha: { models: { one: {} } } })
   } })
   expect((await client.getModel("alpha/one"))?.id).toBe("alpha/one")
+})
+
+test("catalog merge rejects unscoped, private and stale snapshots", async () => {
+  for (const metadata of [undefined, { scope: "key", stale_until: "2099-01-01T00:00:00Z" },
+    { scope: "account", stale_until: "2099-01-01T00:00:00Z" }, { scope: "provider", stale_until: "2000-01-01T00:00:00Z" }]) {
+    const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge", fetchFn: async url =>
+      Response.json(String(url).startsWith("http://bridge")
+        ? { bynara: { id: "bynara", x_catalog: metadata, models: { private: {} } } }
+        : { alpha: { models: { one: {} } } }) })
+    expect((await client.getModels()).map(model => model.id)).toEqual(["alpha/one"])
+  }
+})
+
+test("Kenari union preserves upstream metadata, exact IDs, and the list price on an already discounted model", async () => {
+  let online = true
+  const upstream = { kenari: { name: "Kenari", models: {
+    sale: { name: "Original name", family: "family", limit: { context: 8192 }, cost: { text: { input: { price: 1 } } } },
+    original: { name: "Only upstream" },
+  } } }
+  const overlay = { kenari: { id: "kenari", x_catalog: { scope: "provider", stale_until: "2099-01-01T00:00:00Z" }, models: {
+    sale: { name: "Alias", cost: { text: { input: { price: 1, cache: { write: 3 } }, output: { price: 4 } } },
+      x_promotion: { ends_at: "2098-01-01T00:00:00Z", list: { input: 2, output: 8, cache_write: 6 }, discount_percent: { input: 50, output: 50, cache_write: 50 } } },
+    extra: { name: "Only bridge" },
+  } } }
+  const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge", fetchFn: async url =>
+    Response.json(String(url).startsWith("http://bridge") ? online ? overlay : {} : upstream) })
+  expect((await client.getModels("kenari")).map(model => model.id)).toEqual(["kenari/extra", "kenari/original", "kenari/sale"])
+  expect(await client.getModel("kenari/sale")).toMatchObject({
+    name: "Original name", family: "family", contextLimit: 8192,
+    pricing: { inputMicrosPerMillion: 1_000_000, cacheCreationMicrosPerMillion: 3_000_000 },
+    promotion: { discounts: { input: 50, cache_write: 50 }, list: { inputMicrosPerMillion: 2_000_000, cacheCreationMicrosPerMillion: 6_000_000 } },
+  })
+  online = false
+  client.clear()
+  expect((await client.getModels()).map(model => model.id)).toEqual(["kenari/original", "kenari/sale"])
+  await expect(client.getModels("kenari")).rejects.toThrow("incomplete")
+  const disabled = createModelsDevCatalogClient({ fetchFn: async () => Response.json(upstream) })
+  expect(await disabled.getModels("kenari")).toHaveLength(2)
+})
+
+test("unpriced temporary offers expire without persisting free schedules or losing upstream tiers", async () => {
+  const upstream = { openrouter: { models: { rich: { cost: { text: {
+    input: { price: 2, overrides: [{ when: { context: { gte: 100 } }, price: 4 }] }, output: { price: 8 },
+  } } } } } }
+  const x_catalog = { scope: "provider", stale_until: "2099-01-01T00:00:00Z" }
+  const cost = { text: { input: { price: 0 }, output: { price: 0 } } }
+  const condition = { x_openrouter: { pricing: { overrides: [{ utc_start: 100 }] } } }
+  const bridge = {
+    tokenharbor: { id: "tokenharbor", x_catalog, models: {
+      active: { cost, x_offer: { kind: "free", ends_at: "2098-01-01T00:00:00Z" } },
+      ended: { cost, x_offer: { kind: "free", ends_at: "2000-01-01T00:00:00Z" } },
+    } },
+    openrouter: { id: "openrouter", x_catalog, models: { rich: { cost }, additional: { cost, ...condition } } },
+    longcat: { id: "longcat", x_catalog, models: { limited: { x_offer: { kind: "discount" } } } },
+  }
+  const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge", fetchFn: async url =>
+    Response.json(String(url).startsWith("http://bridge") ? bridge : upstream) })
+  expect((await client.getModel("tokenharbor/active"))?.offer?.kind).toBe("free")
+  expect((await client.getModel("tokenharbor/active"))?.pricingInput).toBeUndefined()
+  expect((await client.getModel("tokenharbor/ended"))?.offer).toBeUndefined()
+  expect((await client.getModel("tokenharbor/ended"))?.pricingInput?.pricing).toEqual({})
+  expect((await client.getModel("longcat/limited"))?.offer?.kind).toBe("discount")
+  expect((await client.getModel("openrouter/rich"))?.contextTiers[0].inputMicrosPerMillion).toBe(4_000_000)
+  expect((await client.getModel("openrouter/additional"))?.pricingInput?.pricing).toEqual({})
+})
+
+test("preserves missing cache rates, honors explicit zeroes, and excludes batch-only additions", async () => {
+  const upstream = { tokenharbor: { models: { fast: { cost: { text: {
+    input: { price: 10, cache: { read: 0.4, write: 20 } }, output: { price: 30 },
+  } } } } } }
+  const x_catalog = { scope: "provider", stale_until: "2099-01-01T00:00:00Z" }
+  const bridge = {
+    tokenharbor: { id: "tokenharbor", x_catalog, models: {
+      fast: { cost: { text: { input: { price: 9, cache: { read: 0 } }, output: { price: 25 } } } },
+    } },
+    openrouter: { id: "openrouter", x_catalog, models: { chat: { type: "chat" }, batch: { type: "batch" } } },
+  }
+  const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge", fetchFn: async url =>
+    Response.json(String(url).startsWith("http://bridge") ? bridge : upstream) })
+  expect((await client.getModel("tokenharbor/fast"))?.pricing).toEqual({
+    inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 25_000_000,
+    cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 20_000_000,
+  })
+  expect(await client.getModel("openrouter/batch")).toBeUndefined()
+  expect(await client.getModel("openrouter/chat")).toBeDefined()
 })

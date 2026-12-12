@@ -248,3 +248,28 @@ test("percentage-only account refresh handles upstream rejection and transient d
   await page.getByRole("button", { name: "Refresh", exact: true }).click()
   await expect(page.getByText("100% used")).toBeVisible()
 })
+
+test("a custom URL waits for confirmation and only exposes the private offer on the detail page", async ({ page }) => {
+  const confirmation = { id: "bynara", hostname: "router.bynara.id", revision: "opaque-revision" }
+  let sends = 0
+  await page.route("**/api/admin/providers/custom/api-keys/selected/account", async route => {
+    const base = { apiKey: { id: "selected", name: "Selected key" }, provider: { id: "custom" } }
+    if (route.request().method() === "GET") return route.fulfill({ json: { ...base, status: "unsupported", confirmation } })
+    expect(route.request().method()).toBe("POST")
+    expect(route.request().postDataJSON()).toEqual(confirmation)
+    sends++
+    return route.fulfill({ json: { ...base, status: "supported", account: {
+      accessibleModels: ["exact-alias:free"],
+      offers: [{ name: "Member deal", models: ["exact-alias:free"], state: "claimable", endsAt: "2099-01-01T00:00:00Z" }],
+    }, provenance: { offers: { scope: "account", access: "session" } } } })
+  })
+  await page.goto("/dashboard/ai/providers/custom/api-keys/selected")
+  await expect(page.getByText(/will send this key to router.bynara.id/)).toBeVisible()
+  expect(sends).toBe(0)
+  await page.getByRole("button", { name: "Send key and read account" }).click()
+  await expect(page.getByText("Available to claim")).toBeVisible()
+  await expect(page.getByText("Shared account · Private offers")).toBeVisible()
+  expect(sends).toBe(1)
+  await page.getByText(/Models available to this key/).click()
+  await expect(page.getByText("exact-alias:free", { exact: true })).toBeVisible()
+})

@@ -12,12 +12,14 @@ export interface ProviderAccountQuotaWindow {
   label: string
   used?: string
   limit?: string
-  percent: number
+  percent?: number
+  remaining?: string
   resets?: string
+  expiresText?: string
   status?: "exhausted" | "disabled" | "not-started"
 }
 
-export type ProviderAccountSection = "balance" | "quota" | "usage"
+export type ProviderAccountSection = "balance" | "quota" | "usage" | "access" | "offers"
 export type ProviderAccountSectionStatus = "success" | "unavailable"
 
 export type ProviderAccountSectionErrorCode =
@@ -25,6 +27,8 @@ export type ProviderAccountSectionErrorCode =
   | "shared_key_not_allowed"
   | "rate_limit_exceeded"
   | "internal_error"
+  | "session_rejected"
+  | "summary_unavailable"
   | "malformed_response"
 
 export interface ProviderAccountSectionError {
@@ -34,8 +38,19 @@ export interface ProviderAccountSectionError {
   message: string
 }
 
+export interface ProviderAccountOffer {
+  name: string
+  state: "unavailable" | "claimable" | "joined" | "automatic"
+  endsAt: string
+  models: string[]
+  percent?: number
+}
+
 export interface ProviderAccount {
   plan?: string
+  periodEndsAt?: string
+  note?: string
+  offers?: ProviderAccountOffer[]
   currency?: string
   available?: string
   balance?: string
@@ -47,7 +62,8 @@ export interface ProviderAccount {
   catalogValue?: string
   charge?: string
   models?: { name: string; requests: string; share: number }[]
-  usageScope?: "visible-to-key"
+  accessibleModels?: string[]
+  usageScope?: "visible-to-key" | "organization"
   usageWindow?: ProviderAccountUsageWindow
 }
 
@@ -59,10 +75,16 @@ export type ProviderAccountDetail = {
   /** The upstream account data accessible to this key; keys may share it. */
   sharedAccountNote: string
   status: ProviderAccountStatus
+  confirmation?: { id: string; hostname: string; revision: string }
   /** Sanitized message for unsupported or error states. Never an upstream body. */
   message?: string
   account?: ProviderAccount
-  sections: Record<ProviderAccountSection, ProviderAccountSectionStatus>
+  sections: Record<"balance" | "quota" | "usage", ProviderAccountSectionStatus> & Partial<Record<"access" | "offers", ProviderAccountSectionStatus>>
+  provenance?: Partial<Record<ProviderAccountSection, {
+    access: "inference" | "management" | "session" | "public" | "snapshot"
+    scope: "provider" | "organization" | "account" | "key"
+    capturedAt: string
+  }>>
   sectionErrors: ProviderAccountSectionError[]
   partial: boolean
   fetchedAt?: string

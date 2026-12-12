@@ -1,8 +1,10 @@
-import type { CatalogPromotion, CanonicalModelSummary } from "../contracts/domain"
+import type { CatalogOffer, CatalogPromotion, CanonicalModelSummary } from "../contracts/domain"
 import { modelsDevPricing, modelsDevPricingInput } from "./models-dev-pricing"
 
 export const MODELS_DEV_URL = "https://models.dev/experimental/v2.0/api.json"
 const MODELS_DEV_TTL_MS = 60 * 60 * 1000
+// Adding a publishing adapter is a separate decision from account discovery.
+export const bridgeCatalogIds = new Set(["bynara", "kenari", "tokenharbor", "opendesign", "openrouter", "longcat", "meta"])
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 100
 
@@ -29,12 +31,19 @@ function toCatalogModel(provider: string, modelId: string, value: unknown): Cata
   const id = `${provider}/${modelId}`
   const name = typeof detail.name === "string" && detail.name.trim() ? detail.name.trim() : id
   const family = typeof detail.family === "string" && detail.family.trim() ? detail.family.trim() : null
-  const promotion = provider === "bynara" ? bridgePromotion(detail) : undefined
+  const promotion = bridgeCatalogIds.has(provider) ? bridgePromotion(detail) : undefined
+  const offer = bridgeCatalogIds.has(provider) ? bridgeOffer(detail) : undefined
   const model: CatalogModel = { id, name, provider, family, ...modelsDevPricing(detail), pricingInput: modelsDevPricingInput(detail), contextLimit: contextLimit(detail), source: "models.dev" }
   if (promotion && Date.parse(promotion.endsAt) <= Date.now()) {
     model.pricing = promotion.list
     model.pricingInput = { pricing: promotion.list, contextTiers: [], serviceTiers: [] }
   } else if (promotion) model.promotion = promotion
+  if (!promotion && offer) {
+    model.offer = offer
+    // An offer with no published fallback must never become a permanent
+    // linked price. The catalog can still show the temporary rate and label.
+    if (offer.endsAt) model.pricingInput = undefined
+  }
   return model
 }
 
@@ -55,6 +64,18 @@ function buildCatalogModels(catalog: RawCatalog) {
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
+function bridgeOffer(detail: RawCatalog): CatalogOffer | undefined {
+  const offer = asRecord(detail.x_offer)
+  if (!offer || (offer.kind !== "free" && offer.kind !== "discount")) return
+  if (offer.ends_at === undefined) {
+    const staleAt = typeof offer.stale_at === "string" ? offer.stale_at : undefined
+    if (!staleAt || Date.parse(staleAt) > Date.now()) return { kind: offer.kind, staleAt }
+    return
+  }
+  if (typeof offer.ends_at === "string" && Date.parse(offer.ends_at) > Date.now())
+    return { kind: offer.kind, endsAt: offer.ends_at }
+}
+
 function bridgePromotion(detail: RawCatalog): CatalogPromotion | undefined {
   const promo = asRecord(detail.x_promotion)
   const list = asRecord(promo?.list)
@@ -62,12 +83,12 @@ function bridgePromotion(detail: RawCatalog): CatalogPromotion | undefined {
   if (!promo || typeof promo.ends_at !== "string" || !Number.isFinite(Date.parse(promo.ends_at))
     || !list || asNumber(list.input) === undefined || asNumber(list.output) === undefined) return
   const discounts: CatalogPromotion["discounts"] = {}
-  for (const key of ["input", "output", "cache_read"] as const) {
+  for (const key of ["input", "output", "cache_read", "cache_write"] as const) {
     const value = asNumber(percent?.[key])
     if (value && value <= 100) discounts[key] = value
   }
   const { pricing } = modelsDevPricing({ cost: { text: {
-    input: { price: list.input, cache: { read: list.cache_read } }, output: { price: list.output },
+    input: { price: list.input, cache: { read: list.cache_read, write: list.cache_write } }, output: { price: list.output },
   } } })
   return { endsAt: promo.ends_at, discounts, list: pricing }
 }
@@ -91,10 +112,54 @@ function indexCatalog(raw: RawCatalog) {
   return { models, providers }
 }
 
+// Exact model IDs define the union. Keep upstream metadata and use the
+// provider's effective rate directly, even when upstream already reflects a sale.
+function mergeTextCost(previous: RawCatalog | undefined, cost: RawCatalog | undefined) {
+  const text = asRecord(cost?.text)
+  const prior = asRecord(previous?.text)
+  if (!text || !prior) return { ...previous, ...cost }
+  const input = asRecord(text.input)
+  const priorInput = asRecord(prior.input)
+  return { ...previous, ...cost, text: {
+    ...prior, ...text,
+    input: { ...priorInput, ...input, cache: { ...asRecord(priorInput?.cache), ...asRecord(input?.cache) } },
+    output: { ...asRecord(prior.output), ...asRecord(text.output) },
+  } }
+}
+
+function mergeProvider(base: unknown, overlay: RawCatalog, additions: RawCatalog) {
+  const upstream = asRecord(base)
+  const models = { ...asRecord(upstream?.models) }
+  for (const [id, value] of Object.entries(additions)) {
+    const entry = asRecord(value)
+    if (!entry || entry.type === "batch" || !id || id === "__proto__" || (entry.id !== undefined && entry.id !== id)) continue
+    const existing = Object.hasOwn(models, id) ? asRecord(models[id]) : undefined
+    const previous = asRecord(existing?.cost)
+    const cost = asRecord(entry.cost)
+    const conditional = asRecord(asRecord(entry.x_openrouter)?.pricing)?.overrides
+    const offer = asRecord(entry.x_offer)
+    const expired = !!offer && !bridgeOffer(entry)
+    // OpenRouter can price by time of day and token thresholds. Never
+    // flatten a conditional schedule or discard the upstream cache tariffs.
+    const keepPrevious = expired || (overlay.id === "openrouter" &&
+      (previous?.text || (Array.isArray(conditional) && conditional.length)))
+    models[id] = {
+      ...entry, ...existing,
+      limit: { ...asRecord(entry.limit), ...asRecord(existing?.limit) },
+      cost: keepPrevious ? previous : mergeTextCost(previous, cost),
+      x_promotion: entry.x_promotion,
+      x_offer: !expired && offer ? { ...offer, stale_at: asRecord(overlay.x_catalog)?.stale_until } : undefined,
+    }
+  }
+  return { ...overlay, ...upstream, models }
+}
+
+export class IncompleteBridgeCatalog extends Error {}
+
 export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: FetchLike; bridgeUrl?: string; socket?: string }) {
   const ttlMs = args?.ttlMs ?? MODELS_DEV_TTL_MS
   const fetchFn = args?.fetchFn ?? fetch
-  type CatalogState = { expiresAt: number; models: CatalogModel[]; providers: ModelsDevProvider[]; byId: Map<string, CatalogModel> }
+  type CatalogState = { missing: Set<string>; expiresAt: number; models: CatalogModel[]; providers: ModelsDevProvider[]; byId: Map<string, CatalogModel> }
   let cachedCatalog: CatalogState | undefined
   let pendingLoad: Promise<CatalogState> | undefined
   let generation = 0
@@ -108,29 +173,43 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
     }
     let raw = base.raw
     let expiresAt = base.expiresAt
+    const missing = new Set(args?.bridgeUrl || args?.socket ? bridgeCatalogIds : [])
     if (args?.bridgeUrl || args?.socket) {
       try {
         const url = new URL("/experimental/v2.0/api.json", args.bridgeUrl || "http://localhost")
         const bridge = await fetchCatalog(fetchFn, url.href, 3000, args.socket)
-        const bynara = asRecord(bridge.bynara)
-        if (!asRecord(bynara?.models)) throw new Error("Missing Bynara catalog")
-        raw = { ...raw, bynara }
-        expiresAt = Math.min(expiresAt, Date.now() + 300_000)
+        for (const id of bridgeCatalogIds) {
+          const provider = asRecord(bridge[id])
+          const metadata = asRecord(provider?.x_catalog)
+          const until = typeof metadata?.stale_until === "string" ? Date.parse(metadata.stale_until) : NaN
+          const models = asRecord(provider?.models)
+          if (provider?.id !== id || metadata?.scope !== "provider" || !Number.isFinite(until)
+            || until <= Date.now() || !models || !Object.keys(models).length) {
+            expiresAt = Math.min(expiresAt, Date.now() + 30_000)
+            continue
+          }
+          raw = { ...raw, [id]: mergeProvider(raw[id], provider, models) }
+          missing.delete(id)
+          expiresAt = Math.min(expiresAt, until, Date.now() + 300_000)
+        }
       } catch {
         expiresAt = Math.min(expiresAt, Date.now() + 30_000)
       }
     }
     const { models, providers } = indexCatalog(raw)
-    for (const model of models) if (model.promotion) expiresAt = Math.min(expiresAt, Date.parse(model.promotion.endsAt))
-    return { models, providers, expiresAt }
+    for (const model of models) {
+      const cutoff = model.promotion?.endsAt ?? model.offer?.endsAt
+      if (cutoff) expiresAt = Math.min(expiresAt, Date.parse(cutoff))
+    }
+    return { models, providers, expiresAt, missing }
   }
 
   async function getCatalog() {
     if (cachedCatalog && cachedCatalog.expiresAt > Date.now()) return cachedCatalog
     if (!pendingLoad) {
       const loadGeneration = generation
-      const promise = loadCatalog(loadGeneration).then(({ models, providers, expiresAt }) => {
-        const catalog = { models, providers, byId: new Map(models.map((model) => [model.id, model])), expiresAt }
+      const promise = loadCatalog(loadGeneration).then(({ models, providers, expiresAt, missing }) => {
+        const catalog = { models, providers, missing, byId: new Map(models.map((model) => [model.id, model])), expiresAt }
         if (loadGeneration === generation) cachedCatalog = catalog
         return catalog
       }).finally(() => {
@@ -148,8 +227,13 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
       cachedCatalog = undefined
       pendingLoad = undefined
     },
-    async getModels() {
-      return (await getCatalog()).models
+    async getModels(syncProvider?: string) {
+      const catalog = await getCatalog()
+      // Reads can fall back to upstream. A partial sync would delist local
+      // additions and overwrite the saved end time with a transient sale price.
+      if (syncProvider && catalog.missing.has(syncProvider))
+        throw new IncompleteBridgeCatalog("The provider catalog is temporarily incomplete. Try syncing again later.")
+      return catalog.models
     },
     async getProviders() {
       return (await getCatalog()).providers
@@ -173,7 +257,7 @@ const modelsDevCatalogClient = createModelsDevCatalogClient({ bridgeUrl: process
 
 export function buildModelsDevCanonicalModels(catalog: RawCatalog) { return buildCatalogModels(catalog) }
 
-export async function getModelsDevCanonicalModels() { return modelsDevCatalogClient.getModels() }
+export async function getModelsDevCanonicalModels(syncProvider?: string) { return modelsDevCatalogClient.getModels(syncProvider) }
 export async function getModelsDevProviders() { return modelsDevCatalogClient.getProviders() }
 
 function normalizeSearch(value: string) {

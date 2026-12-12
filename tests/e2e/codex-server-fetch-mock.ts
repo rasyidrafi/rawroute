@@ -1,3 +1,4 @@
+process.env.RAWROUTE_BRIDGE_SOCKET = "/tmp/mock-account.sock"
 const realFetch = globalThis.fetch.bind(globalThis)
 let tokenHarborCalls = 0
 
@@ -49,34 +50,27 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
   }
 
-  if (url.origin === "https://tokenharbor.ai" && url.pathname === "/api/cli/free-tier" && method === "GET") {
-    const auth = new Headers(init?.headers).get("authorization")
-    if (auth !== "Bearer harbor-browser-test") return Response.json({ error: "unauthorized" }, { status: 401 })
-    tokenHarborCalls++
-    if (tokenHarborCalls === 2) return Response.json({ error: "email_verification_required", message: "Verify email" }, { status: 403 })
-    return Response.json({ on_plan: false, plan_name: null, plan_used_pct: 0, plan_exhausted: false, used_pct: 100, exhausted: false, models_enabled: true, activated: true, reset_at: null })
-  }
-
-  if (url.origin === "https://kenari.id") {
-    const auth = new Headers(init?.headers).get("authorization")
+  if (url.href === "http://localhost/v1/account/providers") return Response.json([
+    { id: "kenari", name: "Kenari", hostname: "kenari.id", credential: "inference" as const, rules: [{ path: "/v1", protocols: ["openai-chat"], auth: ["bearer"] }] },
+    { id: "tokenharbor", name: "Token Harbor", hostname: "tokenharbor.ai", credential: "inference" as const, rules: [{ path: "/", protocols: ["anthropic-messages"], auth: ["x-api-key"] }] },
+  ])
+  if (url.href === "http://localhost/v1/account" && method === "POST") {
+    const headers = new Headers(init?.headers)
+    const auth = headers.get("authorization")
+    if (headers.get("x-account-provider") === "tokenharbor") {
+      if (auth !== "Bearer harbor-browser-test") return Response.json({}, { status: 401 })
+      if (++tokenHarborCalls === 2) return Response.json({ message: "Token Harbor denied access. Verify the account email and try again." }, { status: 502 })
+      return Response.json({ account: { windows: [{ label: "Free models", percent: 100 }] },
+        sections: { quota: "success", balance: "unavailable", usage: "unavailable" }, sectionErrors: [], partial: false })
+    }
     const marker = auth === "Bearer kn-e2e-test-secret" ? 0 : auth === "Bearer kn-second-e2e" ? 1 : auth === "Bearer kn-replaced-secret" ? 3 : auth === "Bearer kn-first-should-map-first" ? 0 : 2
     const suffix = marker === 0 ? "" : `-e2e-${marker}`
-    const available = (5000000 + marker * 1000000)
-    if (url.pathname === "/v1/account/balance" && method === "GET") {
-      return Response.json({ object: "account.balance", balance_micro_idr: available, reserved_micro_idr: 0, available_micro_idr: available, currency: "IDR" })
-    }
-    if (url.pathname === "/v1/account/quota" && method === "GET") {
-      const used = 12000 + marker * 3000
-      return Response.json({ plan: { name: `Indie${suffix}`, windows: { week: { budget_rp: 75000, used_rp: used, remaining_rp: 75000 - used, used_frac: used / 75000, resets_at: "2026-10-13T07:12:00Z" } } }, coupon: null, alert_pct: 80 })
-    }
-    if (url.pathname === "/v1/usage" && method === "GET") {
-      return Response.json({
-        object: "usage.summary", start: 0, end: 0,
-        data: [{ model: `deepseek-v4-flash${suffix}`, billing_kind: "payg", requests: 10 + marker * 7, prompt_tokens: 1000, completion_tokens: 500, cached_prompt_tokens: 0, cache_write_prompt_tokens: 0, cost_micro_idr: 1000000 + marker * 250000, catalog_micro_idr: 1000000 + marker * 250000 }],
-        total: { requests: 10 + marker * 7, prompt_tokens: 1000, completion_tokens: 500, cached_prompt_tokens: 0, cache_write_prompt_tokens: 0, cost_micro_idr: 1000000 + marker * 250000, catalog_micro_idr: 1000000 + marker * 250000 },
-      })
-    }
-    return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 })
+    return Response.json({
+      account: { currency: "IDR", available: 5 + marker, balance: 5 + marker, reserved: 0,
+        plan: `Indie${suffix}`, windows: [{ label: "Weekly", percent: 16, used: 12000, limit: 75000 }],
+        requests: 10, models: [{ name: `deepseek-v4-flash${suffix}`, requests: 10, share: 100 }] },
+      sections: { quota: "success", balance: "success", usage: "success" }, sectionErrors: [], partial: false,
+    })
   }
 
   return realFetch(input, init)

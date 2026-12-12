@@ -1,3 +1,4 @@
+import { accountAdapters } from "../../../../provider-account"
 import { normalizeProviderBaseUrl } from "../../../../../contracts/provider-capabilities"
 import { jsonError } from "@rawroute/observability/contracts/http"
 import { cleanId } from "../../../../model-identifiers"
@@ -6,7 +7,8 @@ import { validateProviderHeaders } from "../../../../provider-headers"
 import { listProviders, upsertProvider } from "../../../../store"
 import type { Protocol, Provider } from "../../../../../contracts/domain"
 
-export async function GET() {
+export async function GET(request?: Request) {
+  if (request && new URL(request.url).searchParams.has("accountAdapters")) return Response.json(await accountAdapters(), { headers: { "Cache-Control": "no-store" } })
   const providers = await listProviders()
   return Response.json({ providers })
 }

@@ -3,10 +3,25 @@ import { closeLocalCache } from "@rawroute/platform/server/local-cache"
 import { DEFAULT_WORKSPACE_ID } from "@rawroute/platform/contracts/workspace"
 import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { upsertProvider, upsertProviderApiKey, deleteProvider, deleteProviderApiKey, _resetMemoryBackend } from "../../../../../../../../store"
-import { setKenariFetchForTests, setTokenHarborFetchForTests } from "../../../../../../../../provider-account"
-import { GET } from "./index"
+import { applyCatalog, upsertProvider, upsertProviderApiKey, deleteProvider, deleteProviderApiKey, _resetMemoryBackend } from "../../../../../../../../store"
+import { GET, POST } from "./index"
 
+let managementTarget: { providerId: string; apiKeyId: string } | undefined
+const adapters = [
+  { id: "kenari", name: "Kenari", hostname: "kenari.id", credential: "inference" as const, rules: [{ path: "/v1", protocols: ["openai-chat"], auth: ["bearer"] }] },
+  { id: "tokenharbor", name: "Token Harbor", hostname: "tokenharbor.ai", credential: "inference" as const, rules: [
+    { path: "/v1", protocols: ["openai-chat"], auth: ["bearer"] },
+    { path: "/", protocols: ["anthropic-messages"], auth: ["bearer", "x-api-key"] },
+  ] },
+]
+
+const originalSocket = process.env.RAWROUTE_BRIDGE_SOCKET
+let server: Bun.Server<undefined>
+let handle: (request: Request) => Response | Promise<Response>
+const calls: { url: string; auth: string | null }[] = []
+function success(account: object) {
+  return Response.json({ account, sections: { balance: "success", quota: "unavailable", usage: "unavailable" }, sectionErrors: [], partial: false })
+}
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 
 beforeEach(async () => {
@@ -15,25 +30,25 @@ beforeEach(async () => {
   Object.assign(process.env, { NODE_ENV: "test", STORAGE_BACKEND: "memory", SQLITE_PATH: ":memory:" })
   globalThis.__rawrouteMemoryAudit = []
   _resetMemoryBackend()
-  setKenariFetchForTests((async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(String(input))
-    const auth = new Headers(init?.headers).get("authorization") ?? ""
-    if ((globalThis as unknown as { __accountCalls?: unknown[] }).__accountCalls) (globalThis as unknown as { __accountCalls: unknown[] }).__accountCalls.push({ url: url.toString(), auth })
-    if (url.pathname === "/v1/account/balance") return Response.json({ object: "account.balance", balance_micro_idr: 5_000_000, reserved_micro_idr: 0, available_micro_idr: 5_000_000, currency: "IDR" })
-    if (url.pathname === "/v1/account/quota") return Response.json({ plan: null, coupon: null, alert_pct: 80 })
-    if (url.pathname === "/v1/usage") {
-      return Response.json({
-        object: "usage.summary", start: 0, end: 0, data: [],
-        total: { requests: 3, prompt_tokens: 10, completion_tokens: 5, cached_prompt_tokens: 0, cache_write_prompt_tokens: 0, cost_micro_idr: 500_000, catalog_micro_idr: 500_000 },
-      })
-    }
-    return Response.json({}, { status: 404 })
-  }) as typeof fetch)
+  managementTarget = undefined
+  calls.length = 0
+  handle = () => success({ available: 5, currency: "IDR", requests: 3 })
+  const unix = "/tmp/rawroute-" + crypto.randomUUID() + ".sock"
+  process.env.RAWROUTE_BRIDGE_SOCKET = unix
+  server = Bun.serve({ unix, fetch(request) {
+    if (new URL(request.url).pathname === "/v1/account/providers") return Response.json(managementTarget ? [{
+      id: "managed", name: "Managed", hostname: "managed.test", credential: "bridge", targets: [managementTarget],
+      rules: [{ path: "/v1", protocols: ["openai-chat"], auth: ["bearer"] }],
+    }] : adapters)
+    calls.push({ url: request.url, auth: request.headers.get("authorization") })
+    return handle(request)
+  } })
 })
 
 afterEach(async () => {
-  setKenariFetchForTests(undefined)
-  setTokenHarborFetchForTests(undefined)
+  await server.stop(true)
+  if (originalSocket) process.env.RAWROUTE_BRIDGE_SOCKET = originalSocket
+  else delete process.env.RAWROUTE_BRIDGE_SOCKET
   await closeLocalDatabase()
   await closeLocalCache()
 })
@@ -76,18 +91,16 @@ test("distinct keys send distinct outbound secrets and receive distinct page ide
   await runInWorkspace(workspace, async () => {
     const first = await createKenariKey("distinct-first", "kn-distinct-first")
     const second = await upsertProviderApiKey(first.provider.id, { name: "distinct-second", key: "kn-distinct-second" })
-    const calls: { url: string; auth: string | null }[] = []
-    ;(globalThis as unknown as { __accountCalls: typeof calls }).__accountCalls = calls
 
     await GET(new Request("http://rawroute.test/account"), { providerId: first.provider.id, apiKeyId: first.apiKey.id })
     await GET(new Request("http://rawroute.test/account"), { providerId: first.provider.id, apiKeyId: second.id })
 
     const firstCalls = calls.filter((call) => call.auth === "Bearer kn-distinct-first")
     const secondCalls = calls.filter((call) => call.auth === "Bearer kn-distinct-second")
-    expect(firstCalls.length).toBe(3)
-    expect(secondCalls.length).toBe(3)
-    expect(firstCalls.every((call) => call.url.startsWith("https://kenari.id/v1/"))).toBe(true)
-    expect(secondCalls.every((call) => call.url.startsWith("https://kenari.id/v1/"))).toBe(true)
+    expect(firstCalls.length).toBe(1)
+    expect(secondCalls.length).toBe(1)
+    expect(firstCalls.every((call) => call.url === "http://localhost/v1/account")).toBe(true)
+    expect(secondCalls.every((call) => call.url === "http://localhost/v1/account")).toBe(true)
     expect(calls.some((call) => call.auth === "Bearer kn-distinct-first" || call.auth === "Bearer kn-distinct-second")).toBe(true)
   })
 })
@@ -95,8 +108,6 @@ test("distinct keys send distinct outbound secrets and receive distinct page ide
 test("wrong workspace, deleted key, deleted provider and ineligible provider make no calls", async () => {
   await runInWorkspace(workspace, async () => {
     const first = await createKenariKey("wrong-workspace", "kn-wrong-workspace")
-    const calls: { url: string; auth: string | null }[] = []
-    ;(globalThis as unknown as { __accountCalls: typeof calls }).__accountCalls = calls
 
     await runInWorkspace({ id: "other-workspace", storageMode: "scoped" }, async () => {
       const wrongWorkspace = await GET(new Request("http://rawroute.test/account"), { providerId: first.provider.id, apiKeyId: first.apiKey.id })
@@ -146,38 +157,7 @@ test("secret is never echoed and 404/400 cases are exact", async () => {
 
 test("successful upstream display fields cannot echo the selected key", async () => {
   const secret = "kn-echo-plan-model-window-7f3a"
-  setKenariFetchForTests((async (input: RequestInfo | URL) => {
-    const url = new URL(String(input))
-    if (url.pathname === "/v1/account/balance") {
-      return Response.json({ object: "account.balance", balance_micro_idr: 5_000_000, reserved_micro_idr: 0, available_micro_idr: 5_000_000, currency: "IDR" })
-    }
-    if (url.pathname === "/v1/account/quota") {
-      return Response.json({
-        plan: {
-          name: `Plan ${secret}`,
-          windows: {
-            week: { used_rp: 12000, budget_rp: 75000, used_frac: 0.16, resets_at: "2026-10-13T07:12:00Z" },
-            constructor: { used_rp: 1, budget_rp: 100 },
-            [secret]: { used_rp: 2, budget_rp: 200 },
-          },
-        },
-        coupon: null,
-        alert_pct: 80,
-      })
-    }
-    if (url.pathname === "/v1/usage") {
-      return Response.json({
-        object: "usage.summary", start: 0, end: 0,
-        data: [
-          { model: `leak-${secret}-model`, requests: 5 },
-          { model: "safe-model", requests: 7 },
-        ],
-        total: { requests: 12, prompt_tokens: 10, completion_tokens: 5, cost_micro_idr: 500_000, catalog_micro_idr: 500_000 },
-      })
-    }
-    return Response.json({}, { status: 404 })
-  }) as typeof fetch)
-
+  handle = () => success({ plan: secret })
   await runInWorkspace(workspace, async () => {
     const { provider, apiKey } = await createKenariKey("echo", secret)
     const response = await GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
@@ -185,12 +165,19 @@ test("successful upstream display fields cannot echo the selected key", async ()
     const text = await response.text()
     expect(text).not.toContain(secret)
     const body = JSON.parse(text)
-    expect(body.status).toBe("supported")
-    expect(body.sections).toEqual({ balance: "success", quota: "success", usage: "success" })
-    expect(body.account.plan).toBeUndefined()
-    expect(body.account.windows).toEqual([expect.objectContaining({ label: "Weekly", percent: 16, used: "Rp 12,000", limit: "Rp 75,000" })])
-    expect(body.account.models).toEqual([{ name: "safe-model", requests: "7", share: 58 }])
-    expect(body.account.requests).toBe("12")
+    expect(body.status).toBe("error")
+  })
+})
+
+test("disabled or unreachable bridge never dispatches a key", async () => {
+  await runInWorkspace(workspace, async () => {
+    const { provider, apiKey } = await createKenariKey("disabled", "private-key")
+    for (const socket of ["", "/tmp/missing-" + crypto.randomUUID()]) {
+      process.env.RAWROUTE_BRIDGE_SOCKET = socket
+      const response = await GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
+      expect((await response.json()).status).toBe("unsupported")
+    }
+    expect(calls).toHaveLength(0)
   })
 })
 
@@ -206,8 +193,6 @@ test("reserved codex prefix is unsupported and makes no outbound call", async ()
       enabled: true,
     })
     const apiKey = await upsertProviderApiKey(provider.id, { name: "main", key: "kn-codex-prefix" })
-    const calls: { url: string; auth: string | null }[] = []
-    ;(globalThis as unknown as { __accountCalls: typeof calls }).__accountCalls = calls
     const response = await GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
     expect(response.status).toBe(400)
     const body = await response.json()
@@ -247,8 +232,6 @@ test("authType none is unsupported and makes no outbound call", async () => {
       enabled: true,
     })
     const apiKey = await upsertProviderApiKey(provider.id, { name: "main", key: "kn-none-auth" })
-    const calls: { url: string; auth: string | null }[] = []
-    ;(globalThis as unknown as { __accountCalls: typeof calls }).__accountCalls = calls
     const response = await GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
     const body = await response.json()
     expect(body.status).toBe("unsupported")
@@ -258,14 +241,14 @@ test("authType none is unsupported and makes no outbound call", async () => {
 
 test("deletion during upstream wait does not abort the already-dispatched read", async () => {
   const resolvers: Array<() => void> = []
-  setKenariFetchForTests((async () => {
+  handle = async () => {
     await new Promise<void>((resolve) => resolvers.push(resolve))
-    return Response.json({ object: "account.balance", balance_micro_idr: 2_000_000, reserved_micro_idr: 0, available_micro_idr: 2_000_000, currency: "IDR" })
-  }) as unknown as typeof fetch)
+    return success({ available: 2, currency: "IDR" })
+  }
   await runInWorkspace(workspace, async () => {
     const { provider, apiKey } = await createKenariKey("race", "kn-delete-race")
     const pending = GET(new Request("http://rawroute.test/account"), { providerId: provider.id, apiKeyId: apiKey.id })
-    while (resolvers.length < 3) await new Promise((resolve) => setTimeout(resolve, 1))
+    while (resolvers.length < 1) await new Promise((resolve) => setTimeout(resolve, 1))
     await deleteProviderApiKey(provider.id, apiKey.id)
     for (const resolve of resolvers) resolve()
     const response = await pending
@@ -286,12 +269,12 @@ test("Token Harbor starts one selected-key account read inside a SQLite snapshot
   const ready = new Promise<void>(resolve => { started = resolve })
   const hold = new Promise<void>(resolve => { release = resolve })
   const calls: string[] = []
-  setTokenHarborFetchForTests((async (_url, init) => {
-    calls.push(new Headers(init?.headers).get("authorization") ?? "")
+  handle = async request => {
+    calls.push(request.headers.get("authorization") ?? "")
     started?.()
     await hold
-    return Response.json({ on_plan: false, plan_name: null, plan_used_pct: 0, plan_exhausted: false, used_pct: 5, exhausted: false, models_enabled: true, activated: true, reset_at: null })
-  }) as typeof fetch)
+    return success({ windows: [{ label: "Free", percent: 5 }] })
+  }
   await runInWorkspace(workspace, async () => {
     const provider = await upsertProvider({ name: "Harbor", prefix: "harbor", baseUrl: "https://tokenharbor.ai", protocol: "anthropic-messages", authType: "x-api-key", headers: {}, enabled: true })
     const apiKey = await upsertProviderApiKey(provider.id, { name: "selected", key: "harbor-test-secret" })
@@ -316,8 +299,6 @@ test("Token Harbor starts one selected-key account read inside a SQLite snapshot
 })
 
 test("ineligible Token Harbor configurations make no outbound account calls", async () => {
-  let calls = 0
-  setTokenHarborFetchForTests((async () => { calls++; throw new Error("unexpected call") }) as unknown as typeof fetch)
   await runInWorkspace(workspace, async () => {
     for (const [index, baseUrl, protocol, authType] of [
       [0, "https://api.tokenharbor.ai/v1", "openai-chat", "bearer"],
@@ -331,11 +312,11 @@ test("ineligible Token Harbor configurations make no outbound account calls", as
       expect((await response.json()).status).toBe("unsupported")
     }
   })
-  expect(calls).toBe(0)
+  expect(calls).toHaveLength(0)
 })
 
 test("Token Harbor upstream rejection returns a sanitized dashboard error state", async () => {
-  setTokenHarborFetchForTests((async () => Response.json({ error: "email_verification_required", message: "synthetic-key" }, { status: 403 })) as unknown as typeof fetch)
+  handle = () => Response.json({ message: "Verify the account email" }, { status: 502 })
   await runInWorkspace(workspace, async () => {
     const provider = await upsertProvider({ name: "Harbor", prefix: "harbor-rejected", baseUrl: "https://tokenharbor.ai/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true })
     const apiKey = await upsertProviderApiKey(provider.id, { name: "key", key: "synthetic-key" })
@@ -347,5 +328,53 @@ test("Token Harbor upstream rejection returns a sanitized dashboard error state"
     expect(body.status).toBe("error")
     expect(body.message).toContain("Verify the account email")
     expect(body.account).toBeUndefined()
+  })
+})
+
+
+test("a catalog-only match requires an explicit matching destination before dispatch", async () => {
+  await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({ name: "Proxy", prefix: "proxy", baseUrl: "https://proxy.test/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true })
+    const apiKey = await upsertProviderApiKey(provider.id, { name: "key", key: "proxy-secret" })
+    await applyCatalog(provider.id, { action: "link", providerId: "kenari", autoEnable: false }, [])
+    const params = { providerId: provider.id, apiKeyId: apiKey.id }
+    const url = "http://rawroute.test/account"
+    const { confirmation } = await (await GET(new Request(url), params)).json()
+    expect(confirmation).toEqual({ id: "kenari", hostname: "kenari.id", revision: expect.any(String) })
+    await POST(new Request(url, { method: "POST", body: JSON.stringify({ ...confirmation, id: "other" }) }), params)
+    expect(calls).toHaveLength(0)
+    const response = await POST(new Request(url, { method: "POST", body: JSON.stringify(confirmation) }), params)
+    expect((await response.json()).status).toBe("supported")
+    expect(calls).toHaveLength(1)
+    await upsertProviderApiKey(provider.id, { originalId: apiKey.id, name: "key", key: "replacement-key" })
+    const stale = await POST(new Request(url, { method: "POST", body: JSON.stringify(confirmation) }), params)
+    expect((await stale.json()).confirmation.revision).not.toBe(confirmation.revision)
+    expect(calls).toHaveLength(1)
+  })
+})
+
+test("bridge-owned credentials use a trusted workspace and key reference without forwarding the inference secret", async () => {
+  await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({ name: "Managed", prefix: "managed", baseUrl: "https://managed.test/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true })
+    const secret = "synthetic-inference-secret"
+    const apiKey = await upsertProviderApiKey(provider.id, { name: "one", key: secret })
+    const other = await upsertProviderApiKey(provider.id, { name: "two", key: "other-secret" })
+    managementTarget = { providerId: provider.id, apiKeyId: apiKey.id }
+    const request = new Request("http://rawroute.test/account", { headers: { "X-Workspace-Id": "forged", "X-Key-Id": "forged" } })
+    const ignored = await GET(request, { ...managementTarget, apiKeyId: other.id })
+    expect((await ignored.json()).status).toBe("unsupported")
+    expect(calls).toHaveLength(0)
+    let sent: Headers | undefined
+    handle = req => {
+      sent = req.headers
+      return success({ currency: "USD", available: 12.5, usageScope: "organization" })
+    }
+    const response = await GET(request, managementTarget)
+    expect((await response.json()).account.available).toBe("12.50 USD")
+    expect(sent?.has("authorization")).toBe(false)
+    expect(sent?.get("X-Key-Digest")).toBe(Bun.SHA256.hash(secret, "hex"))
+    expect(sent?.get("X-Workspace-Id")).toBe(DEFAULT_WORKSPACE_ID)
+    expect(sent?.get("X-Provider-Id")).toBe(provider.id)
+    expect(sent?.get("X-Key-Id")).toBe(apiKey.id)
   })
 })

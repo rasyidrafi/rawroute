@@ -1,53 +1,59 @@
-import { isVerifiedTokenHarborOrigin, supportsProviderAccount } from "../../contracts/provider-detection"
-import type { Provider } from "../../contracts/domain"
-import type { ProviderAccount, ProviderAccountDetail, ProviderAccountSection, ProviderAccountSectionError, ProviderAccountSectionStatus } from "../../contracts/provider-account"
-import { fetchTokenHarborAccount, TokenHarborError } from "./tokenharbor"
-import { fetchKenariAccount, KenariError, KenariKeyNotAllowedError } from "./kenari"
+import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
+import { formatAccount } from "./format"
+import type { AccountAdapter } from "../../contracts/provider-detection"
+import type { ProviderAccountDetail } from "../../contracts/provider-account"
 
-export { setTokenHarborFetchForTests } from "./tokenharbor"
-export { setKenariFetchForTests } from "./kenari"
-
-export interface ProviderAccountResult {
-  account: ProviderAccount
-  sections: Record<ProviderAccountSection, ProviderAccountSectionStatus>
-  sectionErrors: ProviderAccountSectionError[]
-  partial: boolean
+const endpoint = "http://localhost/v1/account"
+function contextHeaders() {
+  return { "Cache-Control": "no-store", "X-Workspace-Id": currentWorkspaceId() }
 }
 
-const unknownSections: Record<ProviderAccountSection, "unavailable"> = { balance: "unavailable", quota: "unavailable", usage: "unavailable" }
-
-/** Account endpoints are fixed; provider baseUrl is never used to build them. */
-export function providerAccountAdapter(provider: Provider) {
-  return !supportsProviderAccount(provider) ? undefined : isVerifiedTokenHarborOrigin(provider) ? fetchTokenHarborAccount : fetchKenariAccount
-}
-
-export const SHARED_ACCOUNT_NOTE = "Account data visible to this key. Other keys from the same account can show the same figures."
-
-export async function buildProviderAccountDetail(
-  provider: Provider,
-  apiKey: { id: string; name: string; enabled: boolean; createdAt: string },
-  secret: string,
-  pending?: Promise<ProviderAccountResult>,
-): Promise<ProviderAccountDetail> {
-  const base = {
-    provider: { id: provider.id, name: provider.name, prefix: provider.prefix },
-    apiKey,
-    sharedAccountNote: SHARED_ACCOUNT_NOTE,
-    fetchedAt: new Date().toISOString(),
-  }
-  const adapter = providerAccountAdapter(provider)
-  if (!adapter) return { ...base, status: "unsupported", message: "This provider does not offer an account overview.", sections: unknownSections, sectionErrors: [], partial: false }
+export async function accountAdapters(): Promise<AccountAdapter[]> {
+  const unix = process.env.RAWROUTE_BRIDGE_SOCKET
+  if (!unix) return []
   try {
-    const { account, sections, sectionErrors, partial } = await (pending ?? adapter(secret))
-    return { ...base, status: "supported", account, sections, sectionErrors, partial }
-  } catch (error) {
-    const sectionErrors: ProviderAccountSectionError[] = []
-    if (error instanceof KenariKeyNotAllowedError) {
-      return { ...base, status: "error", message: "This key cannot read account data. An unrestricted key from the account is required.", sections: unknownSections, sectionErrors, partial: false }
+    const response = await fetch(endpoint + "/providers", { unix, headers: contextHeaders(), redirect: "error", signal: AbortSignal.timeout(1500) })
+    if (!response.ok) return []
+    const data = await response.json()
+    return Array.isArray(data) ? data.filter(a => a && typeof a.id === "string" && typeof a.name === "string"
+      && (a.credential === "inference" || (a.credential === "bridge" && Array.isArray(a.targets) &&
+        a.targets.every((t: { providerId: string; apiKeyId: string }) => t && typeof t.providerId === "string" && typeof t.apiKeyId === "string")))
+      && typeof a.hostname === "string" && Array.isArray(a.rules) && a.rules.every((r: AccountAdapter["rules"][number]) =>
+        r && typeof r.path === "string" && Array.isArray(r.protocols) && Array.isArray(r.auth))) : []
+  } catch {
+    return []
+  }
+}
+
+type Result = Pick<ProviderAccountDetail, "status" | "message" | "account" | "sections" | "sectionErrors" | "partial" | "confirmation" | "provenance">
+export function unavailable(status: "unsupported" | "error", message: string): Result {
+  return { status, message, sections: { balance: "unavailable", quota: "unavailable", usage: "unavailable" }, partial: false, sectionErrors: [] }
+}
+
+export async function readAccount(adapter: AccountAdapter, secret: string, target: { providerId: string; apiKeyId: string }): Promise<Result> {
+  const unix = process.env.RAWROUTE_BRIDGE_SOCKET
+  const failure = unavailable("error", "Unable to read account data from the provider.")
+  if (!unix) return failure
+  try {
+    const response = await fetch(endpoint, {
+      unix, method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
+      headers: {
+        ...contextHeaders(), "X-Account-Provider": adapter.id,
+        "X-Provider-Id": target.providerId, "X-Key-Id": target.apiKeyId,
+        ...(adapter.credential === "inference" ? { Authorization: `Bearer ${secret}` }
+          : { "X-Key-Digest": Bun.SHA256.hash(secret, "hex") }),
+      },
+    })
+    if (!response.ok) {
+      const error = await response.json()
+      return typeof error?.message === "string" && !error.message.includes(secret) ? unavailable("error", error.message) : failure
     }
-    if (error instanceof KenariError || error instanceof TokenHarborError) {
-      return { ...base, status: "error", message: error.message, sections: unknownSections, sectionErrors, partial: false }
-    }
-    return { ...base, status: "error", message: "Unable to read account data from the provider.", sections: unknownSections, sectionErrors, partial: false }
+    const data = await response.json()
+    if (JSON.stringify(data).includes(secret)) return failure
+    const { account, sections, sectionErrors, partial, provenance } = data
+    if (!account || typeof account !== "object" || !sections || !Array.isArray(sectionErrors)) return failure
+    return { status: "supported", account: formatAccount(account), provenance, sections, sectionErrors, partial: partial === true }
+  } catch {
+    return failure
   }
 }

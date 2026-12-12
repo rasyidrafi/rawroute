@@ -76,6 +76,7 @@ function mockFetch(state: MockState) {
     const url = String(input)
     const method = init?.method ?? "GET"
     state.calls.push({ method, url })
+    if (method === "GET" && url === "/api/admin/providers?accountAdapters=1") return json([{ id: "kenari", name: "Kenari", hostname: "kenari.id", credential: "inference" as const, rules: [{ path: "/v1", protocols: ["openai-chat"], auth: ["bearer"] }] }])
     if (method === "GET" && url === "/api/admin/providers/provider") return json(providerResponse(state))
     if (method === "GET" && url === "/api/admin/model-pricing/jobs?providerId=provider") return json({ jobs: [] })
     if (method === "GET" && url === "/api/admin/providers/provider/api-keys/key/account") {

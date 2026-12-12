@@ -10,7 +10,11 @@ mock.module("./store", () => ({
 mock.module("./models-dev", () => ({
   clearModelsDevCanonicalCache: () => {},
   getModelsDevProviders: async () => { if (offline) throw new Error("offline"); return [{ id: "alpha", name: "Alpha", count: 1 }] },
-  getModelsDevCanonicalModels: async () => { if (offline) throw new Error("offline"); return [{ id: "alpha/a", provider: "alpha" }, { id: "beta/b", provider: "beta" }] },
+  getModelsDevCanonicalModels: async (writingProvider?: string) => {
+    if (offline) throw new Error("offline")
+    if (writingProvider === "beta") throw new Error("incomplete")
+    return [{ id: "alpha/a", provider: "alpha" }, { id: "beta/b", provider: "beta" }]
+  },
 }))
 const { GET, POST } = await import("./routes/api/admin/providers/by-provider/catalog/index")
 const params = { providerId: "local" }
@@ -38,4 +42,13 @@ test("rejects invalid actions and Codex providers", async () => {
   provider = { id: "codex", prefix: "codex" }
   expect((await POST(request({ action: "unlink" }), params)).status).toBe(404)
   expect(calls).toEqual([])
+})
+
+test("upstream fallback allows a preview but blocks an initial link with incomplete prices", async () => {
+  provider = { id: "local", prefix: "local" }
+  const input = { providerId: "beta", autoEnable: false }
+  expect((await POST(request({ ...input, action: "preview" }), params)).status).toBe(200)
+  expect((await POST(request({ ...input, action: "link" }), params)).status).toBe(400)
+  expect(calls).toHaveLength(1)
+  expect(calls[0][1]).toMatchObject({ action: "preview" })
 })

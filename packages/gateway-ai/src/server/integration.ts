@@ -13,6 +13,7 @@ import type { GatewayAuthentication } from "@rawroute/platform/contracts/request
 import { scheduleRepricingJobs } from "./model-pricing"
 
 import { scheduleWorkspaceTask } from "@rawroute/platform/server/background-tasks"
+import { bridgeCatalogIds, IncompleteBridgeCatalog } from "./models-dev"
 import { applyProviderCatalog } from "./catalog-sync"
 
 const bridgeEnabled = Boolean(process.env.RAWROUTE_BRIDGE_SOCKET || process.env.RAWROUTE_BRIDGE_URL)
@@ -23,8 +24,12 @@ function scheduleCatalogSync() {
     const providers = await listProviders()
     await mapConcurrent(providers, 2, async provider => {
       const link = provider.catalogLink
-      if (!link || Date.now() - Date.parse(link.lastSyncedAt) < (bridgeEnabled && link.providerId === "bynara" ? 300_000 : syncInterval)) return
-      await applyProviderCatalog(provider, { action: "sync", providerId: link.providerId, autoEnable: link.autoEnable })
+      if (!link || Date.now() - Date.parse(link.lastSyncedAt) < (bridgeEnabled && bridgeCatalogIds.has(link.providerId) ? 300_000 : syncInterval)) return
+      try {
+        await applyProviderCatalog(provider, { action: "sync", providerId: link.providerId, autoEnable: link.autoEnable })
+      } catch (error) {
+        if (!(error instanceof IncompleteBridgeCatalog)) throw error
+      }
     })
   })
 }

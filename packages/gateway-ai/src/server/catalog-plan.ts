@@ -54,7 +54,7 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
       delete rest.protocolOverride
       delete rest.requestDefaults
       delete rest.configuredTiers
-      changes.push({ pricing: pricing(entry), model: { ...rest, name: entry.name, upstreamModel: upstream(entry), linked: { catalogId: entry.id, promotion: entry.promotion, listed: true, originalName: entry.name, followPricing: true }, catalogReference: { id: entry.id, source: entry.source, name: entry.name, provider: entry.provider } } })
+      changes.push({ pricing: pricing(entry), model: { ...rest, name: entry.name, upstreamModel: upstream(entry), linked: { catalogId: entry.id, promotion: entry.promotion, offer: entry.offer, listed: true, originalName: entry.name, followPricing: true }, catalogReference: { id: entry.id, source: entry.source, name: entry.name, provider: entry.provider } } })
     }
     return { counts, link, changes }
   }
@@ -83,7 +83,7 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
       review?.matched.push({ name: existing.name, upstreamId, gatewayId: existing.gatewayModelId })
       const followPricing = existing.linked?.followPricing ?? false
       const name = existing.name === existing.linked?.originalName ? entry.name : existing.name
-      changes.push({ pricing: followPricing ? pricing(entry) : undefined, model: { ...existing, name, source: "linked", linked: { catalogId: entry.id, promotion: entry.promotion, listed: true, originalName: entry.name, followPricing } } })
+      changes.push({ pricing: followPricing ? pricing(entry) : undefined, model: { ...existing, name, source: "linked", linked: { catalogId: entry.id, promotion: entry.promotion, offer: entry.offer, listed: true, originalName: entry.name, followPricing } } })
       continue
     }
     let id: string
@@ -92,7 +92,7 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
     occupied.add(id)
     counts.added++
     review?.added.push({ name: entry.name, upstreamId, gatewayId: id })
-    changes.push({ model: { id: "", providerId: provider.id, gatewayModelId: id, name: entry.name, upstreamModel: upstreamId, enabled: action.autoEnable, source: "linked", linked: { catalogId: entry.id, promotion: entry.promotion, listed: true, originalName: entry.name, followPricing: true }, catalogReference: { id: entry.id, source: entry.source, name: entry.name, provider: entry.provider }, createdAt: "" }, pricing: pricing(entry) })
+    changes.push({ model: { id: "", providerId: provider.id, gatewayModelId: id, name: entry.name, upstreamModel: upstreamId, enabled: action.autoEnable, source: "linked", linked: { catalogId: entry.id, promotion: entry.promotion, offer: entry.offer, listed: true, originalName: entry.name, followPricing: true }, catalogReference: { id: entry.id, source: entry.source, name: entry.name, provider: entry.provider }, createdAt: "" }, pricing: pricing(entry) })
   }
   for (const model of working) {
     if (claimed.has(model)) continue

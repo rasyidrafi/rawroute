@@ -36,7 +36,7 @@ export function useProviderApiKeyAccountGeneration(workspaceId: string | null, p
 }
 
 export function ProviderApiKeyDetailContent({ workspaceId, providerId, apiKeyId }: { workspaceId: string | null; providerId: string; apiKeyId: string }) {
-  const { fetcher } = useDashboardApi()
+  const { fetcher, apiPost } = useDashboardApi()
   const { generation } = useProviderApiKeyAccountGeneration(workspaceId, providerId, apiKeyId)
   const swrKey = workspaceId ? [workspaceId, "provider-api-key-account", providerId, apiKeyId, generation] as const : null
   const { data, error, isLoading, isValidating, mutate } = useSWR<ProviderAccountDetail>(swrKey, () => fetcher(accountKey(providerId, apiKeyId)), { revalidateOnFocus: false, dedupingInterval: 0, keepPreviousData: false })
@@ -49,6 +49,18 @@ export function ProviderApiKeyDetailContent({ workspaceId, providerId, apiKeyId 
   }
   if (data === undefined && (isLoading || !error)) return <DashboardContentSkeleton variant="provider-key-detail" />
   if (data === undefined) return <LoadError title="Account unavailable" error={error instanceof Error ? error : new Error("Unable to read account data.")} retrying={busy} onRetry={() => void refresh()} />
+  if (data.status === "unsupported" && !data.confirmation) return <NotFoundState label="Account overview unavailable" backHref={providerPagePath(providerId)} backLabel="Back to provider" />
+  if (data.confirmation) return <DashboardPage>
+    <ApiKeyHeading providerId={providerId} title={data.apiKey.name} refreshing={busy} onRefresh={refresh} />
+    <Alert><AlertDescription>
+      This provider uses a custom URL. Reading the linked account will send this key to {data.confirmation.hostname}.
+      <Button disabled={busy} onClick={() => {
+        setRefreshing(true)
+        void mutate(apiPost<ProviderAccountDetail>(accountKey(providerId, apiKeyId), data.confirmation), { revalidate: false })
+          .catch(() => refresh()).finally(() => setRefreshing(false))
+      }}>Send key and read account</Button>
+    </AlertDescription></Alert>
+  </DashboardPage>
   return <DashboardPage>
     <ApiKeyHeading providerId={providerId} title={data.apiKey.name} refreshing={busy} onRefresh={refresh} />
     {error ? <Alert variant="destructive"><AlertDescription>Account refresh failed. Try again.</AlertDescription></Alert> : <AccountBody data={data} refreshing={refreshing} />}
@@ -56,7 +68,7 @@ export function ProviderApiKeyDetailContent({ workspaceId, providerId, apiKeyId 
 }
 
 function AccountBody({ data, refreshing }: { data: ProviderAccountDetail; refreshing: boolean }) {
-  if (data.status === "supported" && data.account) return <ProviderAccountOverview account={data.account} fetchedAt={data.fetchedAt} sectionErrors={data.sectionErrors} refreshing={refreshing} />
+  if (data.status === "supported" && data.account) return <ProviderAccountOverview account={data.account} provenance={data.provenance} fetchedAt={data.fetchedAt} sectionErrors={data.sectionErrors} refreshing={refreshing} />
   if (data.status === "unsupported") return <Alert><AlertDescription>{data.message ?? "This provider does not offer an account overview."}</AlertDescription></Alert>
   return <Alert variant="destructive"><AlertDescription>{data.message ?? "Unable to read account data."}</AlertDescription></Alert>
 }

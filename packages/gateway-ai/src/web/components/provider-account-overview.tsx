@@ -1,8 +1,8 @@
-import type { CSSProperties } from "react"
+import { useEffect, useState, type CSSProperties } from "react"
 import { ActivityIcon, WalletIcon } from "lucide-react"
 import { Badge } from "@rawroute/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@rawroute/ui/card"
-import type { ProviderAccount, ProviderAccountSectionError } from "../../contracts/provider-account"
+import type { ProviderAccount, ProviderAccountDetail, ProviderAccountOffer, ProviderAccountSection } from "../../contracts/provider-account"
 import { formatAppDateTime } from "@rawroute/observability/contracts/timezone"
 import { Alert, AlertDescription } from "@rawroute/ui/alert"
 import { RefreshScrim } from "@rawroute/ui/loading-layout"
@@ -11,8 +11,9 @@ import { RefreshScrim } from "@rawroute/ui/loading-layout"
  * Neutral presentation for a provider account overview. Only fields present
  * on live data are rendered; absent values stay absent.
  */
-export function ProviderAccountOverview({ account, fetchedAt, sectionErrors = [], refreshing = false }: { account: ProviderAccount; fetchedAt?: string; sectionErrors?: ProviderAccountSectionError[]; refreshing?: boolean }) {
-  const failed = sectionErrors.filter((error) => error.section === "balance" || error.section === "quota" || error.section === "usage")
+export function ProviderAccountOverview({ account, fetchedAt, provenance, sectionErrors = [], refreshing = false }: { account: ProviderAccount; fetchedAt?: string; provenance?: ProviderAccountDetail["provenance"]; sectionErrors?: ProviderAccountDetail["sectionErrors"]; refreshing?: boolean }) {
+  const missingSummary = sectionErrors.some(error => error.code === "summary_unavailable")
+  const sessionRejected = sectionErrors.some(error => error.code === "session_rejected")
   return <section aria-label="Account overview" className="space-y-4">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="flex items-center gap-2">
@@ -21,27 +22,116 @@ export function ProviderAccountOverview({ account, fetchedAt, sectionErrors = []
       </div>
       {fetchedAt && <span className="text-xs text-muted-foreground">Fetched {formatAppDateTime(fetchedAt)}</span>}
     </div>
-    {!!failed.length && <Alert variant="destructive"><AlertDescription>{failed.map((error) => sectionLabel(error.section)).join(", ")} unavailable.</AlertDescription></Alert>}
+    <SourceDetails provenance={provenance} />
+    {account.periodEndsAt && <p className="text-sm text-muted-foreground">Plan period ends {formatAppDateTime(account.periodEndsAt)}</p>}
+    {account.note && <p className="text-sm text-muted-foreground">{account.note}</p>}
+    {!!sectionErrors.length && <Alert variant="destructive"><AlertDescription>{sectionErrors.map((error) => sectionLabel(error.section)).join(", ")} unavailable.
+      {missingSummary && " Check the signed-in browser and the summary sync."}
+      {sessionRejected && " Update the session cookie and recreate the bridge."}</AlertDescription></Alert>}
     <div className={account.windows?.length && (account.available !== undefined || account.balance !== undefined || account.reserved !== undefined) ? "grid gap-4 xl:grid-cols-[1fr_2fr]" : "grid gap-4"}>
       <BalanceCard account={account} refreshing={refreshing} />
       <QuotaCard account={account} refreshing={refreshing} />
     </div>
     <UsageCard account={account} refreshing={refreshing} />
+    {!!account.offers?.length && <OffersCard offers={account.offers} refreshing={refreshing} />}
+    {account.accessibleModels && <details className="rounded-xl border bg-card p-4">
+      <summary className="cursor-pointer font-medium">Models available to this key ({account.accessibleModels.length})</summary>
+      <ul className="mt-3 grid gap-1 text-sm sm:grid-cols-2">{account.accessibleModels.map(id =>
+        <li className="break-all" key={id}>{id}</li>)}</ul>
+    </details>}
   </section>
 }
 
-function sectionLabel(section: ProviderAccountSectionError["section"]) {
-  return section === "balance" ? "Balance" : section === "quota" ? "Quota" : "Usage"
+const sectionLabels: Record<ProviderAccountSection, string> = {
+  access: "Model access",
+  balance: "Balance",
+  offers: "Private offers",
+  quota: "Quota",
+  usage: "Usage",
+}
+
+function sectionLabel(section: ProviderAccountSection) {
+  return sectionLabels[section]
+}
+
+const snapshotScopes = {
+  account: "Shared account",
+  key: "This key",
+  organization: "Organization",
+  provider: "Provider",
+}
+
+function SourceDetails({ provenance }: Pick<ProviderAccountDetail, "provenance">) {
+  const snapshots = new Map<string, string[]>()
+  for (const section of Object.keys(sectionLabels) as ProviderAccountSection[]) {
+    const source = provenance?.[section]
+    if (!source || source.access === "public" || section === "access" || section === "usage") continue
+    const caption = source.access === "snapshot"
+      ? `${snapshotScopes[source.scope]} snapshot captured ${formatAppDateTime(source.capturedAt)}`
+      : snapshotScopes[source.scope]
+    const sections = snapshots.get(caption) ?? []
+    sections.push(sectionLabel(section))
+    snapshots.set(caption, sections)
+  }
+  return Array.from(snapshots, ([caption, sections]) => <p key={caption} className="text-xs text-muted-foreground">
+    {caption} · {sections.join(", ")}
+  </p>)
+}
+
+const offerStates: Record<ProviderAccountOffer["state"], string> = {
+  unavailable: "Unavailable",
+  claimable: "Available to claim",
+  joined: "Joined",
+  automatic: "Automatic",
+}
+
+function keyed<T>(rows: T[], identify: (item: T) => string) {
+  const seen = new Map<string, number>()
+  return rows.map(item => {
+    const id = identify(item)
+    const occurrence = (seen.get(id) ?? 0) + 1
+    seen.set(id, occurrence)
+    return { key: JSON.stringify([id, occurrence]), item }
+  })
+}
+
+function OffersCard({ offers, refreshing }: { offers: ProviderAccountOffer[]; refreshing: boolean }) {
+  const [now, setNow] = useState(Date.now)
+  const activeOffers = offers.filter(offer => Date.parse(offer.endsAt) > now)
+  const nextExpiry = Math.min(...activeOffers.map(offer => Date.parse(offer.endsAt)))
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(nextExpiry - Date.now(), 2_147_483_647))
+    return () => clearTimeout(timer)
+  }, [nextExpiry, now])
+  if (!activeOffers.length) return null
+  return <Card aria-label="Private offers" className="relative" aria-busy={refreshing || undefined}>
+    <RefreshScrim refreshing={refreshing} />
+    <CardHeader><CardTitle>Private offers</CardTitle></CardHeader>
+    <CardContent>
+      <ul className="space-y-3">
+        {keyed(activeOffers, offer => JSON.stringify([offer.name, offer.endsAt])).map(({ item: offer, key }) => <li key={key} className="text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{offer.name}</span>
+            <Badge variant="secondary">{offerStates[offer.state]}</Badge>
+            {offer.percent !== undefined && <span>{offer.percent}% off</span>}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">Ends {formatAppDateTime(offer.endsAt)}</p>
+          {!!offer.models.length && <p className="mt-1 break-words text-xs text-muted-foreground">Models {offer.models.join(", ")}</p>}
+        </li>)}
+      </ul>
+    </CardContent>
+  </Card>
 }
 
 function BalanceCard({ account, refreshing }: { account: ProviderAccount; refreshing: boolean }) {
   if (account.available === undefined && account.balance === undefined && account.reserved === undefined) return null
   return <Card className="relative" aria-busy={refreshing || undefined}>
     <RefreshScrim refreshing={refreshing} />
-    <CardHeader><CardTitle variant="icon"><WalletIcon className="size-5" />Available balance</CardTitle></CardHeader>
+    <CardHeader><CardTitle variant="icon"><WalletIcon className="size-5" />{account.available === undefined ? "Balance" : "Available balance"}</CardTitle></CardHeader>
     <CardContent>
       {account.available !== undefined && <p className="text-3xl font-semibold tracking-tight">{account.available}</p>}
-      <p className="mt-1 text-sm text-muted-foreground">Available for new requests</p>
+      {account.available !== undefined && <p className="mt-1 text-sm text-muted-foreground">{account.usageScope === "organization" ? "Organization credit balance" : "Available for new requests"}</p>}
       {(account.balance !== undefined || account.reserved !== undefined) && <div className="mt-6 space-y-3 border-t pt-4 text-sm">
         {account.balance !== undefined && <BalanceRow label="Total balance" value={account.balance} />}
         {account.reserved !== undefined && <BalanceRow label="Reserved" value={account.reserved} />}
@@ -61,16 +151,20 @@ function QuotaCard({ account, refreshing }: { account: ProviderAccount; refreshi
     <CardHeader><CardTitle>Plan limits</CardTitle></CardHeader>
     <CardContent>
       <div className={account.windows.length === 1 ? "grid gap-5" : account.windows.length === 2 ? "grid gap-5 md:grid-cols-2" : "grid gap-5 md:grid-cols-3"}>
-        {account.windows.map(window => <div key={window.label} className="min-w-0">
+        {keyed(account.windows, window => window.label).map(({ item: window, key }) => <div key={key} className="min-w-0">
           <div className="flex items-center justify-between gap-2 text-sm">
             <span className="font-medium">{window.label}</span>
-            <span className="text-muted-foreground">{window.percent}% used</span>
+            {window.percent !== undefined && <span className="text-muted-foreground">{window.percent}% used</span>}
           </div>
-          <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${window.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.percent}>
+          {window.percent !== undefined && <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${window.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.percent}>
             <div className="h-full rounded-full bg-primary w-(--progress)" style={{ "--progress": `${window.percent}%` } as CSSProperties} />
-          </div>
+          </div>}
+          {window.remaining !== undefined && <p className="mt-3 text-sm">{window.remaining} remaining</p>}
+          {window.used !== undefined && window.limit === undefined && <p className="mt-3 text-sm">{window.used} used</p>}
+          {window.limit !== undefined && window.used === undefined && <p className="mt-3 text-sm">Limit {window.limit}</p>}
           {window.used !== undefined && window.limit !== undefined && <p className="mt-3 text-sm font-medium">{window.used} <span className="font-normal text-muted-foreground">/ {window.limit}</span></p>}
           {window.status && <p className="mt-3 text-sm text-muted-foreground">{window.status === "disabled" ? "Free models disabled" : window.status === "exhausted" ? "Allowance exhausted" : "Window not started"}</p>}
+          {window.expiresText && <p className="mt-1 text-xs text-muted-foreground">Expires {window.expiresText}</p>}
           {window.resets && <p className="mt-1 text-xs text-muted-foreground">Resets {formatAppDateTime(window.resets)}</p>}
         </div>)}
       </div>
@@ -123,6 +217,7 @@ function UsageCard({ account, refreshing }: { account: ProviderAccount; refreshi
 }
 
 function usageRange(account: ProviderAccount) {
+  if (account.usageScope === "organization") return "Organization total across all keys"
   if (!account.usageWindow) return "Usage window unavailable"
   return `Visible to this key · ${formatAppDateTime(account.usageWindow.start)} – ${formatAppDateTime(account.usageWindow.end)}`
 }

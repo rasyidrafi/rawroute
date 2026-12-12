@@ -11,7 +11,8 @@ export async function applyProviderCatalog(provider: Provider, action: CatalogAc
   if (action.action === "unlink" || action.action === "toggle") return applyCatalog(provider.id, action, [])
   const providerId = action.action === "preview" || action.action === "link" ? action.providerId : provider.catalogLink?.providerId
   if (!providerId) throw new Error("Provider has no linked catalog.")
-  const entries = (await getModelsDevCanonicalModels()).filter(model => model.provider === providerId)
+  const updating = action.action !== "preview"
+  const entries = (await getModelsDevCanonicalModels(updating ? providerId : undefined)).filter(model => model.provider === providerId)
   if (!entries.length) throw new Error("Catalog provider not found.")
   const resolvedAction: CatalogAction = action.action === "sync"
     ? { action: "sync", providerId, autoEnable: provider.catalogLink!.autoEnable }
