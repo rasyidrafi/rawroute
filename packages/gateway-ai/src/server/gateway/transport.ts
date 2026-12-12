@@ -17,7 +17,7 @@ import { normalizeResponsesRequest } from "../request-normalization"
 import { withProviderCredentialRoutingSnapshot } from "../store"
 import { extractUsageMetrics, type UsageMetrics } from "../usage-metrics"
 import type { ResolvedGatewayModel } from "./model-resolution"
-import { sessionPromptCacheScope } from "./prompt-cache"
+import { codexCacheSession, sessionPromptCacheScope } from "./prompt-cache"
 import { collectStreamUsage, isTerminalStreamEvent } from "./stream-usage"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { providerCredentialScheduler, type ProviderCredentialAdmission, type ProviderCredentialScheduler } from "./provider-credential-scheduler"
@@ -259,6 +259,7 @@ function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, 
   if (sessionKey) rememberCodexTransport(sessionKey, transport)
   return {
     transport,
+    cacheSession: caller && payload ? codexCacheSession(payload, request.headers, caller.workspaceId, caller.gatewayKeyId) : undefined,
     sessionState: codexTransportSessions.get(transport),
     capture: namespace ? { namespace, callerNamespace, sessionKey: session && callerNamespace ? `session:${callerNamespace}:${session}` : undefined, credentialId: credential.id, transport } : undefined,
   }
@@ -990,7 +991,8 @@ async function makeUpstreamResponse(request: Request, resolved: ResolvedGatewayM
   if (upstream.codex) {
     if (!credential) throw new Error("No enabled Codex credentials are available.")
     const loadSession = () => codexSession(resolved, credential)
-    const { transport, sessionState, capture } = codexReplayTransport(request, resolved, credential, body, caller, loadSession)
+    const { transport, sessionState, capture, cacheSession } = codexReplayTransport(request, resolved, credential, body, caller, loadSession)
+    if (cacheSession && !headers.get("session-id")) headers.set("session-id", cacheSession)
     if (retry && target) codexRetrySignals.set(signal, { retry, target })
     const send = () => transport.request(`/v1/responses${new URL(request.url).search}`, { method: "POST", headers, body: Buffer.from(body), signal, cache: "no-store" })
     let response = await send()
