@@ -8,7 +8,7 @@ function Skeleton({ className, shape = "default", tone = "default", motion = "de
   return (
     <div
       data-slot="skeleton"
-      className={cn("animate-pulse rounded-md bg-muted", shape === "icon" && "rounded", shape === "tile" && "rounded-lg", shape === "pill" && "rounded-full", tone === "console" && "bg-console-skeleton", motion === "respect-preference" && "motion-reduce:animate-none", className)}
+      className={cn("motion-safe:animate-skeleton rounded-md bg-skeleton", shape === "icon" && "rounded", shape === "tile" && "rounded-lg", shape === "pill" && "rounded-full", tone === "console" && "bg-console-skeleton", motion === "respect-preference" && "motion-reduce:animate-none", className)}
       {...props}
     />
   )
