@@ -68,6 +68,9 @@ test("link, filter, enable, reset and unlink a provider catalog", async ({ page 
   const sync = page.waitForResponse(response => response.url().endsWith("/catalog") && response.request().method() === "POST")
   await page.getByRole("button", { name: "Sync catalog" }).click()
   expect((await sync).ok()).toBe(true)
+  const heights = await Promise.all(["Sync catalog", "Change catalog", "Unlink catalog?", "Add model"].map(name =>
+    page.getByRole("button", { name, exact: true }).evaluate(button => button.getBoundingClientRect().height)))
+  expect(new Set(heights).size).toBe(1)
   await page.getByRole("button", { name: "Unlink catalog?" }).click()
   await page.getByRole("button", { name: "Unlink", exact: true }).last().click()
   await expect(page.getByRole("button", { name: "Link catalog", exact: true })).toBeVisible()
@@ -79,4 +82,75 @@ test("link, filter, enable, reset and unlink a provider catalog", async ({ page 
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click()
   await expect(page.getByRole("button", { name: "Enable selected (0)" })).toBeDisabled()
   expect((await read()).models).toContainEqual(expect.objectContaining({ id: model.id, source: "custom", enabled: false }))
+})
+
+test("provider selection spans pages and resets on search", async ({ page }) => {
+  const headers = { "x-rawroute-workspace-id": "default" }
+  const created = await page.request.post("/api/admin/providers", { headers, data: { provider: { name: "Paged provider", prefix: "pagedtest", baseUrl: "https://example.com/v1", protocol: "openai-chat", authType: "bearer" } } })
+  expect(created.ok()).toBe(true)
+  const { providerId } = await created.json()
+  for (let index = 0; index < 27; index++) {
+    const id = "paged-" + index
+    const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name: id, gatewayModelId: id, upstreamModel: id }, patch: {} } })
+    expect(added.ok()).toBe(true)
+  }
+  await page.goto(`/dashboard/ai/providers/${providerId}`)
+  const nav = page.getByRole("navigation", { name: "Model pagination" })
+  const all = page.getByLabel("Select all visible models")
+  await expect(nav).toContainText("1–25 of 27 models")
+  await all.click()
+  await nav.getByText("Next").click()
+  await expect(nav).toContainText("26–27 of 27 models")
+  await expect(all).not.toBeChecked()
+  await page.getByRole("checkbox", { name: /^Select paged-/ }).first().click()
+  await expect(all).toHaveAttribute("aria-checked", "mixed")
+  await expect(page.getByText("26 of 27 selected")).toBeVisible()
+  await nav.getByText("Previous").click()
+  await expect(all).toBeChecked()
+  await all.click()
+  await expect(page.getByText("1 of 27 selected")).toBeVisible()
+  await all.click()
+  await page.getByText("Select all 27 matching models").click()
+  await nav.getByText("Next").click()
+  await expect(all).toBeChecked()
+  await page.getByLabel("Search provider models").fill("paged-26")
+  await expect(nav).toContainText("1–1 of 1 models")
+  await expect(all).not.toBeChecked()
+  await page.getByLabel("Search provider models").clear()
+  await expect(nav).toContainText("1–25 of 27 models")
+  await all.click()
+  await page.getByText("Select all 27 matching models").click()
+  await page.getByText("Clear selection").click()
+  await expect(page.getByText("Disable selected")).toBeDisabled()
+  await all.click()
+  await nav.getByText("Next").click()
+  const rows = page.getByRole("checkbox", { name: /^Select paged-/ })
+  await rows.first().click()
+  const remaining = await rows.last().getAttribute("aria-label") ?? ""
+  await page.getByText("Disable selected").click()
+  await expect(page.getByText("Enable selected (0)")).toBeDisabled()
+  const response = await page.request.get(`/api/admin/providers/${providerId}`, { headers })
+  const { models } = await response.json()
+  expect(models.filter((item: { enabled: boolean }) => item.enabled)).toEqual([
+    expect.objectContaining({ name: remaining.replace(/^Select /, "") }),
+  ])
+  await nav.getByText("Previous").click()
+  await expect(rows.first()).toHaveAttribute("aria-label", remaining)
+})
+
+test("provider models sort naturally by name then gateway ID", async ({ page }) => {
+  const headers = { "x-rawroute-workspace-id": "default" }
+  const created = await page.request.post("/api/admin/providers", { headers, data: { provider: { name: "Sorted provider", prefix: "sorttest", baseUrl: "https://example.com/v1", protocol: "openai-chat", authType: "bearer" } } })
+  expect(created.ok()).toBe(true)
+  const { providerId } = await created.json()
+  for (const [name, gatewayModelId] of [["GPT-5.10", "a"], ["gpt-5.2", "route-10"], ["GPT-5.2", "route-2"]]) {
+    const added = await page.request.post("/api/admin/model-editor", { headers, data: { providerId, identity: { name, gatewayModelId, upstreamModel: gatewayModelId }, patch: {} } })
+    expect(added.ok()).toBe(true)
+  }
+  await page.goto(`/dashboard/ai/providers/${providerId}`)
+  const ids = page.getByRole("button", { name: /^Copy gateway ID sorttest\// })
+  await expect(ids).toHaveCount(3)
+  await expect(ids.nth(0)).toHaveAccessibleName("Copy gateway ID sorttest/route-2")
+  await expect(ids.nth(1)).toHaveAccessibleName("Copy gateway ID sorttest/route-10")
+  await expect(ids.nth(2)).toHaveAccessibleName("Copy gateway ID sorttest/a")
 })

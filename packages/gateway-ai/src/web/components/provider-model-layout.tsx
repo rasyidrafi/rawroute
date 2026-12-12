@@ -1,3 +1,4 @@
+import { ModelPagination } from "./routing-table-layout"
 import type { ReactNode } from "react"
 import { Link2Icon, PlusIcon, RotateCcwIcon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
@@ -84,5 +85,6 @@ export function ProviderModelsSkeleton({ codex }: { codex: boolean }) {
         </TableRow>)}
       </TableBody>
     </Table>
+    <ModelPagination />
   </div>
 }

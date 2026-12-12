@@ -10,7 +10,7 @@ test("provider route and inline loading include the catalog model controls", () 
   for (const markup of [fallback, inline]) {
     expect(markup).toContain("Search provider models")
     expect(markup).toContain("Provider model ID")
-    for (const label of ["Link catalog", "Add model", "Filter by status", "Filter by source", "Enable selected", "Disable selected", "Select all visible models", "Provider protocol"]) {
+    for (const label of ["Model pagination", "Link catalog", "Add model", "Filter by status", "Filter by source", "Enable selected", "Disable selected", "Select all visible models", "Provider protocol"]) {
       expect(markup).toContain(label)
     }
     expect(markup.split('aria-label="Loading provider models"')[1].split("</table>")[0].match(/role="checkbox"/g)).toHaveLength(7)

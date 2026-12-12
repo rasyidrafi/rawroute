@@ -1,3 +1,4 @@
+import { ModelPagination, modelsPerPage } from "./routing-table-layout"
 import { aiPagePaths as pagePaths, providerApiKeyPagePath } from "../../contracts/pages"
 import { supportsProviderAccount } from "../../contracts/provider-detection"
 import { providerApiKeyAccountGenerationCacheKey } from "./provider-api-key-detail-view"
@@ -341,17 +342,23 @@ function ProviderHeading({ provider, credentialCount, isOAuthProvider }: { provi
   </div>
 }
 
+const modelOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" })
+
 function useModelSelection({ provider, models }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
   const { apiPost } = useDashboardApi()
   const [query, setQuery] = useState("")
   const [statusFilter, setStatusFilter] = useState("all")
   const [sourceFilter, setSourceFilter] = useState("all")
+  const [requestedPage, setPage] = useState(0)
   const [selectedIds, setSelectedModels] = useState<string[]>([])
   const [bulkPending, setBulkPending] = useState(false)
   const visibleModels = models.filter(model => {
     const source = model.source
     return (!query || [model.name, model.id, model.gatewayModelId, model.upstreamModel].some(value => value?.toLowerCase().includes(query.toLowerCase()))) && (statusFilter === "all" || (statusFilter === "enabled") === model.enabled) && (sourceFilter === "all" || (sourceFilter === "linked" ? source === "linked" : source !== "linked"))
-  })
+  }).sort((a, b) =>
+    Number(b.enabled) - Number(a.enabled) ||
+    modelOrder.compare(a.name, b.name) ||
+    modelOrder.compare(a.gatewayModelId || a.id, b.gatewayModelId || b.id))
   const visibleIds = new Set(visibleModels.map(model => model.id))
   const selectedModels = selectedIds.filter(id => visibleIds.has(id))
   async function bulkEnable(enabled: boolean) {
@@ -362,7 +369,27 @@ function useModelSelection({ provider, models }: ProviderDetailResponse, mutate:
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
     finally { await mutate(); setBulkPending(false) }
   }
-  return { query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selectedModels, setSelectedModels, bulkPending, visibleModels, bulkEnable }
+  function filterWith(update: (value: string) => void) {
+    return (value: string) => {
+      update(value)
+      setPage(0)
+      setSelectedModels([])
+    }
+  }
+  const page = Math.min(requestedPage, Math.max(0, Math.ceil(visibleModels.length / modelsPerPage) - 1))
+  const pageModels = visibleModels.slice(page * modelsPerPage, (page + 1) * modelsPerPage)
+  const selection = new Set(selectedModels)
+  const pageIds = new Set(pageModels.map(model => model.id))
+  const selectedOnPage = pageModels.filter(model => selection.has(model.id)).length
+  const allSelected = selectedOnPage > 0 && selectedOnPage === pageModels.length
+  function togglePage() {
+    setSelectedModels(allSelected ? selectedModels.filter(id => !pageIds.has(id)) : [...new Set([...selection, ...pageIds])])
+  }
+  return {
+    query, setQuery: filterWith(setQuery), statusFilter, setStatusFilter: filterWith(setStatusFilter),
+    sourceFilter, setSourceFilter: filterWith(setSourceFilter), selection, setSelectedModels, bulkPending,
+    visibleModels, bulkEnable, page, setPage, pageModels, selectedOnPage, allSelected, togglePage,
+  }
 }
 
 type ProviderModelRowProps = {
@@ -469,30 +496,38 @@ function ProviderModelsTable({ data, mutate, actions, selectModel }: {
   const { provider, models } = data
   const showProtocol = provider.prefix !== "codex"
   const { isPending, resetLinkedModel, toggleDiscoveredModel, deleteModel } = actions
-  const { query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selectedModels, setSelectedModels, bulkPending, visibleModels, bulkEnable } = useModelSelection(data, mutate)
-  const selection = new Set(selectedModels)
-  const allSelected = selection.size > 0 && selection.size === visibleModels.length
+  const {
+    query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selection, setSelectedModels,
+    bulkPending, visibleModels, bulkEnable, page, setPage, pageModels, selectedOnPage, allSelected, togglePage,
+  } = useModelSelection(data, mutate)
   const selectAll = <Checkbox
     className="mx-auto"
     aria-label="Select all visible models"
     disabled={!visibleModels.length || bulkPending}
     checked={allSelected}
-    indeterminate={selection.size > 0 && !allSelected}
-    onCheckedChange={() => setSelectedModels(allSelected ? [] : visibleModels.map(model => model.id))}
+    indeterminate={selectedOnPage > 0 && !allSelected}
+    onCheckedChange={togglePage}
   />
   return <CardContent>
           {showProtocol && <ProviderModelsToolbar query={query} setQuery={setQuery} statusFilter={statusFilter} setStatusFilter={setStatusFilter}
-            sourceFilter={sourceFilter} setSourceFilter={setSourceFilter} selectedCount={selectedModels.length} bulkPending={bulkPending} bulkEnable={bulkEnable} />}
+            sourceFilter={sourceFilter} setSourceFilter={setSourceFilter} selectedCount={selection.size} bulkPending={bulkPending} bulkEnable={bulkEnable} />}
+          {selection.size > 0 && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+            <span aria-live="polite">{selection.size} of {visibleModels.length} selected</span>
+            {allSelected && selection.size < visibleModels.length && <Button size="sm" variant="outline" disabled={bulkPending}
+              onClick={() => setSelectedModels(visibleModels.map(model => model.id))}>Select all {visibleModels.length} matching models</Button>}
+            <Button size="sm" variant="ghost" disabled={bulkPending} onClick={() => setSelectedModels([])}>Clear selection</Button>
+          </div>}
           <Table>
           <ProviderModelColumns selectAll={showProtocol ? selectAll : undefined} />
             <TableBody>
-              {visibleModels.map(model => <ProviderModelRow key={model.id} model={model} provider={provider} selected={selection.has(model.id)}
+              {pageModels.map(model => <ProviderModelRow key={model.id} model={model} provider={provider} selected={selection.has(model.id)}
                 onSelect={checked => setSelectedModels(current => checked ? [...current, model.id] : current.filter(id => id !== model.id))}
                 pending={isPending(`delete-model:${model.id}`)} mutate={mutate} selectModel={selectModel}
                 toggleDiscoveredModel={toggleDiscoveredModel} resetLinkedModel={resetLinkedModel} deleteModel={deleteModel} />)}
               {models.length > 0 && !visibleModels.length && <EmptyTableRow title="No matching models" description="Try a different search or filter." colSpan={showProtocol ? 7 : 5} />}{!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 7 : 5} />}
             </TableBody>
           </Table>
+          <ModelPagination page={page} total={visibleModels.length} onPage={setPage} />
         </CardContent>
 }
 
@@ -521,7 +556,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
             <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={closeEditor} onSaved={async () => { closeEditor(); await refreshCachedResource(providerHistoryKey(provider.id)); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
           </DialogContent>
         </Dialog>
-        <ProviderModelsTable data={data} mutate={mutate} actions={actions} selectModel={selectModel} />
+        <ProviderModelsTable key={provider.id} data={data} mutate={mutate} actions={actions} selectModel={selectModel} />
       </Card>
 }
 
