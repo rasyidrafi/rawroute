@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
-import { CatalogDiscount } from "../../src/web/components/catalog-discount"
+import { CatalogDiscount, SubscriberAllowance } from "../../src/web/components/catalog-discount"
 
 test("discount distinguishes component prices and disappears after expiry", () => {
   const list = { inputMicrosPerMillion: 1, outputMicrosPerMillion: 2, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
@@ -26,4 +26,13 @@ test("undated Nous discounts show verified savings without claiming an end date"
     discounts: { input: 90, output: 90 } }} />)
   expect(html).toContain(">90% off<")
   expect(html).not.toContain("Ends")
+})
+
+test("Kenari subscriber allowance identifies the workspace and expires independently", () => {
+  const render = (endsAt: string) => renderToStaticMarkup(<SubscriberAllowance perk={{ dailyTokens: 10_000_000, endsAt }} />)
+  const markup = render("2099-12-18T00:00:00Z")
+  expect(markup).toContain("Subscribers · 10M free tokens/day")
+  expect(markup).toContain("per workspace")
+  expect(markup).toContain("07:00 WIB")
+  expect(render("2000-12-18T00:00:00Z")).toBe("")
 })

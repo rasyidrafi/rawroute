@@ -70,7 +70,7 @@ export interface Model {
   enabled: boolean
   /** User-owned mapping or automatically discovered route. */
   source?: ModelSource
-  linked?: { catalogId: string; listed: boolean; originalName: string; followPricing?: boolean; promotion?: CatalogPromotion; offer?: CatalogOffer }
+  linked?: { catalogId: string; listed: boolean; originalName: string; followPricing?: boolean; promotion?: CatalogPromotion; offer?: CatalogOffer; subscriberPerk?: SubscriberPerk }
   discovery?: { lastSeenAt?: string; accountIds: string[]; stale: boolean }
   catalogReference?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
   requestDefaults?: { serviceTier?: string; reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
@@ -273,7 +273,13 @@ export interface CatalogOffer {
   discounts?: CatalogPromotion["discounts"]
 }
 
+export interface SubscriberPerk {
+  dailyTokens: number
+  endsAt: string
+}
+
 export interface CanonicalModelSummary {
+  subscriberPerk?: SubscriberPerk
   offer?: CatalogOffer
   promotion?: CatalogPromotion
   id: string

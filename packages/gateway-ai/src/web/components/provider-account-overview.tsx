@@ -97,8 +97,8 @@ function keyed<T>(rows: T[], identify: (item: T) => string) {
 
 function OffersCard({ offers, refreshing }: { offers: ProviderAccountOffer[]; refreshing: boolean }) {
   const [now, setNow] = useState(Date.now)
-  const activeOffers = offers.filter(offer => Date.parse(offer.endsAt) > now)
-  const nextExpiry = Math.min(...activeOffers.map(offer => Date.parse(offer.endsAt)))
+  const activeOffers = offers.filter(offer => Date.parse(offer.endsAt) > now && (!offer.daily || Date.parse(offer.daily.staleAt) > now))
+  const nextExpiry = Math.min(...activeOffers.map(offer => Math.min(Date.parse(offer.endsAt), offer.daily ? Date.parse(offer.daily.staleAt) : Infinity)))
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return
     const timer = setTimeout(() => setNow(Date.now()), Math.min(nextExpiry - Date.now(), 2_147_483_647))
@@ -116,6 +116,12 @@ function OffersCard({ offers, refreshing }: { offers: ProviderAccountOffer[]; re
             <Badge variant="secondary">{offerStates[offer.state]}</Badge>
             {offer.percent !== undefined && <span>{offer.percent}% off</span>}
           </div>
+          {offer.daily && <div className="mt-2">
+            <p>{offer.daily.remaining.toLocaleString("en-US")} of {offer.daily.limit.toLocaleString("en-US")} free tokens remaining</p>
+            <progress className="w-full" aria-label="Daily workspace tokens remaining" value={offer.daily.remaining} max={offer.daily.limit} />
+            <p className="text-xs text-muted-foreground">Input and output count together across this workspace. Standard billing applies after the allowance.</p>
+            {Date.parse(offer.daily.resets) < Date.parse(offer.endsAt) && <p className="text-xs text-muted-foreground">Resets {formatAppDateTime(offer.daily.resets)} (07:00 WIB)</p>}
+          </div>}
           <p className="mt-1 text-xs text-muted-foreground">Ends {formatAppDateTime(offer.endsAt)}</p>
           {!!offer.models.length && <p className="mt-1 break-words text-xs text-muted-foreground">Models {offer.models.join(", ")}</p>}
         </li>)}

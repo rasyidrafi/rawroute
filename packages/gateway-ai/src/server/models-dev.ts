@@ -34,6 +34,12 @@ function toCatalogModel(provider: string, modelId: string, value: unknown): Cata
   const promotion = bridgeCatalogIds.has(provider) ? bridgePromotion(detail) : undefined
   const offer = bridgeCatalogIds.has(provider) ? bridgeOffer(detail) : undefined
   const model: CatalogModel = { id, name, provider, family, ...modelsDevPricing(detail), pricingInput: modelsDevPricingInput(detail), contextLimit: contextLimit(detail), source: "models.dev" }
+  const perk = asRecord(detail.x_subscriber_perk)
+  if (provider === "kenari" && perk?.model === modelId && perk.reset_utc_hour === 0 &&
+      typeof perk.daily_tokens === "number" && Number.isSafeInteger(perk.daily_tokens) && perk.daily_tokens > 0 &&
+      typeof perk.ends_at === "string" && Date.parse(perk.ends_at) > Date.now()) {
+    model.subscriberPerk = { dailyTokens: perk.daily_tokens, endsAt: perk.ends_at }
+  }
   if (promotion && Date.parse(promotion.endsAt) <= Date.now()) {
     model.pricing = promotion.list
     model.pricingInput = { pricing: promotion.list, contextTiers: [], serviceTiers: [] }
@@ -157,6 +163,7 @@ function mergeProvider(base: unknown, overlay: RawCatalog, additions: RawCatalog
       limit: official ? { ...asRecord(existing?.limit), ...asRecord(entry.limit) }
         : { ...asRecord(entry.limit), ...asRecord(existing?.limit) },
       cost: keepPrevious ? previous : mergeTextCost(previous, cost),
+      x_subscriber_perk: entry.x_subscriber_perk,
       x_promotion: entry.x_promotion,
       x_offer: !expired && offer ? { ...offer, stale_at: asRecord(overlay.x_catalog)?.stale_until } : undefined,
     }

@@ -44,6 +44,7 @@ export interface ProviderAccountOffer {
   name: string
   state: "unavailable" | "claimable" | "joined" | "automatic"
   endsAt: string
+  daily?: { limit: number; remaining: number; resets: string; staleAt: string }
   models: string[]
   percent?: number
 }

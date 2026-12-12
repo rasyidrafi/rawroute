@@ -1,6 +1,21 @@
 import { useEffect, useState } from "react"
 import { Badge } from "@rawroute/ui/badge"
-import type { CatalogOffer, CatalogPromotion } from "../../contracts/domain"
+import type { CatalogOffer, CatalogPromotion, SubscriberPerk } from "../../contracts/domain"
+
+export function SubscriberAllowance({ perk }: { perk: SubscriberPerk }) {
+  const end = Date.parse(perk.endsAt)
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!Number.isFinite(end) || end <= now) return
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(end - now, 2_147_483_647))
+    return () => clearTimeout(timer)
+  }, [end, now])
+  if (!(now < end)) return null
+  const amount = new Intl.NumberFormat("en-US", { notation: "compact" }).format(perk.dailyTokens)
+  const date = new Date(end).toLocaleDateString("en-US", { timeZone: "Asia/Jakarta", month: "short", day: "numeric", year: "numeric" })
+  const details = `Subscribers share ${amount} free input and output tokens per workspace daily. Resets at 07:00 WIB. Ends ${date} at 07:00 WIB. Standard billing applies after the allowance.`
+  return <Badge variant="success" className="ml-2" title={details} aria-label={details}>Subscribers · {amount} free tokens/day</Badge>
+}
 
 export function CatalogDiscount({ promotion, offer }: { promotion?: CatalogPromotion; offer?: CatalogOffer }) {
   const end = Date.parse(promotion?.endsAt ?? offer?.endsAt ?? offer?.staleAt ?? "")

@@ -1,5 +1,5 @@
 import { useAccountAdapters } from "./use-account-adapters"
-import { CatalogDiscount } from "./catalog-discount"
+import { CatalogDiscount, SubscriberAllowance } from "./catalog-discount"
 import { ModelPagination, modelsPerPage } from "./routing-table-layout"
 import { aiPagePaths as pagePaths, providerApiKeyPagePath } from "../../contracts/pages"
 import { accountMatch } from "../../contracts/provider-detection"
@@ -435,7 +435,7 @@ function ProviderModelRow(props: ProviderModelRowProps) {
   const linkedDetails = model.linked
   const gatewayModelId = model.gatewayModelId || model.id
   return <TableRow variant={model.enabled ? "default" : "disabled"}>
-    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<TableCell text="label">{model.name}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{linked && <span role="img" title={linkedDetails?.listed === false ? "Not in catalog" : "Linked to catalog"} aria-label={linkedDetails?.listed === false ? `${model.name} not in catalog` : `${model.name} linked to catalog`} tabIndex={0}>{linkedDetails?.listed === false ? <Link2OffIcon className="ml-2 inline size-3.5 text-muted-foreground" /> : <Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" />}</span>}</TableCell>
+    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<TableCell text="label">{model.name}{linkedDetails?.listed && linkedDetails.subscriberPerk && <SubscriberAllowance perk={linkedDetails.subscriberPerk} />}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{linked && <span role="img" title={linkedDetails?.listed === false ? "Not in catalog" : "Linked to catalog"} aria-label={linkedDetails?.listed === false ? `${model.name} not in catalog` : `${model.name} linked to catalog`} tabIndex={0}>{linkedDetails?.listed === false ? <Link2OffIcon className="ml-2 inline size-3.5 text-muted-foreground" /> : <Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" />}</span>}</TableCell>
     <TableCell><div className="flex items-center justify-between gap-2"><div className="min-w-0 font-mono text-xs font-medium"><span className="break-all">{gatewayModelId}</span></div><Button aria-label={`Copy gateway ID ${gatewayModelId}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(gatewayModelId, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
     <TableCell>{model.upstreamModel}</TableCell>
     {showProtocol && <TableCell>{protocolLabels[model.protocolOverride ?? provider.protocol]}</TableCell>}

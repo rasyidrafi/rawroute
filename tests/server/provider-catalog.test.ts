@@ -30,9 +30,11 @@ for (const backend of ["memory", "sqlite"]) test(backend + ": linked catalog per
     const sync = { ...link, action: "sync" } as const
     expect((await applyCatalog(id, { ...link, action: "preview" }, entries)).added).toBe(2)
     expect(await listProviderModels(id)).toHaveLength(0)
-    await applyCatalog(id, link, entries.slice(0, 1))
+    const subscriberPerk = { dailyTokens: 10_000_000, endsAt: "2099-12-18T00:00:00.000Z" }
+    await applyCatalog(id, link, entries.slice(0, 1).map(entry => ({ ...entry, subscriberPerk })))
     const [one] = await listProviderModels(id)
     expect(one.linked?.catalogId).toBe("vendor/one")
+    expect(one.linked?.subscriberPerk).toEqual(subscriberPerk)
     expect((await getProvider(id))?.catalogLink?.lastSyncedAt).toBeTruthy()
     await expect(deleteModel(id, one.id)).rejects.toThrow("disable")
     await saveModelEditor(id, one.id, { name: "Override", upstreamModel: "alternate" }, { protocolOverride: "openai-responses" })
@@ -40,6 +42,7 @@ for (const backend of ["memory", "sqlite"]) test(backend + ": linked catalog per
     await upsertModel(id, { name: "Manual", gatewayModelId: "local/manual", upstreamModel: "two", enabled: false })
     expect((await applyCatalog(id, sync, entries)).conflicts).toBe(1)
     expect(await listProviderModels(id)).toHaveLength(2)
+    expect((await listProviderModels(id)).find(model => model.id === one.id)?.linked?.subscriberPerk).toBeUndefined()
     expect(await listProviderModels(id)).toContainEqual(expect.objectContaining({ id: one.id, name: "Override", enabled: false, protocolOverride: "openai-responses", upstreamModel: "alternate" }))
     expect((await getProvider(id))?.enabledModelCount).toBe(0)
     await applyCatalog(id, { action: "reset", modelId: one.id }, entries)

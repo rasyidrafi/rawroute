@@ -156,3 +156,12 @@ test("shows current private offers separately from usage and omits expired offer
   expect(renderToStaticMarkup(<ProviderAccountOverview account={{ offers: account.offers?.slice(-1) }} />))
     .not.toContain("Private offers")
 })
+
+test("daily subscriber tokens disappear when the snapshot goes stale", () => {
+  const render = (staleAt: string) => renderToStaticMarkup(<ProviderAccountOverview account={formatAccount({
+    offers: [{ name: "Qwen perk", state: "automatic", models: ["qwen4-35b-a3b-uncensored"], endsAt: "2099-12-18T00:00:00Z",
+      daily: { limit: 10_000_000, remaining: 1234, resets: "2099-12-13T00:00:00Z", staleAt } }],
+  })} />)
+  expect(render("2099-12-12T12:00:00Z")).toContain("1,234 of 10,000,000 free tokens remaining")
+  expect(render("2000-01-01T00:00:00Z")).not.toContain("Qwen perk")
+})
