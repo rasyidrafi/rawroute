@@ -21,7 +21,25 @@ export function ModelsTable({ children }: { children: ReactNode }) {
 
 export const modelsPerPage = 25
 export function ModelPagination({ page = 0, total, onPage }: { page?: number; total?: number; onPage?: (page: number) => void }) {
-  return <nav aria-label="Model pagination" className="mt-4 flex flex-wrap items-center justify-between gap-2"><div className="text-xs text-muted-foreground" aria-live="polite">{total === undefined ? <Skeleton className="h-4 w-24" /> : total ? `${page * modelsPerPage + 1}–${Math.min(total, (page + 1) * modelsPerPage)} of ${total} models` : "0 models"}</div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={!page} onClick={() => onPage?.(page - 1)}><ChevronLeftIcon />Previous</Button><Button size="sm" variant="outline" disabled={!total || (page + 1) * modelsPerPage >= total} onClick={() => onPage?.(page + 1)}>Next<ChevronRightIcon /></Button></div></nav>
+  const range = total ? `${page * modelsPerPage + 1}–${Math.min(total, (page + 1) * modelsPerPage)} of ${total} models` : "0 models"
+  return <TablePagination label="Model pagination" summary={total === undefined ? undefined : range}
+    previous={page ? () => onPage?.(page - 1) : undefined}
+    next={total && (page + 1) * modelsPerPage < total ? () => onPage?.(page + 1) : undefined} />
+}
+
+export function TablePagination({ label, summary, previous, next }: {
+  label: string
+  summary?: string
+  previous?: () => void
+  next?: () => void
+}) {
+  return <nav aria-label={label} className="mt-4 flex flex-wrap items-center justify-between gap-2">
+    <div className="text-xs text-muted-foreground" aria-live="polite">{summary ?? <Skeleton className="h-4 w-24" />}</div>
+    <div className="flex gap-2">
+      <Button size="sm" variant="outline" disabled={!previous} onClick={previous}><ChevronLeftIcon />Previous</Button>
+      <Button size="sm" variant="outline" disabled={!next} onClick={next}>Next<ChevronRightIcon /></Button>
+    </div>
+  </nav>
 }
 
 function GatewayIdSkeleton() {

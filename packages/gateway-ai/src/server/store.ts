@@ -1138,11 +1138,11 @@ export async function createApiKey(name: string, customKey?: string): Promise<Ap
   return apiKey
 }
 
-export async function rotateApiKey(apiKeyId: string, customKey?: string): Promise<ApiKey> {
+export async function rotateApiKey(apiKeyId: string, customKey?: string, name?: string): Promise<ApiKey> {
   const normalizedCustomKey = customKey === undefined ? undefined : validateGatewayApiKeyValue(customKey)
   const rotated = isMemoryBackend()
-    ? memorySecurityMutation("gateway-key", "credential.update", () => memoryRotateApiKey(apiKeyId, normalizedCustomKey))
-    : await sqliteRotateApiKey(apiKeyId, normalizedCustomKey)
+    ? memorySecurityMutation("gateway-key", "credential.update", () => memoryRotateApiKey(apiKeyId, normalizedCustomKey, name))
+    : await sqliteRotateApiKey(apiKeyId, normalizedCustomKey, name)
   invalidateGatewayApiKeyCaches([rotated.previousHash, apiKeyValueHash(rotated.apiKey.key)])
   return rotated.apiKey
 }
@@ -1926,7 +1926,7 @@ async function sqliteCreateApiKey(name: string, customKey?: string): Promise<Api
   }
 }
 
-async function sqliteRotateApiKey(apiKeyId: string, customKey?: string): Promise<{ apiKey: ApiKey; previousHash: string }> {
+async function sqliteRotateApiKey(apiKeyId: string, customKey?: string, name?: string): Promise<{ apiKey: ApiKey; previousHash: string }> {
   const sqlite = getLocalDatabase()
   try {
     return await sqlite.runTransaction(async (transaction) => {
@@ -1939,9 +1939,9 @@ async function sqliteRotateApiKey(apiKeyId: string, customKey?: string): Promise
       const replacementHash = apiKeyValueHash(replacement)
       if (replacementHash === previousHash) throw new ApiKeyConflictError()
 
-      const updated = { ...existing, key: replacement }
+      const updated = { ...existing, name: name ?? existing.name, key: replacement }
       transaction.create(apiKeyIndexRef(replacementHash), apiKeyIndexDocument(updated))
-      transaction.update(ref, { key: replacement })
+      transaction.update(ref, { name: updated.name, key: replacement })
       transaction.delete(apiKeyIndexRef(previousHash))
       return { apiKey: updated, previousHash }
     })
@@ -2291,7 +2291,7 @@ function memoryCreateApiKey(name: string, customKey?: string): ApiKey {
   return apiKey
 }
 
-function memoryRotateApiKey(apiKeyId: string, customKey?: string): { apiKey: ApiKey; previousHash: string } {
+function memoryRotateApiKey(apiKeyId: string, customKey?: string, name?: string): { apiKey: ApiKey; previousHash: string } {
   const state = ensureMemorySeeded()
   const existing = state.apiKeys.get(apiKeyId)
   if (!existing) throw new Error("API key not found.")
@@ -2301,7 +2301,7 @@ function memoryRotateApiKey(apiKeyId: string, customKey?: string): { apiKey: Api
   const replacementHash = apiKeyValueHash(replacement)
   if (replacementHash === previousHash || memoryApiKeyValueExists(replacementHash)) throw new ApiKeyConflictError()
 
-  const updated = { ...existing, key: replacement }
+  const updated = { ...existing, name: name ?? existing.name, key: replacement }
   state.apiKeys.set(apiKeyId, updated)
   state.apiKeyIndexes.delete(previousHash)
   state.apiKeyIndexes.set(replacementHash, apiKeyId)

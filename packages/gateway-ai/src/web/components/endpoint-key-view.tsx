@@ -1,12 +1,11 @@
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clipboard"
 import { useState } from "react"
-import { CheckIcon, CopyIcon, KeyRoundIcon, PencilIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react"
+import { CheckIcon, CopyIcon, KeyRoundIcon, PencilIcon, PlusIcon, RouteIcon, Trash2Icon } from "lucide-react"
 import useSWR from "swr"
 import { toast } from "sonner"
 
 import { AiContentSkeleton as DashboardContentSkeleton } from "../skeletons"
-import { LoadingSpinner } from "@rawroute/ui/loading-spinner"
 import { ApiKeyForm } from "./api-key-form"
 import { LoadError, ConfirmAction } from "@rawroute/ui/resource-feedback"
 import { EndpointValue, maskApiKey } from "../endpoint-display"
@@ -17,7 +16,6 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
 import { EmptyState } from "@rawroute/ui/empty-state"
 import { RefreshScrim } from "@rawroute/ui/loading-layout"
-import { Input } from "@rawroute/ui/input"
 import type { ApiKey } from "../../contracts/domain"
 
 type EndpointKeyResponse = { endpoint: string; apiKeys: ApiKey[] }
@@ -28,8 +26,6 @@ export function EndpointKeyView() {
   const { data, error, isLoading, isValidating, mutate } = useSWR<EndpointKeyResponse>("/api/admin/endpoint-key")
   const [keyOpen, setKeyOpen] = useState(false)
   const [editingKey, setEditingKey] = useState<ApiKey | null>(null)
-  const [editingName, setEditingName] = useState("")
-  const [rotatingKey, setRotatingKey] = useState<ApiKey | null>(null)
   const [revealedKey, setRevealedKey] = useState<{ value: string; title: string; description: string }>()
   const [pending, setPending] = useState<Set<string>>(() => new Set())
 
@@ -56,24 +52,6 @@ export function EndpointKeyView() {
     }
   }
 
-  async function rotateKey(apiKey: ApiKey, key?: string) {
-    const pendingKey = `rotate-api-key:${apiKey.id}`
-    setPending((current) => new Set(current).add(pendingKey))
-    try {
-      const response = await apiPost<{ apiKey: ApiKey }>(`/api/admin/api-keys/${apiKey.id}/rotate`, key ? { key } : {})
-      toast.success("API key replaced")
-      setRevealedKey({ value: response.apiKey.key, title: "API key replaced", description: "Copy this replacement now. The previous token no longer works for new requests, and this value will only be available from the admin dashboard." })
-      await mutate()
-      setRotatingKey(null)
-      return true
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Request failed")
-      return false
-    } finally {
-      setPending((current) => { const next = new Set(current); next.delete(pendingKey); return next })
-    }
-  }
-
   async function deleteKey(apiKey: ApiKey) {
     const pendingKey = `delete-api-key:${apiKey.id}`
     setPending((current) => new Set(current).add(pendingKey))
@@ -90,15 +68,19 @@ export function EndpointKeyView() {
     }
   }
 
-  async function renameKey() {
+  async function editKey(name: string, key?: string) {
     if (!editingKey) return false
-    const pendingKey = `rename-api-key:${editingKey.id}`
+    const pendingKey = `edit-api-key:${editingKey.id}`
     setPending((current) => new Set(current).add(pendingKey))
     try {
-      await apiPatch(`/api/admin/api-keys/${editingKey.id}`, { name: editingName.trim() })
-      toast.success("API key name updated")
-      await mutate()
+      const response = await apiPatch<{ apiKey: ApiKey }>(`/api/admin/api-keys/${editingKey.id}`, { name, key })
       setEditingKey(null)
+      if (key) {
+        setRevealedKey({ value: response.apiKey.key, title: "API key replaced", description: "Copy the new key for your clients. The previous token no longer works for new requests." })
+      } else {
+        toast.success("API key name updated")
+      }
+      await mutate()
       return true
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Request failed")
@@ -130,8 +112,9 @@ export function EndpointKeyView() {
           <CardAction><Button onClick={() => setKeyOpen(true)}><PlusIcon />Create key</Button></CardAction>
         </CardHeader>
       <Dialog open={keyOpen} onOpenChange={setKeyOpen}><DialogContent><ApiKeyForm onSave={createKey} /></DialogContent></Dialog>
-      <Dialog open={Boolean(rotatingKey)} onOpenChange={(open) => { if (!open) setRotatingKey(null) }}><DialogContent>{rotatingKey && <ApiKeyForm key={rotatingKey.id} name={rotatingKey.name} onSave={(_name, key) => rotateKey(rotatingKey, key)} />}</DialogContent></Dialog>
-      <Dialog open={Boolean(editingKey)} onOpenChange={(open) => { if (!open) setEditingKey(null) }}><DialogContent><form onSubmit={(event) => { event.preventDefault(); void renameKey() }}><DialogHeader><DialogTitle>Edit API key name</DialogTitle><DialogDescription>The key value cannot be changed.</DialogDescription></DialogHeader><div className="py-5"><label htmlFor="gateway-api-key-name" className="text-sm font-medium">Key Name</label><Input id="gateway-api-key-name" placeholder="Production gateway" value={editingName} onChange={(event) => setEditingName(event.target.value)} maxLength={80} autoFocus className="mt-2" /></div><DialogFooter><Button type="button" variant="outline" disabled={Boolean(editingKey && isPending(`rename-api-key:${editingKey.id}`))} onClick={() => setEditingKey(null)}><XIcon />Cancel</Button><Button type="submit" aria-busy={Boolean(editingKey && isPending(`rename-api-key:${editingKey.id}`))} disabled={!editingName.trim() || Boolean(editingKey && isPending(`rename-api-key:${editingKey.id}`))}>{editingKey && isPending(`rename-api-key:${editingKey.id}`) ? <LoadingSpinner /> : <SaveIcon />}Save name</Button></DialogFooter></form></DialogContent></Dialog>
+      <Dialog open={Boolean(editingKey)} onOpenChange={(open) => { if (!open && editingKey && !isPending(`edit-api-key:${editingKey.id}`)) setEditingKey(null) }}>
+        <DialogContent>{editingKey && <ApiKeyForm key={editingKey.id} name={editingKey.name} onSave={editKey} />}</DialogContent>
+      </Dialog>
       <Dialog open={Boolean(revealedKey)} onOpenChange={(open) => { if (!open) setRevealedKey(undefined) }}><DialogContent><DialogHeader><DialogTitle>{revealedKey?.title}</DialogTitle><DialogDescription>{revealedKey?.description}</DialogDescription></DialogHeader><div className="flex items-center gap-2 py-5"><code className="min-w-0 flex-1 rounded-md border bg-muted/30 p-3 text-xs break-all">{revealedKey?.value}</code><Button aria-label="Copy revealed API key" size="icon-sm" variant="outline" onClick={() => { if (revealedKey) { void copy(revealedKey.value, "Copied") } }}><CopyIcon /></Button></div><DialogFooter><Button onClick={() => setRevealedKey(undefined)}><CheckIcon />Done</Button></DialogFooter></DialogContent></Dialog>
         <CardContent spacing="compact-stack">
           {!data.apiKeys.length && <EmptyState title="No gateway API keys" description="Create a key before sending requests through this workspace." icon={KeyRoundIcon} variant="compact" treatment="embedded" refreshing={refreshing} />}
@@ -144,8 +127,7 @@ export function EndpointKeyView() {
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 <Button aria-label={`Copy ${key.name}`} size="icon-sm" variant="outline" onClick={() => { void copy(key.key, "Copied") }}><CopyIcon /></Button>
-                <Button aria-label={`Edit ${key.name}`} size="icon-sm" variant="outline" onClick={() => { setEditingKey(key); setEditingName(key.name) }}><PencilIcon /></Button>
-                <Button aria-label={`Rotate ${key.name}`} size="icon-sm" variant="outline" disabled={isPending(`rotate-api-key:${key.id}`)} onClick={() => setRotatingKey(key)}><RefreshCwIcon /></Button>
+                <Button aria-label={`Edit ${key.name}`} size="icon-sm" variant="outline" onClick={() => setEditingKey(key)}><PencilIcon /></Button>
                 <ConfirmAction title={`Delete ${key.name}?`} description="Clients using this key will immediately lose access." pending={isPending(pendingKey)} onConfirm={() => deleteKey(key)}><Trash2Icon /></ConfirmAction>
               </div>
             </div>

@@ -225,7 +225,7 @@ test("request log filters, pagination, refresh and feedback states", async ({ pa
   }
   const loadingRowHeight = (await placeholderRows.first().boundingBox())!.height
   const loadingColumns = await loading.getByRole("columnheader").evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width))
-  await expect(page.getByRole("button", { name: "Older", exact: true })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled()
   const viewport = page.viewportSize()!
   await page.setViewportSize({ width: 640, height: viewport.height })
   expect(await controls.evaluate(element => Math.abs(element.getBoundingClientRect().right - element.parentElement!.getBoundingClientRect().right))).toBeLessThanOrEqual(1)
@@ -250,7 +250,7 @@ test("request log filters, pagination, refresh and feedback states", async ({ pa
   await expect(page.locator("tbody tr").first().getByRole("cell").nth(0)).not.toContainText("Demo key")
   await expect(page.locator("tbody tr").first().getByRole("cell").nth(2)).toHaveText("Demo key")
   await expect(page.locator("body")).not.toContainText(/Asia\/(?:Jakarta|Tokyo)|\b(?:UTC|GMT)\b/)
-  await expect(page.getByText("Newest first · 25 requests per page", { exact: true })).toBeVisible()
+  await expect(page.getByText("1–25 requests", { exact: true })).toBeVisible()
   await expect(loading).toHaveCount(0)
   await expect(page.locator('[data-slot="card-description"]')).toHaveText("Open a request to see which models were tried.")
   await expect(page.locator('[data-slot="request-log-skeleton-row"]')).toHaveCount(0)
@@ -270,15 +270,16 @@ test("request log filters, pagination, refresh and feedback states", async ({ pa
   expect(requests.at(-1)!.get("key")).toBe("old-key")
   expect(requests.at(-1)!.has("cursor")).toBe(false)
   const frozenTo = requests.at(-1)!.get("to")
-  await page.getByRole("button", { name: "Older", exact: true }).click()
+  await page.getByRole("button", { name: "Next", exact: true }).click()
   await expect(page.getByText("Unknown key · old-key", { exact: false })).toBeVisible()
   await expect(page.getByText("Unpriced", { exact: true })).toBeVisible()
+  await expect(page.getByText("Request 26", { exact: true })).toBeVisible()
   expect(requests.at(-1)!.get("to")).toBe(frozenTo)
   expect(requests.at(-1)!.get("key")).toBe("old-key")
-  await expect(page.getByRole("button", { name: "Older", exact: true })).toBeDisabled()
-  await page.getByRole("button", { name: "Newer", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled()
+  await page.getByRole("button", { name: "Previous", exact: true }).click()
   await expect(page.getByRole("row")).toHaveCount(26)
-  await page.getByRole("button", { name: "Older", exact: true }).click()
+  await page.getByRole("button", { name: "Next", exact: true }).click()
   await expect(page.getByText("Unpriced", { exact: true })).toBeVisible()
   await page.getByRole("combobox", { name: "Key", exact: true }).click()
   await page.getByRole("option", { name: "All keys", exact: true }).click()
@@ -396,7 +397,7 @@ test("live snapshots roll, pause safely for history, retain rows on failure and 
   expect(pausedSnapshotRequest).toBeDefined()
   const pausedSnapshotSettlement = observeRequestSettlement(page, pausedSnapshotRequest!)
   await live.uncheck()
-  await expect(page.getByRole("button", { name: "Older", exact: true })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeEnabled()
   expect(await pausedSnapshotSettlement).toBe("failed")
   newest = 100
   release!()
@@ -406,7 +407,7 @@ test("live snapshots roll, pause safely for history, retain rows on failure and 
   await expect(page.getByText("Attempt 100", { exact: true })).toHaveCount(0)
   await expect(page.getByText("Attempt 26", { exact: true })).toBeVisible()
   await expect(page.getByRole("alert")).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Older", exact: true })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeEnabled()
   await expect(page.getByRole("row")).toHaveCount(26)
   const pausedCount = requests.length
   await page.clock.fastForward(3_300)
@@ -422,7 +423,7 @@ test("live snapshots roll, pause safely for history, retain rows on failure and 
   const liveSnapshotRequest = heldRequest
   expect(liveSnapshotRequest).toBeDefined()
   const liveSnapshotSettlement = observeRequestSettlement(page, liveSnapshotRequest!)
-  await page.getByRole("button", { name: "Older", exact: true }).click()
+  await page.getByRole("button", { name: "Next", exact: true }).click()
   await expect(live).not.toBeChecked()
   await expect(page.getByText("Attempt history", { exact: true })).toBeVisible()
   expect(await liveSnapshotSettlement).toBe("failed")
@@ -431,10 +432,10 @@ test("live snapshots roll, pause safely for history, retain rows on failure and 
   await routeHandlersIdle()
   await expect(page.getByText("Attempt history", { exact: true })).toBeVisible()
   expect(requests.at(-1)!.get("to")).toBe(displayedTo)
-  await page.getByRole("button", { name: "Newer", exact: true }).click()
+  await page.getByRole("button", { name: "Previous", exact: true }).click()
   await expect(page.getByText("Attempt 27", { exact: true })).toBeVisible()
   await expect(page.getByRole("alert")).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Older", exact: true })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeEnabled()
   await expect(live).not.toBeChecked()
   newest = 28
   hold = true

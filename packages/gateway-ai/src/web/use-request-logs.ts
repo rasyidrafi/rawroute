@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import useSWR, { unstable_serialize, useSWRConfig } from "swr"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
-import type { RequestLogsPage } from "../contracts/request-logs"
+import { groupRequestLogEvents, type RequestLogsPage } from "../contracts/request-logs"
 
 type Snapshot = { page: RequestLogsPage; query: string }
 
@@ -15,12 +15,12 @@ export function useRequestLogs(days: string, status: string, model: string, keyI
   const { apiFetch, workspaceId } = useDashboardApi()
   const { cache } = useSWRConfig()
   const [live, setLive] = useState(true)
-  const [history, setHistory] = useState<{ from: string; to: string; cursors: string[] } | null>(null)
+  const [history, setHistory] = useState<{ from: string; to: string; cursors: { cursor: string; offset: number }[] } | null>(null)
   const query = JSON.stringify([workspaceId, days, status, model, keyId])
   const [previousQuery, setPreviousQuery] = useState(query)
   if (previousQuery !== query) { setPreviousQuery(query); setHistory(null) }
   const pending = useMemo(() => ({ query, history, controllers: new Set<AbortController>() }), [query, history])
-  const cursor = history?.cursors.at(-1)
+  const { cursor, offset = 0 } = history?.cursors.at(-1) ?? {}
   const key = workspaceId ? ["request-logs", workspaceId, days, status, model, keyId, history?.from ?? "latest", history?.to ?? "latest", cursor ?? ""] : null
   const cacheKey = unstable_serialize(key)
   const load = useCallback(async () => {
@@ -104,13 +104,14 @@ export function useRequestLogs(days: string, status: string, model: string, keyI
     if (history) setHistory(null)
     else void mutate()
   }
+  const count = data ? groupRequestLogEvents(data.events).length : 0
   function older() {
     if (!data?.nextCursor) return
     freeze()
-    setHistory({ from: data.from, to: data.to, cursors: [...(history?.cursors ?? []), data.nextCursor] })
+    setHistory({ from: data.from, to: data.to, cursors: [...(history?.cursors ?? []), { cursor: data.nextCursor, offset: offset + count }] })
   }
   function newer() {
     if (history) setHistory({ ...history, cursors: history.cursors.slice(0, -1) })
   }
-  return { data, error, isLoading, isValidating, live, toggleLive, refresh, older, newer, hasNewer: !!history?.cursors.length }
+  return { data, error, isLoading, isValidating, live, toggleLive, refresh, older, newer, offset, count, hasNewer: !!history?.cursors.length }
 }

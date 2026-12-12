@@ -1,16 +1,17 @@
 import { useId, useState } from "react"
 import { useRequestLogs } from "../use-request-logs"
 import { LoadingSpinner } from "@rawroute/ui/loading-spinner"
-import { ArrowLeftIcon, ArrowRightIcon, ListChecksIcon, RefreshCwIcon } from "lucide-react"
+import { ListChecksIcon, RefreshCwIcon } from "lucide-react"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { DashboardPage } from "@rawroute/ui/page-layout"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@rawroute/ui/card"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { EmptyState } from "@rawroute/ui/empty-state"
 import { Button } from "@rawroute/ui/button"
 import { Checkbox } from "@rawroute/ui/checkbox"
 import { Alert, AlertDescription } from "@rawroute/ui/alert"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
 import { TableBody } from "@rawroute/ui/table"
+import { TablePagination } from "./routing-table-layout"
 import { RequestLogsTable } from "./request-logs-table"
 import { RequestLogGroup } from "./request-log-rows"
 import { ModelPicker } from "./model-picker"
@@ -43,7 +44,8 @@ function RequestLogsWorkspace() {
   const [status, setStatus] = useState("all")
   const [model, setModel] = useState("")
   const [keyId, setKeyId] = useState("")
-  const { data, error, isLoading, isValidating, live, toggleLive, refresh, older, newer, hasNewer } = useRequestLogs(days, status, model, keyId)
+  const logs = useRequestLogs(days, status, model, keyId)
+  const { data, error, isLoading, isValidating, live, toggleLive, refresh } = logs
   return <DashboardPage spacing="normal">
     <Card>
       <CardHeader><CardTitle variant="icon"><ListChecksIcon aria-hidden="true" />Request Logs</CardTitle><CardDescription>Open a request to see which models were tried.</CardDescription></CardHeader>
@@ -63,11 +65,26 @@ function RequestLogsWorkspace() {
         {/* The hook discards snapshots whose query no longer matches. While a replacement
             fetch is active that gap reads as loading; a settled pause (freeze aborts the
             fetch and writes the old snapshot) must not strand skeleton rows. */}
-        <RequestLogResults data={data} loading={isLoading || !workspaceId || (!data && !error && isValidating)} failed={!!error} />
+        <div className="min-w-0">
+          <RequestLogResults data={data} loading={isLoading || !workspaceId || (!data && !error && isValidating)} failed={!!error} />
+          <RequestPagination {...logs} />
+        </div>
       </CardContent>
-      <CardFooter><div className="flex w-full flex-wrap justify-between gap-2"><span className="text-xs text-muted-foreground">Newest first · 25 requests per page</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={!hasNewer || isLoading} onClick={newer}><ArrowLeftIcon />Newer</Button><Button variant="outline" size="sm" disabled={!data?.nextCursor || !!error || isLoading} onClick={older}><ArrowRightIcon />Older</Button></div></div></CardFooter>
     </Card>
   </DashboardPage>
+}
+
+function RequestPagination({ data, error, isLoading, older, newer, hasNewer, offset, count }: ReturnType<typeof useRequestLogs>) {
+  return <TablePagination label="Request pagination"
+    summary={data ? requestRange(offset, count) : error ? "" : undefined}
+    previous={hasNewer && !isLoading ? newer : undefined}
+    next={data?.nextCursor && !error && !isLoading ? older : undefined} />
+}
+
+function requestRange(offset: number, count: number) {
+  if (!count) return "0 requests"
+  if (count === 1) return offset ? `Request ${offset + 1}` : "1 request"
+  return `${offset + 1}–${offset + count} requests`
 }
 
 export function RequestLogResults({ data, loading, failed }: { data: { events: RequestLogDisplayEvent[] } | undefined; loading: boolean; failed: boolean }) {

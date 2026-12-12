@@ -60,7 +60,8 @@ test("custom rotation uses creation validation and rejects current or globally-u
     expect(rotated.key).toBe("custom-replacement")
     expect(rotated).toMatchObject({ id: original.id, name: original.name, createdAt: original.createdAt })
     await expect(rotateApiKey(original.id, rotated.key)).rejects.toBeInstanceOf(ApiKeyConflictError)
-    await expect(rotateApiKey(original.id, occupied.key)).rejects.toBeInstanceOf(ApiKeyConflictError)
+    await expect(rotateApiKey(original.id, occupied.key, "Rejected rename")).rejects.toBeInstanceOf(ApiKeyConflictError)
+    expect((await listApiKeys()).find(key => key.id === original.id)?.name).toBe(original.name)
     await expect(rotateApiKey(original.id, " \n ")).rejects.toThrow("API key value is required.")
     await expect(rotateApiKey(original.id, "x".repeat(257))).rejects.toThrow("API key value must be 256 characters or fewer.")
 
