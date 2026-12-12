@@ -1,3 +1,4 @@
+import { formatModelRate } from "../../contracts/usage-display"
 import { CheckIcon, ClipboardListIcon, XIcon } from "lucide-react"
 import { useState } from "react"
 import { Skeleton } from "@rawroute/ui/skeleton"
@@ -25,10 +26,10 @@ export function importCatalog(input: CatalogPricingInput, current: PricingDraft)
   })
   return { rates: mergeRates(input.pricing, current.rates), contextTiers, serviceTiers }
 }
-function rateText(value: number) { return Number.isFinite(value) ? `$${value / 1_000_000}` : "not set" }
+function rateText(value: number | string) { return typeof value === "number" ? formatModelRate(value) : value }
 export function scheduleValues(draft: PricingDraft) {
-  const result = new Map<string, string>()
-  function addRates(label: string, rates: PricingRates) { for (const [key, name] of rateFields) result.set(`${label} ${name}`, rateText(rates[key])) }
+  const result = new Map<string, string | number>()
+  function addRates(label: string, rates: PricingRates) { for (const [key, name] of rateFields) result.set(`${label} ${name}`, Number.isFinite(rates[key]) ? rates[key] : "not set") }
   addRates("Standard", draft.rates)
   for (const tier of draft.contextTiers) addRates(`Context ${tier.thresholdTokens}`, tier)
   for (const tier of draft.serviceTiers) {
@@ -47,7 +48,7 @@ export function catalogChanges(draft: PricingDraft, input: CatalogPricingInput) 
   return [...new Set([...before.keys(), ...after.keys()])].flatMap(key => {
     const oldValue = before.get(key) ?? "not configured"
     const newValue = after.get(key) ?? "removed"
-    return oldValue === newValue ? [] : [`${key}: ${oldValue} → ${newValue}`]
+    return oldValue === newValue ? [] : [`${key}: ${rateText(oldValue)} → ${rateText(newValue)}`]
   })
 }
 function comparisonStatus(hasRates:boolean,input:CatalogPricingInput|undefined,different:boolean){

@@ -1,3 +1,4 @@
+import { formatModelRate } from "../../contracts/usage-display"
 import { Input } from "@rawroute/ui/input"
 import type { PricingRates } from "../../contracts/domain"
 export const rateFields = [
@@ -40,7 +41,7 @@ export function RateInputs({
           </div>
           {catalogRates && (
             <span className="text-xs font-normal text-muted-foreground">
-              Catalog: {catalogRates[key] == null ? "Not published" : `$${catalogRates[key]! / 1_000_000}`}
+              Catalog: {catalogRates[key] == null ? "Not published" : formatModelRate(catalogRates[key]!)}
             </span>
           )}
         </label>

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { formatCost, formatDuration, formatRequestCount, formatTokenCount } from "../../packages/gateway-ai/src/contracts/usage-display"
+import { formatCost, formatModelRate, formatDuration, formatRequestCount, formatTokenCount } from "../../packages/gateway-ai/src/contracts/usage-display"
 
 test.each([
   [0, "0"], [-0, "0"], [508, "508"], [999, "999"], [1000, "1k"], [1200, "1.2k"],
@@ -41,4 +41,12 @@ test.each([
   [-1, "-$0.000001"], [-11_230_000, "-$11.23"],
 ])("formats %s micro-dollars as %s", (value, expected) => {
   expect(formatCost(value)).toBe(expected)
+})
+
+test("model prices truncate to three decimals without making small rates look free", () => {
+  expect(formatModelRate(48_339)).toBe("$0.048")
+  expect(formatModelRate(122_749)).toBe("$0.122")
+  expect(formatModelRate(1_234_999)).toBe("$1.234")
+  expect(formatModelRate(10)).toBe("<$0.001")
+  expect(formatModelRate(0)).toBe("$0")
 })

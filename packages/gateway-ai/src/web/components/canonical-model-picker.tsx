@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { CheckIcon, ChevronsUpDownIcon, SearchIcon } from "lucide-react"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
-import { formatCost } from "../../contracts/usage-display"
+import { formatModelRate } from "../../contracts/usage-display"
 import { Badge } from "@rawroute/ui/badge"
 import { Button } from "@rawroute/ui/button"
 import { EmptyState } from "@rawroute/ui/empty-state"
@@ -9,7 +9,7 @@ import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Skeleton } from "@rawroute/ui/skeleton"
 import type { CanonicalModelSummary } from "../../contracts/domain"
-function formatCanonicalRate(v:number|undefined){return v==null?"Not provided":formatCost(v)}
+function formatCanonicalRate(v:number|undefined){return v==null?"Not provided":formatModelRate(v)}
 export function CanonicalModelPicker({ canonicalModel, canonicalModelId, linkedName, loadingPreview, setCanonicalModel }: {
   canonicalModel: CanonicalModelSummary | null
   canonicalModelId: string

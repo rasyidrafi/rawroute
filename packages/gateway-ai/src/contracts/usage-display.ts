@@ -51,3 +51,14 @@ export function formatCost(micros: number) {
   const value = micros / 1_000_000
   return (Math.abs(value) < 1 ? subDollarCurrencyFormatter : currencyFormatter).format(value)
 }
+
+const modelRateFormatter = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 3,
+})
+
+/** Truncate displayed model rates only. Keep tiny positive prices distinct from free. */
+export function formatModelRate(micros: number) {
+  if (micros > 0 && micros < 1000) return "<$0.001"
+  const dollars = Math.trunc(micros / 1000) / 1000
+  return Number.isInteger(dollars) ? `$${dollars}` : modelRateFormatter.format(dollars)
+}

@@ -1,3 +1,4 @@
+import { formatModelRate } from "../../contracts/usage-display"
 import { PlusIcon, Trash2Icon } from "lucide-react"
 import { useState } from "react"
 import { Button } from "@rawroute/ui/button"
@@ -35,13 +36,7 @@ function Choose({
     </Select>
   )
 }
-const dollars = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 6
-})
-const usd = (n: number) => (Number.isFinite(n) ? dollars.format(n / 1e6) : "Not set")
+const usd = (n: number) => (Number.isFinite(n) ? formatModelRate(n) : "Not set")
 function ContextRows({ rows, set, base }: { rows: PricingContextTier[]; set: (v: PricingContextTier[]) => void; base: PricingRates }) {
   return (
     <div className="grid gap-4">
