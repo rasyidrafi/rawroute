@@ -12,6 +12,7 @@ import type { Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
 import { applyServiceTierOverride } from "../../contracts/service-tier"
 import { mergeComboCustomPayload, applyReasoningOverride, stripReasoningFields, stripServiceTierFields } from "../../contracts/combo-reasoning"
 import { normalizeProviderBaseUrl, providerResponsesUrl } from "../../contracts/provider-capabilities"
+import { normalizeModelCompatibility } from "../compatibility/normalize"
 import { normalizeResponsesRequest } from "../request-normalization"
 import { withProviderCredentialRoutingSnapshot } from "../store"
 import { extractUsageMetrics, type UsageMetrics } from "../usage-metrics"
@@ -529,6 +530,11 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   if (upstream === "openai-chat" && converted.stream === true) {
     converted.stream_options = { ...objectValue(converted.stream_options), include_usage: true }
   }
+  converted = normalizeModelCompatibility(converted, {
+    baseUrl: resolved.upstream?.baseUrl,
+    model: resolved.upstreamModel,
+    protocol: upstream,
+  })
   const includeChatStreamUsage = client === "openai-chat" && payload.stream === true && objectValue(payload.stream_options)?.include_usage === true
   const chatChoiceCount = upstream === "openai-chat"
     ? typeof converted.n === "number" && Number.isInteger(converted.n) && converted.n >= 1 ? converted.n : 1
