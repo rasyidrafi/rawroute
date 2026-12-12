@@ -5,6 +5,11 @@ export function modelUnavailable(model: Pick<Model, "source" | "discovery">) {
   return model.source === "discovered" && model.discovery?.stale === true && model.discovery.accountIds.length === 0
 }
 
+// A delisted catalog mapping can still route until its owner removes it.
+export function canRemoveManagedModel(model: Pick<Model, "source" | "linked" | "discovery">) {
+  return model.source === "linked" ? model.linked?.listed === false : modelUnavailable(model)
+}
+
 function enabledProviderIndex(providers: Provider[]) {
   const index = new Map<string, Provider>()
   for (const provider of providers) if (provider.enabled) index.set(provider.id, provider)
