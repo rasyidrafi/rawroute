@@ -4,7 +4,7 @@ import { modelsDevPricing, modelsDevPricingInput } from "./models-dev-pricing"
 export const MODELS_DEV_URL = "https://models.dev/experimental/v2.0/api.json"
 const MODELS_DEV_TTL_MS = 60 * 60 * 1000
 // Adding a publishing adapter is a separate decision from account discovery.
-export const bridgeCatalogIds = new Set(["bynara", "kenari", "tokenharbor", "opendesign", "openrouter", "nous", "longcat", "meta"])
+export const bridgeCatalogIds = new Set(["bynara", "kenari", "tokenharbor", "tokenrouter", "opendesign", "openrouter", "nous", "longcat", "meta"])
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 100
 
@@ -69,7 +69,9 @@ function bridgeOffer(detail: RawCatalog): CatalogOffer | undefined {
   if (!offer || (offer.kind !== "free" && offer.kind !== "discount")) return
   if (offer.ends_at === undefined) {
     const staleAt = typeof offer.stale_at === "string" ? offer.stale_at : undefined
-    if (!staleAt || Date.parse(staleAt) > Date.now()) return { kind: offer.kind, staleAt, ...discountDetails(offer) }
+    const percent = asNumber(offer.percent)
+    if (!staleAt || Date.parse(staleAt) > Date.now()) return { kind: offer.kind, staleAt,
+      ...(percent && percent < 100 ? { percent } : {}), ...discountDetails(offer) }
     return
   }
   if (typeof offer.ends_at === "string" && Date.parse(offer.ends_at) > Date.now())
@@ -135,6 +137,7 @@ function mergeTextCost(previous: RawCatalog | undefined, cost: RawCatalog | unde
 function mergeProvider(base: unknown, overlay: RawCatalog, additions: RawCatalog) {
   const upstream = asRecord(base)
   const models = { ...asRecord(upstream?.models) }
+  const official = overlay.id === "tokenrouter"
   for (const [id, value] of Object.entries(additions)) {
     const entry = asRecord(value)
     if (!entry || entry.type === "batch" || !id || id === "__proto__" || (entry.id !== undefined && entry.id !== id)) continue
@@ -149,14 +152,16 @@ function mergeProvider(base: unknown, overlay: RawCatalog, additions: RawCatalog
     const keepPrevious = expired || ((overlay.id === "openrouter" || overlay.id === "nous") &&
       (previous?.text || (Array.isArray(conditional) && conditional.length)))
     models[id] = {
-      ...entry, ...existing,
-      limit: { ...asRecord(entry.limit), ...asRecord(existing?.limit) },
+      ...(official ? { ...existing, ...entry, name: entry.name === id ? existing?.name ?? id : entry.name ?? existing?.name }
+        : { ...entry, ...existing }),
+      limit: official ? { ...asRecord(existing?.limit), ...asRecord(entry.limit) }
+        : { ...asRecord(entry.limit), ...asRecord(existing?.limit) },
       cost: keepPrevious ? previous : mergeTextCost(previous, cost),
       x_promotion: entry.x_promotion,
       x_offer: !expired && offer ? { ...offer, stale_at: asRecord(overlay.x_catalog)?.stale_until } : undefined,
     }
   }
-  return { ...overlay, ...upstream, models }
+  return official ? { ...upstream, ...overlay, models } : { ...overlay, ...upstream, models }
 }
 
 export class IncompleteBridgeCatalog extends Error {}

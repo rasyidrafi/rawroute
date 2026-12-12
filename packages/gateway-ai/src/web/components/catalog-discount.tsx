@@ -14,7 +14,7 @@ export function CatalogDiscount({ promotion, offer }: { promotion?: CatalogPromo
     if (!offer || now >= end) return null
     if (offer.kind === "discount" && offer.discounts && Object.keys(offer.discounts).length)
       return <PromotionBadge discounts={offer.discounts} />
-    const label = offer.kind === "free" ? "Free offer" : "Discounted"
+    const label = offer.kind === "free" ? "Free offer" : offer.percent ? `${offer.percent}% off` : "Discounted"
     return <Badge variant="success" className="ml-2" title={offer.endsAt ? `Ends ${new Date(end).toLocaleString()}` : undefined}>{label}</Badge>
   }
   if (now >= end) return null

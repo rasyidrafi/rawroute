@@ -141,3 +141,27 @@ test("Nous Portal links namespaced IDs and keeps conditional rates out of flat p
   expect((await client.getModel("nous/publisher/chat"))?.pricing?.inputMicrosPerMillion).toBe(2_000_000)
   expect((await client.getModel("nous/tiered"))?.pricingInput?.pricing).toEqual({})
 })
+
+test("TokenRouter official rates win across the exact-ID union, including free and discounted models", async () => {
+  const cost = { text: { input: { price: 8, cache: { read: 1 } }, output: { price: 24 } } }
+  const upstream = { tokenrouter: { name: "Old", models: {
+    old: {}, "vendor/id": { name: "Readable", family: "family", cost, limit: { context: 100 } }, free: { cost },
+  } } }
+  const stale_until = "2099-01-01T00:00:00Z"
+  const tokenrouter = { id: "tokenrouter", name: "TokenRouter", x_catalog: { scope: "provider", stale_until },
+    models: { fresh: {}, "vendor/id": { name: "vendor/id", limit: { context: 200 },
+      cost: { text: { input: { price: 4 }, output: { price: 12 } } },
+      x_offer: { kind: "discount", list: { input: 8, output: 24 }, discount_percent: { input: 50, output: 50 } } },
+      free: { x_offer: { kind: "free" }, cost: { text: { input: { price: 0, cache: { read: 0 } }, output: { price: 0 } } } },
+    } }
+  const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge", fetchFn: async url =>
+    Response.json(String(url).startsWith("http://bridge") ? { tokenrouter } : upstream) })
+  expect(await client.getProviders()).toEqual([{ id: "tokenrouter", name: "TokenRouter", count: 4 }])
+  expect(await client.getModel("tokenrouter/vendor/id")).toMatchObject({
+    name: "Readable", family: "family", contextLimit: 200,
+    pricing: { inputMicrosPerMillion: 4_000_000, outputMicrosPerMillion: 12_000_000, cacheReadMicrosPerMillion: 1_000_000 },
+    offer: { kind: "discount", staleAt: stale_until, discounts: { input: 50 }, list: { inputMicrosPerMillion: 8_000_000 } },
+  })
+  expect(await client.getModel("tokenrouter/free")).toMatchObject({ offer: { kind: "free" },
+    pricingInput: { pricing: { inputMicrosPerMillion: 0, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0 } } })
+})

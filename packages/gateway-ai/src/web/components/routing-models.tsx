@@ -22,8 +22,8 @@ import { BulkModelEditor } from "./bulk-model-editor"
 function ModelRow({ model, provider, price, checked, onSelect }: { model: Model; provider: string; price: ModelEditorList["prices"][string] | undefined; checked: boolean; onSelect: () => void }) {
   const id = model.gatewayModelId || model.id
   return <TableRow><TableCell><Checkbox aria-label={`Select ${provider} ${model.name}`} checked={checked} onCheckedChange={onSelect} /></TableCell>
-    <TableCell className="whitespace-normal wrap-anywhere"><span className="font-medium">{model.name}</span><div className="text-xs text-muted-foreground">{provider}</div><div className="text-xs text-muted-foreground sm:hidden"><CopyableGatewayId id={id} /><ModelPrice price={price} />{price && " per 1M"}</div></TableCell>
-    <TableCell className="hidden whitespace-normal wrap-anywhere sm:table-cell"><CopyableGatewayId id={id} /></TableCell><TableCell className="hidden whitespace-normal sm:table-cell"><ModelPrice price={price} /></TableCell>
+    <TableCell className="whitespace-normal wrap-anywhere"><span className="font-medium">{model.name}</span><div className="text-xs text-muted-foreground">{provider}</div><div className="text-xs text-muted-foreground sm:hidden"><CopyableGatewayId id={id} /><ModelPrice price={price} offer={model.linked?.followPricing && model.linked.listed ? model.linked.offer : undefined} />{price && " per 1M"}</div></TableCell>
+    <TableCell className="hidden whitespace-normal wrap-anywhere sm:table-cell"><CopyableGatewayId id={id} /></TableCell><TableCell className="hidden whitespace-normal sm:table-cell"><ModelPrice price={price} offer={model.linked?.followPricing && model.linked.listed ? model.linked.offer : undefined} /></TableCell>
     <TableCell className="text-right"><Link className={buttonVariants({ size: "icon-sm", variant: "outline" })} aria-label={`Open provider for ${model.name} in a new tab`} title={`Open ${provider} in a new tab`} to={`${providerPagePath(model.providerId)}?${new URLSearchParams({ modelId: model.id })}`} target="_blank" rel="noopener noreferrer"><ArrowUpRightIcon /></Link></TableCell></TableRow>
 }
 

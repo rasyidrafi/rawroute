@@ -439,7 +439,7 @@ function ProviderModelRow(props: ProviderModelRowProps) {
     <TableCell><div className="flex items-center justify-between gap-2"><div className="min-w-0 font-mono text-xs font-medium"><span className="break-all">{gatewayModelId}</span></div><Button aria-label={`Copy gateway ID ${gatewayModelId}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(gatewayModelId, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
     <TableCell>{model.upstreamModel}</TableCell>
     {showProtocol && <TableCell>{protocolLabels[model.protocolOverride ?? provider.protocol]}</TableCell>}
-    <TableCell><ModelPrice price={price} /></TableCell>
+    <TableCell><ModelPrice price={price} offer={linkedDetails?.followPricing && linkedDetails.listed ? linkedDetails.offer : undefined} /></TableCell>
     <ModelStatus model={model} provider={provider} />
     <ProviderModelActions {...props} />
   </TableRow>

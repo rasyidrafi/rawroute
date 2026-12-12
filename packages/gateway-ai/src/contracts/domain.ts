@@ -268,6 +268,7 @@ export interface CatalogOffer {
   kind: "free" | "discount"
   endsAt?: string
   staleAt?: string
+  percent?: number
   list?: PricingRates
   discounts?: CatalogPromotion["discounts"]
 }

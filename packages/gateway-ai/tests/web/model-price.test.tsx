@@ -44,3 +44,12 @@ test("expired promotion falls back to the list price", () => {
   expect(html).not.toContain("$1.25 / $4")
   expect(html).not.toContain("line-through")
 })
+
+test("undated savings hide the comparison after freshness expires without changing the actual price", () => {
+  const price = { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000 }
+  const list = { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 4_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
+  const show = (staleAt: string) => renderToStaticMarkup(<ModelPrice price={price} offer={{ kind: "discount", list, staleAt }} />)
+  expect(show("2099-01-01T00:00:00Z")).toContain("$2 / $4")
+  expect(show("2000-01-01T00:00:00Z")).not.toContain("line-through")
+  expect(show("2000-01-01T00:00:00Z")).toContain("$1 / $2")
+})
