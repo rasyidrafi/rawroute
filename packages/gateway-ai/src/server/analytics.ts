@@ -666,7 +666,7 @@ export async function getPricingForModel(gatewayModelId: string, providerModelId
       value = undefined
     }
     if (modelGeneration === getModelPricingGeneration()) {
-      boundedSet(pricingCache, key, { value, expiresAt: Date.now() + pricingCacheTtlMs, modelPricingGeneration: modelGeneration })
+      boundedSet(pricingCache, key, { value, expiresAt: Math.min(Date.now() + pricingCacheTtlMs, value?.promotion ? Date.parse(value.promotion.endsAt) : Infinity), modelPricingGeneration: modelGeneration })
     }
     return value
   })().finally(() => {

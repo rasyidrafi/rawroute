@@ -15,6 +15,7 @@ import { scheduleRepricingJobs } from "./model-pricing"
 import { scheduleWorkspaceTask } from "@rawroute/platform/server/background-tasks"
 import { applyProviderCatalog } from "./catalog-sync"
 
+const bridgeEnabled = Boolean(process.env.RAWROUTE_BRIDGE_SOCKET || process.env.RAWROUTE_BRIDGE_URL)
 const syncInterval = 6 * 60 * 60 * 1000
 let catalogTimer: ReturnType<typeof setInterval> | undefined
 function scheduleCatalogSync() {
@@ -22,7 +23,7 @@ function scheduleCatalogSync() {
     const providers = await listProviders()
     await mapConcurrent(providers, 2, async provider => {
       const link = provider.catalogLink
-      if (!link || Date.now() - Date.parse(link.lastSyncedAt) < syncInterval) return
+      if (!link || Date.now() - Date.parse(link.lastSyncedAt) < (bridgeEnabled && link.providerId === "bynara" ? 300_000 : syncInterval)) return
       await applyProviderCatalog(provider, { action: "sync", providerId: link.providerId, autoEnable: link.autoEnable })
     })
   })
@@ -38,7 +39,7 @@ async function startAiServer() {
     void listWorkspaces().then(workspaces => {
       for (const workspace of workspaces) if (workspace.status === "active") runInWorkspace(workspace, scheduleCatalogSync)
     }).catch(() => { /* Retry on the next scheduled check. */ })
-  }, 15 * 60 * 1000)
+  }, bridgeEnabled ? 60_000 : 15 * 60 * 1000)
   startCodexResetAutomation()
 }
 

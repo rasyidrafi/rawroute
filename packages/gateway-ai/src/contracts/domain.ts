@@ -70,7 +70,7 @@ export interface Model {
   enabled: boolean
   /** User-owned mapping or automatically discovered route. */
   source?: ModelSource
-  linked?: { catalogId: string; listed: boolean; originalName: string; followPricing?: boolean }
+  linked?: { catalogId: string; listed: boolean; originalName: string; followPricing?: boolean; promotion?: CatalogPromotion }
   discovery?: { lastSeenAt?: string; accountIds: string[]; stale: boolean }
   catalogReference?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
   requestDefaults?: { serviceTier?: string; reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
@@ -258,7 +258,14 @@ export interface PricingServiceTier extends PricingRates {
 
 export type PricingCanonicalSource = "models.dev" | "custom"
 
+export interface CatalogPromotion {
+  endsAt: string
+  list: PricingRates
+  discounts: Partial<Record<"input" | "output" | "cache_read", number>>
+}
+
 export interface CanonicalModelSummary {
+  promotion?: CatalogPromotion
   id: string
   name: string
   provider: string
@@ -302,6 +309,7 @@ export interface ModelPricingVersion extends PricingRates {
 
 /** Independent schedule owned by a local model document, not its display group. */
 export interface ModelOwnedPricingVersion extends PricingRates {
+  promotion?: CatalogPromotion
   id: string
   modelId: string
   version: number

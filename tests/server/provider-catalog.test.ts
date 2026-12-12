@@ -50,3 +50,30 @@ for (const backend of ["memory", "sqlite"]) test(backend + ": linked catalog per
     await expect(applyCatalog(id, sync, entries)).rejects.toThrow("changed")
   })
 })
+
+for (const backend of ["memory", "sqlite"]) test(backend + ": linked discount expires without a sync", async () => {
+  const { getModelOwnedPricingAt } = await import("../../packages/gateway-ai/src/server/model-pricing")
+  process.env.STORAGE_BACKEND = backend
+  process.env.SQLITE_PATH = ":memory:"
+  _resetMemoryBackend()
+  identity.reset()
+  await identity.readMeta()
+  await resetWorkspacesForTests()
+  const owner = await createWorkspace("Promo owner")
+  const end = Date.now() + 60_000
+  const entries = buildModelsDevCanonicalModels({ bynara: { models: { sol: {
+    cost: { text: { input: { price: 1, cache: { read: 0.1 } }, output: { price: 3 } } },
+    x_promotion: { ends_at: new Date(end).toISOString(), list: { input: 2, output: 5, cache_read: 0.2 }, discount_percent: { input: 50, output: 40, cache_read: 50 } },
+  } } } })
+  await runInWorkspace(owner, async () => {
+    const { id } = await upsertProvider({ prefix: "promo", name: "Promo", baseUrl: "https://example.test", protocol: "openai-chat" })
+    await applyCatalog(id, { action: "link", providerId: "bynara", autoEnable: false }, entries)
+    const [model] = await listProviderModels(id)
+    expect(model.linked?.promotion?.discounts.output).toBe(40)
+    const key = { gatewayModelId: model.gatewayModelId, providerModelId: model.id }
+    expect((await getModelOwnedPricingAt(key, new Date(end - 1)))?.inputMicrosPerMillion).toBe(1_000_000)
+    expect(await getModelOwnedPricingAt(key, new Date(end))).toMatchObject({
+      inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 5_000_000, cacheReadMicrosPerMillion: 200_000,
+    })
+  })
+})

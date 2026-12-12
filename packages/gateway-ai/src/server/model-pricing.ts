@@ -490,12 +490,12 @@ async function loadModelSchedules(): Promise<Map<string, ModelOwnedPricingVersio
 export async function listActiveModelPriceSummaries(modelIds: string[]) {
   const schedules = await loadModelSchedules()
   return Object.fromEntries(modelIds.flatMap(id => {
-    const current = latestModelSchedule(schedules.get(id) || [])
+    const current = modelRatesAt(latestModelSchedule(schedules.get(id) || []))
     return current ? [[id, { inputMicrosPerMillion: current.inputMicrosPerMillion, outputMicrosPerMillion: current.outputMicrosPerMillion }]] : []
   }))
 }
 
-export type ModelPricingInput = { modelId: string; rates: PricingRates; contextTiers: PricingContextTier[]; serviceTiers: PricingServiceTier[] }
+export type ModelPricingInput = { promotion?: ModelOwnedPricingVersion["promotion"]; modelId: string; rates: PricingRates; contextTiers: PricingContextTier[]; serviceTiers: PricingServiceTier[] }
 
 function createModelPricingVersion(input: ModelPricingInput, versions: ModelOwnedPricingVersion[]) {
   if (!input.rates || !Array.isArray(input.contextTiers) || !Array.isArray(input.serviceTiers)) throw new Error("Pricing schedule is incomplete.")
@@ -518,11 +518,11 @@ function createModelPricingVersion(input: ModelPricingInput, versions: ModelOwne
   const contextTiers = validateTiers(input.contextTiers)
   const serviceTiers = validateServiceTiers(input.serviceTiers, input.rates, contextTiers)
   const now = new Date().toISOString()
-  return { id: crypto.randomUUID(), modelId: input.modelId, version: versions.reduce((max, entry) => Math.max(max, entry.version), 0) + 1, effectiveAt: now, createdAt: now, updatedAt: now, ...input.rates, contextTiers, serviceTiers } satisfies ModelOwnedPricingVersion
+  return { id: crypto.randomUUID(), modelId: input.modelId, ...(input.promotion && { promotion: input.promotion }), version: versions.reduce((max, entry) => Math.max(max, entry.version), 0) + 1, effectiveAt: now, createdAt: now, updatedAt: now, ...input.rates, contextTiers, serviceTiers } satisfies ModelOwnedPricingVersion
 }
 
 function sameModelSchedule(left: ModelOwnedPricingVersion, right: ModelOwnedPricingVersion) {
-  const schedule = (version: ModelOwnedPricingVersion) => ({ inputMicrosPerMillion: version.inputMicrosPerMillion, outputMicrosPerMillion: version.outputMicrosPerMillion, cacheReadMicrosPerMillion: version.cacheReadMicrosPerMillion, cacheCreationMicrosPerMillion: version.cacheCreationMicrosPerMillion, contextTiers: version.contextTiers, serviceTiers: version.serviceTiers })
+  const schedule = (version: ModelOwnedPricingVersion) => ({ promotion: version.promotion, inputMicrosPerMillion: version.inputMicrosPerMillion, outputMicrosPerMillion: version.outputMicrosPerMillion, cacheReadMicrosPerMillion: version.cacheReadMicrosPerMillion, cacheCreationMicrosPerMillion: version.cacheCreationMicrosPerMillion, contextTiers: version.contextTiers, serviceTiers: version.serviceTiers })
   return JSON.stringify(schedule(left)) === JSON.stringify(schedule(right))
 }
 
@@ -600,6 +600,11 @@ export async function configuredModelTiers(modelId:string) {
   return activePricingVersion((await loadModelSchedules()).get(modelId) || [])?.serviceTiers?.map(t=>t.serviceTier) || []
 }
 
+export function modelRatesAt(version: ModelOwnedPricingVersion | undefined, at = new Date()) {
+  if (!version?.promotion || at.getTime() < Date.parse(version.promotion.endsAt)) return version
+  return { ...version, ...version.promotion.list, promotion: undefined }
+}
+
 export async function getModelOwnedPricingAt(model: { gatewayModelId: string; providerModelId?: string }, at = new Date()) {
   const models = await listPricingModels()
   const exact = model.providerModelId ? models.find(candidate => candidate.id === model.providerModelId) : models.find(candidate => candidate.gatewayModelId === model.gatewayModelId)
@@ -608,7 +613,7 @@ export async function getModelOwnedPricingAt(model: { gatewayModelId: string; pr
   const target = exact || (matches.length === 1 ? matches[0] : undefined)
   if (!target) return undefined
   const versions = (await loadModelSchedules()).get(target.id) || []
-  return versions.filter(version => Date.parse(version.effectiveAt) <= at.getTime()).sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || b.version - a.version)[0]
+  return modelRatesAt(activePricingVersion(versions, at), at)
 }
 
 export function activePricingVersion<T extends Pick<ModelPricingVersion,"effectiveAt"|"version">>(versions: T[], at = new Date()) {

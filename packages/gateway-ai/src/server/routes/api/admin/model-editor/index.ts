@@ -2,7 +2,7 @@ import { jsonError } from "@rawroute/observability/contracts/http"
 
 import type { ModelEditorSave } from "../../../../../contracts/model-editor"
 import { saveModelConfigurations, saveModelEditor, saveReviewedModelConfigurations } from "../../../../model-configurations"
-import { listModelPricingVersions, listActiveModelPriceSummaries, syncModelPricingGroups } from "../../../../model-pricing"
+import { modelRatesAt, listModelPricingVersions, listActiveModelPriceSummaries, syncModelPricingGroups } from "../../../../model-pricing"
 import { listModels, listProviderModels, listProviders } from "../../../../store"
 
 export async function GET(request: Request) {
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
       if (!model) return jsonError("Local model not found.", 404)
       const versions = await listModelPricingVersions(model.id)
       const currentVersion = versions.filter(version => Date.parse(version.effectiveAt) <= Date.now()).sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || b.version - a.version)[0] || null
-      return Response.json({ model, versions, currentVersion })
+      return Response.json({ model, versions, currentVersion: modelRatesAt(currentVersion ?? undefined) ?? null })
     }
     const [providers, models, groups] = await Promise.all([listProviders(), listModels(), syncModelPricingGroups()])
     const prices = await listActiveModelPriceSummaries(models.map(model => model.id))

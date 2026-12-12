@@ -20,3 +20,25 @@ describe("models.dev provider catalog", () => {
     expect(requests).toBe(2)
   })
 })
+
+test("bridge adds only Bynara and shares concurrent loads", async () => {
+  let calls = 0
+  const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge:3000", fetchFn: async url => {
+    calls++
+    if (String(url).startsWith("https://models.dev")) return Response.json({ alpha: { models: { one: {} } } })
+    expect(String(url)).toBe("http://bridge:3000/experimental/v2.0/api.json")
+    return Response.json({ alpha: { models: {} }, bynara: { name: "NaraRouter", models: { sol: {} } } })
+  } })
+  const [providers, models] = await Promise.all([client.getProviders(), client.getModels()])
+  expect(providers.map(p => p.name)).toEqual(["alpha", "NaraRouter"])
+  expect(models.map(m => m.id)).toEqual(["alpha/one", "bynara/sol"])
+  expect(calls).toBe(2)
+})
+
+test("bridge failure leaves upstream intact", async () => {
+  const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge", fetchFn: async url => {
+    if (String(url).startsWith("http://bridge")) throw new Error("offline")
+    return Response.json({ alpha: { models: { one: {} } } })
+  } })
+  expect((await client.getModel("alpha/one"))?.id).toBe("alpha/one")
+})
