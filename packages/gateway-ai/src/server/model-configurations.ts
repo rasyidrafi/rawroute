@@ -71,6 +71,7 @@ function normalizePatch(patch: ModelConfigurationPatch): ModelConfigurationPatch
 
 function applyPatch(model: Model, patch: ModelConfigurationPatch): Model {
   const next = { ...model }
+  if (next.linked && patch.pricing) next.linked = { ...next.linked, followPricing: false }
   if (patch.protocolOverride === null) delete next.protocolOverride
   else if (patch.protocolOverride) next.protocolOverride = patch.protocolOverride
   if (patch.catalogReference !== undefined) {

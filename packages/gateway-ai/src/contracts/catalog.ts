@@ -111,3 +111,12 @@ export function catalogLiteLlmModelInfo(providers: Provider[], models: Model[], 
   }
   return entries
 }
+
+export type CatalogReviewRow = {
+  name: string
+  upstreamId: string
+  gatewayId?: string
+  reason?: string
+}
+
+export type CatalogReview = Record<"added" | "matched" | "custom" | "conflicts" | "unlisted", CatalogReviewRow[]>

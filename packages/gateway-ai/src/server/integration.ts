@@ -12,15 +12,38 @@ import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import type { GatewayAuthentication } from "@rawroute/platform/contracts/request-identity"
 import { scheduleRepricingJobs } from "./model-pricing"
 
+import { scheduleWorkspaceTask } from "@rawroute/platform/server/background-tasks"
+import { applyProviderCatalog } from "./catalog-sync"
+
+const syncInterval = 6 * 60 * 60 * 1000
+let catalogTimer: ReturnType<typeof setInterval> | undefined
+function scheduleCatalogSync() {
+  return scheduleWorkspaceTask("catalog-sync", async () => {
+    const providers = await listProviders()
+    await mapConcurrent(providers, 2, async provider => {
+      const link = provider.catalogLink
+      if (!link || Date.now() - Date.parse(link.lastSyncedAt) < syncInterval) return
+      await applyProviderCatalog(provider, { action: "sync", providerId: link.providerId, autoEnable: link.autoEnable })
+    })
+  })
+}
+
 async function startAiServer() {
   await mapConcurrent((await listWorkspaces()).filter(workspace => workspace.status === "active"), 4, workspace => runInWorkspace(workspace, async () => {
     scheduleRepricingJobs()
+    void scheduleCatalogSync()
     if ((await listProviders()).some(provider => provider.prefix === "codex")) scheduleCodexModelRefresh(true)
   }))
+  catalogTimer = setInterval(() => {
+    void listWorkspaces().then(workspaces => {
+      for (const workspace of workspaces) if (workspace.status === "active") runInWorkspace(workspace, scheduleCatalogSync)
+    }).catch(() => { /* Retry on the next scheduled check. */ })
+  }, 15 * 60 * 1000)
   startCodexResetAutomation()
 }
 
 async function stopAiServer() {
+  clearInterval(catalogTimer)
   await stopCodexResetAutomation()
   await drainGatewayExecutions()
 }

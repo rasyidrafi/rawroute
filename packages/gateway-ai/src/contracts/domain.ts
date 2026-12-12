@@ -7,6 +7,7 @@ export type AuthType = "bearer" | "x-api-key" | "none"
 export type ProviderCredentialKind = "api-key" | "codex-oauth"
 
 export interface Provider {
+  catalogLink?: { providerId: string; autoEnable: boolean; lastSyncedAt: string }
   id: string
   name: string
   prefix: string
@@ -56,7 +57,7 @@ export type ProviderApiKeyInput = Omit<Partial<ProviderApiKey>, "rpmLimit" | "ma
   maxConcurrency?: number | null
 }
 
-export type ModelSource = "custom" | "discovered"
+export type ModelSource = "custom" | "discovered" | "linked"
 
 export interface Model {
   protocolOverride?: Protocol
@@ -69,6 +70,7 @@ export interface Model {
   enabled: boolean
   /** User-owned mapping or automatically discovered route. */
   source?: ModelSource
+  linked?: { catalogId: string; listed: boolean; originalName: string; followPricing?: boolean }
   discovery?: { lastSeenAt?: string; accountIds: string[]; stale: boolean }
   catalogReference?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
   requestDefaults?: { serviceTier?: string; reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }

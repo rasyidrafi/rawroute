@@ -13,6 +13,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input))
   const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase()
 
+  if (url.href === "https://models.dev/experimental/v2.0/api.json") {
+    return Response.json({ vendor: { name: "Vendor", models: {
+      model: { name: "Default name" },
+      extra: { name: "Additional model", cost: { text: { input: { price: 1 }, output: { price: 2 } } } },
+    } } })
+  }
+
   if (url.origin === "https://auth.openai.com" && url.pathname === "/oauth/token" && method === "POST") {
     const body = new URLSearchParams(typeof init?.body === "string" ? init.body : "")
     if (body.get("grant_type") !== "authorization_code" || body.get("code") !== "e2e-code") {

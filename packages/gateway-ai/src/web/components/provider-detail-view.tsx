@@ -19,9 +19,11 @@ import { withPendingAction } from "@rawroute/ui/pending-action"
 import { codexUsageError, CodexPlanBadge, CodexQuotaTableCell, type UsageResponse } from "./codex-quota"
 import { ProviderRepricingHistory, providerHistoryKey } from "./provider-repricing-history"
 import { ModelEditor } from "./model-editor"
+import { ProviderCatalog } from "./provider-catalog"
 import { ModelShareButton } from "./model-share-button"
 import { ProviderApiKeyForm } from "./provider-api-key-form"
 import { ProviderForm } from "./provider-form"
+import { ProviderModelColumns, ProviderModelsToolbar } from "./provider-model-layout"
 import { Input } from "@rawroute/ui/input"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@rawroute/ui/alert-dialog"
 import { AiContentSkeleton as DashboardContentSkeleton } from "../skeletons"
@@ -31,7 +33,7 @@ import { Badge } from "@rawroute/ui/badge"
 import { Button } from "@rawroute/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { Dialog, DialogContent } from "@rawroute/ui/dialog"
-import { TableColumns, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@rawroute/ui/table"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@rawroute/ui/table"
 import { protocolLabels, type Model, type Provider, type ProviderApiKey, type ProviderApiKeyInput } from "../../contracts/domain"
 import { formatAppDate } from "@rawroute/observability/contracts/timezone"
 import type { CodexDiscoveryStatus } from "../../contracts/codex"
@@ -339,26 +341,93 @@ function ProviderHeading({ provider, credentialCount, isOAuthProvider }: { provi
   </div>
 }
 
-function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetailResponse; mutate: KeyedMutator<ProviderDetailResponse>; refreshing: boolean }) {
+function useModelSelection({ provider, models }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
+  const { apiPost } = useDashboardApi()
+  const [query, setQuery] = useState("")
+  const [statusFilter, setStatusFilter] = useState("all")
+  const [sourceFilter, setSourceFilter] = useState("all")
+  const [selectedIds, setSelectedModels] = useState<string[]>([])
+  const [bulkPending, setBulkPending] = useState(false)
+  const visibleModels = models.filter(model => {
+    const source = model.source
+    return (!query || [model.name, model.id, model.gatewayModelId, model.upstreamModel].some(value => value?.toLowerCase().includes(query.toLowerCase()))) && (statusFilter === "all" || (statusFilter === "enabled") === model.enabled) && (sourceFilter === "all" || (sourceFilter === "linked" ? source === "linked" : source !== "linked"))
+  })
+  const visibleIds = new Set(visibleModels.map(model => model.id))
+  const selectedModels = selectedIds.filter(id => visibleIds.has(id))
+  async function bulkEnable(enabled: boolean) {
+    setBulkPending(true)
+    try {
+      await apiPost(`${providerKey(provider.id)}/catalog`, { action: "toggle", ids: selectedModels, enabled })
+      setSelectedModels([])
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
+    finally { await mutate(); setBulkPending(false) }
+  }
+  return { query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selectedModels, setSelectedModels, bulkPending, visibleModels, bulkEnable }
+}
+
+type ProviderModelRowProps = {
+  model: ProviderDetailResponse["models"][number]
+  provider: Provider
+  selected: boolean
+  onSelect: (checked: boolean) => void
+  pending: boolean
+  mutate: KeyedMutator<ProviderDetailResponse>
+  selectModel: (id: string) => void
+  toggleDiscoveredModel: (model: Model) => Promise<void>
+  resetLinkedModel: (model: Model) => Promise<boolean>
+  deleteModel: (model: Model) => Promise<boolean>
+}
+
+function ProviderModelActions({ model, provider, pending, mutate, selectModel, toggleDiscoveredModel, resetLinkedModel, deleteModel }: ProviderModelRowProps) {
+  const linked = model.source === "linked"
+  const linkedDetails = model.linked
+  const discovered = model.source === "discovered"
+  const unavailable = modelUnavailable(model)
+  return <TableCell><div className="flex items-center justify-end gap-1">{(discovered || linked) && !unavailable && <Button size="icon-sm" variant="outline" aria-label={`${model.enabled ? "Disable" : "Enable"} ${model.name}`} aria-pressed={model.enabled} onClick={() => void toggleDiscoveredModel(model)}><PowerIcon /></Button>}<ModelShareButton modelId={model.id} modelName={model.name} disabled={!model.enabled || unavailable || !provider.enabled} onSaved={mutate} />{unavailable && (model.removalBlockers?.length ? <span className="max-w-60 whitespace-normal text-xs text-muted-foreground">Remove from {model.removalBlockers.join(", ")} first.</span> : <ConfirmAction title={`Remove ${model.name} from this list?`} buttonLabel="Remove" description="Past requests, usage, and costs will be kept." pending={pending} onConfirm={() => deleteModel(model)} />)}<Button aria-label={`Configure ${model.name}`} size="icon-sm" variant="outline" onClick={() => selectModel(model.id)}><PencilIcon /></Button>{linked && linkedDetails?.listed && <ConfirmAction title={`Reset ${model.name}?`} description="Restore the catalog name, upstream ID and available rates. Clear protocol and request overrides." buttonLabel="Reset" pending={pending} onConfirm={() => resetLinkedModel(model)}><RotateCcwIcon /></ConfirmAction>}{!discovered && !linked && <ConfirmAction title={`Delete ${model.name}?`} description={`This permanently removes the ${model.name} mapping.`} pending={pending} onConfirm={() => deleteModel(model)}><Trash2Icon /></ConfirmAction>}</div></TableCell>
+}
+
+function ModelStatus({ model, provider }: { model: Model; provider: Provider }) {
+  const unavailable = modelUnavailable(model)
+  const status = unavailable ? "Unavailable" : !model.enabled || !provider.enabled ? "Disabled" : model.discovery?.stale ? "Not confirmed" : "Available"
+  return <TableCell><Badge variant={status === "Available" ? "secondary" : "outline"}>{status}</Badge>{unavailable && <span title="No connected account currently lists this model." aria-label="No connected account currently lists this model." tabIndex={0}><InfoIcon className="ml-1 inline size-3.5 text-muted-foreground" /></span>}</TableCell>
+}
+
+function ProviderModelRow(props: ProviderModelRowProps) {
+  const { model, provider, selected, onSelect } = props
   const copy = useDashboardClipboard()
-  const { apiPost, apiDelete } = useDashboardApi()
-  const { provider, models } = data
   const showProtocol = provider.prefix !== "codex"
+  const linked = model.source === "linked"
+  const linkedDetails = model.linked
+  const gatewayModelId = model.gatewayModelId || model.id
+  return <TableRow variant={model.enabled ? "default" : "disabled"}>
+    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<TableCell text="label">{model.name}{linked && <span className="ml-2 text-xs text-muted-foreground">{linkedDetails?.listed === false ? "Not in catalog" : "Linked"}</span>}</TableCell>
+    <TableCell><div className="flex items-center justify-between gap-2"><div className="min-w-0 font-mono text-xs font-medium"><span className="break-all">{gatewayModelId}</span></div><Button aria-label={`Copy gateway ID ${gatewayModelId}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(gatewayModelId, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
+    <TableCell>{model.upstreamModel}</TableCell>
+    {showProtocol && <TableCell>{protocolLabels[model.protocolOverride ?? provider.protocol]}</TableCell>}
+    <ModelStatus model={model} provider={provider} />
+    <ProviderModelActions {...props} />
+  </TableRow>
+}
+
+function ProviderModelsDescription({ data }: { data: ProviderDetailResponse }) {
+  const { provider } = data
+  return <CardDescription>{provider.prefix === "codex" ? <>{data.discovery?.succeededAt ? `Last synced: ${formatAppDate(data.discovery.succeededAt)}.` : "Waiting for first sync."}{data.discovery?.error && <details className="text-destructive"><summary>Couldn’t refresh models. Try again.</summary>{data.discovery.error}</details>}</> : provider.catalogLink ? <>Linked to {provider.catalogLink.providerId} · Last synced {formatAppDate(provider.catalogLink.lastSyncedAt)}</> : "Choose which models your apps can use."}</CardDescription>
+}
+
+function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
+  const { apiPost, apiDelete } = useDashboardApi()
   const { mutate: refreshCachedResource } = useSWRConfig()
   const [pending, setPending] = useState<Set<string>>(() => new Set())
   const isPending = (key: string) => pending.has(key)
   const [refreshingModels, setRefreshingModels] = useState(false)
-  const [adding, setAdding] = useState(false)
-  const [params, setParams] = useSearchParams()
-  const editingModel = models.find(model => model.id === params.get("modelId")) ?? null
-  function selectModel(id: string | null) {
-    setParams(current => { const next = new URLSearchParams(current); if (id) next.set("modelId", id); else next.delete("modelId"); return next }, { replace: true, preventScrollReset: true })
+  async function resetLinkedModel(model: Model) {
+    try { await apiPost(`${providerKey(provider.id)}/catalog`, { action: "reset", modelId: model.id }); await mutate(); toast.success("Model reset to catalog settings"); return true }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Model reset failed"); return false }
   }
-  function closeEditor() { setAdding(false); if (params.has("modelId")) selectModel(null) }
   async function refreshModels() {
     setRefreshingModels(true)
     try {
-      const result = await apiPost<CodexDiscoveryStatus>(`${providerKey(data.provider.id)}/models/refresh`, {})
+      const result = await apiPost<CodexDiscoveryStatus>(`${providerKey(provider.id)}/models/refresh`, {})
       await mutate()
       await refreshCachedResource("/api/admin/providers")
       if (result.error) toast.error(result.error)
@@ -368,7 +437,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
   }
   async function toggleDiscoveredModel(model: Model) {
     try {
-      await apiPost(`${providerKey(data.provider.id)}/models`, { model: { originalId: model.id, enabled: !model.enabled } })
+      await apiPost(`${providerKey(provider.id)}/models`, { model: { originalId: model.id, enabled: !model.enabled } })
       await mutate()
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
   }
@@ -388,41 +457,71 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
       setPending((current) => { const next = new Set(current); next.delete(pendingKey); return next })
     }
   }
+  return { isPending, refreshingModels, resetLinkedModel, refreshModels, toggleDiscoveredModel, deleteModel }
+}
+
+function ProviderModelsTable({ data, mutate, actions, selectModel }: {
+  data: ProviderDetailResponse
+  mutate: KeyedMutator<ProviderDetailResponse>
+  actions: ReturnType<typeof useProviderModelActions>
+  selectModel: (id: string) => void
+}) {
+  const { provider, models } = data
+  const showProtocol = provider.prefix !== "codex"
+  const { isPending, resetLinkedModel, toggleDiscoveredModel, deleteModel } = actions
+  const { query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selectedModels, setSelectedModels, bulkPending, visibleModels, bulkEnable } = useModelSelection(data, mutate)
+  const selection = new Set(selectedModels)
+  const allSelected = selection.size > 0 && selection.size === visibleModels.length
+  const selectAll = <Checkbox
+    className="mx-auto"
+    aria-label="Select all visible models"
+    disabled={!visibleModels.length || bulkPending}
+    checked={allSelected}
+    indeterminate={selection.size > 0 && !allSelected}
+    onCheckedChange={() => setSelectedModels(allSelected ? [] : visibleModels.map(model => model.id))}
+  />
+  return <CardContent>
+          {showProtocol && <ProviderModelsToolbar query={query} setQuery={setQuery} statusFilter={statusFilter} setStatusFilter={setStatusFilter}
+            sourceFilter={sourceFilter} setSourceFilter={setSourceFilter} selectedCount={selectedModels.length} bulkPending={bulkPending} bulkEnable={bulkEnable} />}
+          <Table>
+          <ProviderModelColumns selectAll={showProtocol ? selectAll : undefined} />
+            <TableBody>
+              {visibleModels.map(model => <ProviderModelRow key={model.id} model={model} provider={provider} selected={selection.has(model.id)}
+                onSelect={checked => setSelectedModels(current => checked ? [...current, model.id] : current.filter(id => id !== model.id))}
+                pending={isPending(`delete-model:${model.id}`)} mutate={mutate} selectModel={selectModel}
+                toggleDiscoveredModel={toggleDiscoveredModel} resetLinkedModel={resetLinkedModel} deleteModel={deleteModel} />)}
+              {models.length > 0 && !visibleModels.length && <EmptyTableRow title="No matching models" description="Try a different search or filter." colSpan={showProtocol ? 7 : 5} />}{!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 7 : 5} />}
+            </TableBody>
+          </Table>
+        </CardContent>
+}
+
+function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetailResponse; mutate: KeyedMutator<ProviderDetailResponse>; refreshing: boolean }) {
+  const { provider, models } = data
+  const showProtocol = provider.prefix !== "codex"
+  const { mutate: refreshCachedResource } = useSWRConfig()
+  const actions = useProviderModelActions(data, mutate)
+  const { refreshingModels, refreshModels } = actions
+  const [adding, setAdding] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const editingModel = models.find(model => model.id === params.get("modelId")) ?? null
+  function selectModel(id: string | null) {
+    setParams(current => { const next = new URLSearchParams(current); if (id) next.set("modelId", id); else next.delete("modelId"); return next }, { replace: true, preventScrollReset: true })
+  }
+  function closeEditor() { setAdding(false); if (params.has("modelId")) selectModel(null) }
   return <Card className="relative" aria-busy={refreshing || undefined}>
         {refreshing && <RefreshScrim />}
         <CardHeader>
           <CardTitle variant="icon"><BoxesIcon className="size-5" />Models</CardTitle>
-          <CardDescription>{provider.prefix === "codex" ? <>{data.discovery?.succeededAt ? `Last synced: ${formatAppDate(data.discovery.succeededAt)}.` : "Waiting for first sync."}{data.discovery?.error && <details className="text-destructive"><summary>Couldn’t refresh models. Try again.</summary>{data.discovery.error}</details>}</> : "Choose which models your apps can use."}</CardDescription>
-          <CardAction><div className="flex gap-2">{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button></div></CardAction>
+          <ProviderModelsDescription data={data} />
+          <CardAction><div className="flex flex-wrap gap-2">{showProtocol && <ProviderCatalog providerId={provider.id} refresh={mutate} />}{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button></div></CardAction>
         </CardHeader>
         <Dialog open={adding || Boolean(editingModel)} onOpenChange={open => { if (!open) closeEditor() }}>
           <DialogContent>
             <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={closeEditor} onSaved={async () => { closeEditor(); await refreshCachedResource(providerHistoryKey(provider.id)); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
           </DialogContent>
         </Dialog>
-        <CardContent>
-          <Table>
-            <TableColumns columns={[{ id: "Model", label: "Model" }, { id: "Gateway ID", label: "Gateway ID" }, { id: "Provider model ID", label: "Provider model ID" }, ...(showProtocol ? [{ id: "Provider protocol", label: "Provider protocol" }] : []), { id: "Status", label: "Status" }, { id: "actions" }]} />
-            <TableBody>
-              {models.map((model) => {
-                const pendingKey = `delete-model:${model.id}`
-                const gatewayModelId = model.gatewayModelId || model.id
-                const discovered = model.source === "discovered"
-                const unavailable = modelUnavailable(model)
-                const status = unavailable ? "Unavailable" : !model.enabled || !provider.enabled ? "Disabled" : model.discovery?.stale ? "Not confirmed" : "Available"
-                return <TableRow key={model.id} variant={model.enabled ? "default" : "disabled"}>
-                  <TableCell text="label">{model.name}</TableCell>
-                  <TableCell><div className="flex items-center justify-between gap-2"><div className="min-w-0 font-mono text-xs font-medium"><span className="break-all">{gatewayModelId}</span></div><Button aria-label={`Copy gateway ID ${gatewayModelId}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(gatewayModelId, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
-                  <TableCell>{model.upstreamModel}</TableCell>
-                  {showProtocol && <TableCell>{protocolLabels[provider.protocol]}</TableCell>}
-                  <TableCell><Badge variant={status === "Available" ? "secondary" : "outline"}>{status}</Badge>{unavailable && <span title="No connected account currently lists this model." aria-label="No connected account currently lists this model." tabIndex={0}><InfoIcon className="ml-1 inline size-3.5 text-muted-foreground" /></span>}</TableCell>
-                  <TableCell><div className="flex items-center justify-end gap-1">{discovered && !unavailable && <Button size="icon-sm" variant="outline" aria-label={`${model.enabled ? "Disable" : "Enable"} ${model.name}`} aria-pressed={model.enabled} onClick={() => void toggleDiscoveredModel(model)}><PowerIcon /></Button>}<ModelShareButton modelId={model.id} modelName={model.name} disabled={!model.enabled || unavailable || !provider.enabled} onSaved={mutate} />{unavailable && (model.removalBlockers?.length ? <span className="max-w-60 whitespace-normal text-xs text-muted-foreground">Remove from {model.removalBlockers.join(", ")} first.</span> : <ConfirmAction title={`Remove ${model.name} from this list?`} buttonLabel="Remove" description="Past requests, usage, and costs will be kept." pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)} />)}<Button aria-label={`Configure ${model.name}`} size="icon-sm" variant="outline" onClick={() => selectModel(model.id)}><PencilIcon /></Button>{!discovered && <ConfirmAction title={`Delete ${model.name}?`} description={`This permanently removes the ${model.name} mapping.`} pending={isPending(pendingKey)} onConfirm={() => deleteModel(model)}><Trash2Icon /></ConfirmAction>}</div></TableCell>
-                </TableRow>
-              })}
-              {!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 6 : 5} />}
-            </TableBody>
-          </Table>
-        </CardContent>
+        <ProviderModelsTable data={data} mutate={mutate} actions={actions} selectModel={selectModel} />
       </Card>
 }
 

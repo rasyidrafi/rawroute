@@ -7,10 +7,11 @@ import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/sto
 import { gatewayModelId, cleanAliasId } from "./model-identifiers"
 import { modelUnavailable } from "../contracts/catalog"
 import { localCacheDelete, localCacheGet, localCacheSet } from "@rawroute/platform/server/local-cache"
-import type { ApiKey, AppData, Model, ModelAlias, ModelCombo, Provider, ProviderApiKey, ProviderApiKeyInput } from "../contracts/domain"
+import { planCatalog, type CatalogAction } from "./catalog-plan"
+import type { CanonicalModelSummary, ApiKey, AppData, Model, ModelAlias, ModelCombo, Provider, ProviderApiKey, ProviderApiKeyInput } from "../contracts/domain"
 import { DEFAULT_WORKSPACE_ID, type WorkspaceStorageMode } from "@rawroute/platform/contracts/workspace"
 import { currentWorkspaceId, workspaceContext } from "@rawroute/platform/server/workspace-context"
-import { appendMemoryAudit, type AuditAction, type AuditResource } from "@rawroute/platform/server/audit"
+import { stageAudit, appendMemoryAudit, type AuditAction, type AuditResource } from "@rawroute/platform/server/audit"
 import { deleteMemoryCodexCredentialSecrets, deleteWorkspaceMemoryCodexCredentials, resetCodexCredentialMemory, stageCodexCredentialSecretsRemoval } from "./codex-credential-secrets"
 
 function memorySecurityMutation<T>(resource: AuditResource, action: AuditAction, mutate: () => T): T {
@@ -143,6 +144,7 @@ function providerFromSnapshot(snapshot: DocumentSnapshot): Provider {
   return {
     id: snapshot.id,
     name: data.name || "",
+    catalogLink: data.catalogLink,
     prefix: data.prefix || "",
     baseUrl: data.baseUrl || "",
     protocol: data.protocol || "openai-chat",
@@ -174,6 +176,7 @@ function modelFromSnapshot(snapshot: DocumentSnapshot, providerId: string): Mode
     upstreamModel: data.upstreamModel || "",
     enabled: data.enabled !== false,
     source: data.source || "custom",
+    linked: data.linked,
     discovery: data.discovery,
     protocolOverride: data.protocolOverride,
     catalogReference: data.catalogReference,
@@ -206,6 +209,7 @@ function comboFromSnapshot(snapshot: DocumentSnapshot): ModelCombo {
 function storedProvider(provider: Provider) {
   return stripUndefined({
     name: provider.name,
+    catalogLink: provider.catalogLink,
     prefix: provider.prefix,
     baseUrl: provider.baseUrl,
     protocol: provider.protocol,
@@ -243,6 +247,7 @@ function storedModel(model: Model) {
     upstreamModel: model.upstreamModel,
     enabled: model.enabled,
     source: model.source,
+    linked: model.linked,
     discovery: model.discovery,
     protocolOverride: model.protocolOverride,
     catalogReference: model.catalogReference,
@@ -1761,7 +1766,7 @@ async function sqliteDeleteModel(providerId: string, modelId: string): Promise<v
     const snapshot = await transaction.get(ref)
     if (!snapshot.exists) return
     const model = modelFromSnapshot(snapshot, providerId)
-    if (model.source === "discovered" && !modelUnavailable(model)) throw new Error("This model is still listed; disable it instead.")
+    if (model.source === "linked" || model.source === "discovered" && !modelUnavailable(model)) throw new Error("This model is still listed; disable it instead.")
     const reservation = await sqliteGatewayIdReservation(transaction, model.gatewayModelId || model.id, gatewayIdOwner("model", `${providerId}:${model.id}`))
     transaction.delete(ref)
     releaseSqliteGatewayId(transaction, reservation)
@@ -2184,7 +2189,7 @@ function memoryDeleteModel(providerId: string, modelId: string): void {
   const slot = state.models.get(providerId)
   const model = slot?.get(modelId)
   if (!model || !slot) return
-  if (model.source === "discovered" && !modelUnavailable(model)) throw new Error("This model is still listed; disable it instead.")
+  if (model.source === "linked" || model.source === "discovered" && !modelUnavailable(model)) throw new Error("This model is still listed; disable it instead.")
   slot.delete(modelId)
   releaseMemoryGatewayId(state, normalizedGatewayId(model.gatewayModelId || model.id), gatewayIdOwner("model", `${providerId}:${model.id}`))
   state.providers.set(providerId, {
@@ -2369,4 +2374,79 @@ export async function cleanupAiWorkspace(workspaceId: string) {
   await routingRevisionRef(workspaceId).delete()
   workspaceCacheStates.delete(workspaceId)
   return () => invalidateApiKeyLookupCache(hashes)
+}
+
+// Fetch the external catalog before entering the serialized workspace transaction.
+export async function applyCatalog(providerId: string, action: CatalogAction, entries: CanonicalModelSummary[]) {
+  const pricing = await import("./model-pricing")
+  const audit = { action: "config.update", resource: "model", result: "success", workspaceId: currentWorkspaceId() } as const
+  function prepare(provider: Provider | undefined, models: Model[], reserved: Set<string>) {
+    if (!provider || provider.prefix === "codex") throw new Error("Provider not found.")
+    if (action.action === "sync" && (provider.catalogLink?.providerId !== action.providerId || provider.catalogLink.autoEnable !== action.autoEnable)) throw new Error("Catalog link changed. Refresh and retry.")
+    const plan = planCatalog(provider, models, reserved, action, entries)
+    if (action.action === "reset" && !plan.changes.length) throw new Error("Model is no longer listed in this catalog.")
+    const now = new Date().toISOString()
+    const next = { ...provider, catalogLink: plan.link }
+    if (action.action === "toggle") {
+      const ids = new Set(action.ids)
+      const enabled = models.filter(model => ids.has(model.id) && model.enabled).length
+      next.enabledModelCount += (action.enabled ? ids.size : 0) - enabled
+    }
+    if (plan.link && (action.action === "link" || action.action === "sync")) next.catalogLink = { ...plan.link, lastSyncedAt: now }
+    for (const { model } of plan.changes) {
+      if (model.id) continue
+      model.id = crypto.randomUUID()
+      model.createdAt = now
+      next.modelCount++
+      if (model.enabled) next.enabledModelCount++
+    }
+    return { ...plan, next }
+  }
+  function committed() {
+    invalidateRoutingCaches()
+    pricing.modelPricingCommitted()
+  }
+  if (isMemoryBackend()) {
+    const state = ensureMemorySeeded()
+    const slot = new Map(state.models.get(providerId))
+    const plan = prepare(state.providers.get(providerId), [...slot.values()], new Set(state.gatewayIds.keys()))
+    if (action.action === "preview") return { ...plan.counts, review: plan.review }
+    const versions = pricing.prepareMemoryModelPricing(plan.changes.flatMap(({ model, pricing }) => pricing ? [{ ...pricing, modelId: model.id }] : []))
+    for (const { model } of plan.changes) {
+      slot.set(model.id, model)
+      reserveMemoryGatewayId(state, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id))
+    }
+    state.models.set(providerId, slot)
+    state.providers.set(providerId, plan.next)
+    pricing.commitMemoryModelPricing(versions)
+    appendMemoryAudit(audit)
+    committed()
+    return plan.counts
+  }
+  return getSqliteDatabase().runTransaction(async transaction => {
+    const provider = await providerInTransaction(transaction, providerId)
+    const reserved = new Set<string>()
+    const models: Model[] = []
+    for (const doc of (await transaction.get(workspaceRootRef().collection("gatewayIds"))).docs) reserved.add(Buffer.from(doc.id, "base64url").toString())
+    for (const doc of (await transaction.get(aliasesRef())).docs) reserved.add(normalizedGatewayId(aliasFromSnapshot(doc).alias))
+    for (const doc of (await transaction.get(combosRef())).docs) reserved.add(normalizedGatewayId(comboFromSnapshot(doc).combo))
+    for (const owner of (await transaction.get(providersRef())).docs) {
+      for (const doc of (await transaction.get(modelsRef(owner.id))).docs) {
+        const model = modelFromSnapshot(doc, owner.id)
+        reserved.add(normalizedGatewayId(model.gatewayModelId))
+        if (owner.id === providerId) models.push(model)
+      }
+    }
+    const plan = prepare(provider, models, reserved)
+    if (action.action === "preview") return { ...plan.counts, review: plan.review }
+    await Promise.all(plan.changes.map(async ({ model, pricing: price }) => {
+      stageModelConfiguration(transaction, model)
+      reserveSqliteGatewayId(transaction, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id))
+      if (price) await pricing.saveChangedModelPricingInTransaction(transaction, { ...price, modelId: model.id }, model.id)
+    }))
+    transaction.set(providerRef(providerId), storedProvider(plan.next))
+    bumpRoutingRevision(transaction)
+    stageAudit(transaction, audit)
+    return plan.counts
+  }, () => { if (action.action !== "preview") committed() })
 }

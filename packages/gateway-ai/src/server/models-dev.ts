@@ -8,6 +8,7 @@ const MAX_LIMIT = 100
 
 type RawCatalog = Record<string, unknown>
 type CatalogModel = CanonicalModelSummary & { source: "models.dev" }
+export type ModelsDevProvider = { id: string; name: string; count: number }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -49,15 +50,23 @@ function buildCatalogModels(catalog: RawCatalog) {
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
 async function loadCatalog(fetchFn: FetchLike) {
-  const response = await fetchFn(MODELS_DEV_URL, { cache: "no-store" })
+  const response = await fetchFn(MODELS_DEV_URL, { cache: "no-store", signal: AbortSignal.timeout(30000) })
   if (!response.ok) throw new Error(`models.dev request failed: ${response.status} ${response.statusText}`)
-  return buildCatalogModels(await response.json() as RawCatalog)
+  const raw = await response.json() as RawCatalog
+  const models = buildCatalogModels(raw)
+  const counts = new Map<string, number>()
+  for (const model of models) counts.set(model.provider, (counts.get(model.provider) || 0) + 1)
+  const providers = [...counts].map(([id, count]) => {
+    const name = asRecord(raw[id])?.name
+    return { id, name: typeof name === "string" && name.trim() ? name.trim() : id, count }
+  }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+  return { models, providers }
 }
 
 export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: FetchLike }) {
   const ttlMs = args?.ttlMs ?? MODELS_DEV_TTL_MS
   const fetchFn = args?.fetchFn ?? fetch
-  type CatalogState = { expiresAt: number; models: CatalogModel[]; byId: Map<string, CatalogModel> }
+  type CatalogState = { expiresAt: number; models: CatalogModel[]; providers: ModelsDevProvider[]; byId: Map<string, CatalogModel> }
   let cachedCatalog: CatalogState | undefined
   let pendingLoad: Promise<CatalogState> | undefined
   let generation = 0
@@ -66,8 +75,8 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
     if (cachedCatalog && cachedCatalog.expiresAt > Date.now()) return cachedCatalog
     if (!pendingLoad) {
       const loadGeneration = generation
-      const promise = loadCatalog(fetchFn).then((models) => {
-        const catalog = { models, byId: new Map(models.map((model) => [model.id, model])), expiresAt: Date.now() + ttlMs }
+      const promise = loadCatalog(fetchFn).then(({ models, providers }) => {
+        const catalog = { models, providers, byId: new Map(models.map((model) => [model.id, model])), expiresAt: Date.now() + ttlMs }
         if (loadGeneration === generation) cachedCatalog = catalog
         return catalog
       }).finally(() => {
@@ -86,6 +95,9 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
     },
     async getModels() {
       return (await getCatalog()).models
+    },
+    async getProviders() {
+      return (await getCatalog()).providers
     },
     async getModel(id: string) {
       return (await getCatalog()).byId.get(id)
@@ -107,6 +119,7 @@ const modelsDevCatalogClient = createModelsDevCatalogClient()
 export function buildModelsDevCanonicalModels(catalog: RawCatalog) { return buildCatalogModels(catalog) }
 
 export async function getModelsDevCanonicalModels() { return modelsDevCatalogClient.getModels() }
+export async function getModelsDevProviders() { return modelsDevCatalogClient.getProviders() }
 
 function normalizeSearch(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()

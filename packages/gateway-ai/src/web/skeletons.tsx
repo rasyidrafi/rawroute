@@ -1,3 +1,4 @@
+import { ProviderModelLoadingActions, ProviderModelsSkeleton } from "./components/provider-model-layout"
 import { HistoryCard } from "./components/provider-repricing-history"
 import { CombosTableSkeleton, modelsDescription, ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
@@ -85,7 +86,9 @@ function ProviderDetailSkeleton({ codex }: { codex: boolean }) {
       <div className="border-t pt-3"><h3 className="text-sm font-medium">Account status</h3><div className="flex items-center justify-between gap-3 py-2"><Skeleton className="h-5 w-32" /><Skeleton className="h-5 w-20" /></div></div>
     </div></LoadingCard>}
     <LoadingCard title={<><KeyRoundIcon className="size-5" />{codex ? "Accounts" : "API keys"}</>} description={codex ? "Accounts are tried from top to bottom." : "Keys are selected automatically. When keys are equally busy, higher keys are preferred."} action><LoadingTable columns={codex ? ["", "Name", "Plan", "Status", "Usage Limits", "Unused Resets", "Created", ""] : ["", "Name", "Local limits", "Status", "Created", ""]} /></LoadingCard>
-    <LoadingCard title={<><BoxesIcon className="size-5" />Models</>} description={codex ? <Skeleton className="h-5 w-48" /> : "Choose which models your apps can use."} action><LoadingTable columns={["Model", "Gateway ID", "Provider model ID", ...(codex ? [] : ["Provider protocol"]), "Status", ""]} /></LoadingCard>
+    <LoadingCard title={<><BoxesIcon className="size-5" />Models</>} description={codex ? <Skeleton className="h-5 w-48" /> : "Choose which models your apps can use."} action={<ProviderModelLoadingActions codex={codex} />}>
+      <ProviderModelsSkeleton codex={codex} />
+    </LoadingCard>
     <HistoryCard />
   </>
 }
