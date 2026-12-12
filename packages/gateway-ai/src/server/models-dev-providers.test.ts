@@ -127,3 +127,17 @@ test("preserves missing cache rates, honors explicit zeroes, and excludes batch-
   expect(await client.getModel("openrouter/batch")).toBeUndefined()
   expect(await client.getModel("openrouter/chat")).toBeDefined()
 })
+
+test("Nous Portal links namespaced IDs and keeps conditional rates out of flat pricing", async () => {
+  const cost = { text: { input: { price: 2 }, output: { price: 4 } } }
+  const nous = { id: "nous", name: "Nous Portal",
+    x_catalog: { scope: "provider", stale_until: "2099-01-01T00:00:00Z" },
+    models: { "publisher/chat": { cost }, tiered: { cost, x_nous: { pricing: { overrides: [{}] } } } },
+  }
+  const client = createModelsDevCatalogClient({ bridgeUrl: "http://bridge", fetchFn: async url =>
+    Response.json(String(url).startsWith("http://bridge") ? { nous } : {}) })
+  expect(await client.getProviders()).toEqual([{ id: "nous", name: "Nous Portal", count: 2 }])
+  expect((await client.getModels("nous")).length).toBe(2)
+  expect((await client.getModel("nous/publisher/chat"))?.pricing?.inputMicrosPerMillion).toBe(2_000_000)
+  expect((await client.getModel("nous/tiered"))?.pricingInput?.pricing).toEqual({})
+})

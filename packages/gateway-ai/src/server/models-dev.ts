@@ -4,7 +4,7 @@ import { modelsDevPricing, modelsDevPricingInput } from "./models-dev-pricing"
 export const MODELS_DEV_URL = "https://models.dev/experimental/v2.0/api.json"
 const MODELS_DEV_TTL_MS = 60 * 60 * 1000
 // Adding a publishing adapter is a separate decision from account discovery.
-export const bridgeCatalogIds = new Set(["bynara", "kenari", "tokenharbor", "opendesign", "openrouter", "longcat", "meta"])
+export const bridgeCatalogIds = new Set(["bynara", "kenari", "tokenharbor", "opendesign", "openrouter", "nous", "longcat", "meta"])
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 100
 
@@ -136,12 +136,12 @@ function mergeProvider(base: unknown, overlay: RawCatalog, additions: RawCatalog
     const existing = Object.hasOwn(models, id) ? asRecord(models[id]) : undefined
     const previous = asRecord(existing?.cost)
     const cost = asRecord(entry.cost)
-    const conditional = asRecord(asRecord(entry.x_openrouter)?.pricing)?.overrides
+    const conditional = asRecord(asRecord(overlay.id === "nous" ? entry.x_nous : entry.x_openrouter)?.pricing)?.overrides
     const offer = asRecord(entry.x_offer)
     const expired = !!offer && !bridgeOffer(entry)
-    // OpenRouter can price by time of day and token thresholds. Never
+    // OpenRouter and Nous can price by time of day and token thresholds. Never
     // flatten a conditional schedule or discard the upstream cache tariffs.
-    const keepPrevious = expired || (overlay.id === "openrouter" &&
+    const keepPrevious = expired || ((overlay.id === "openrouter" || overlay.id === "nous") &&
       (previous?.text || (Array.isArray(conditional) && conditional.length)))
     models[id] = {
       ...entry, ...existing,
