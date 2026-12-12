@@ -1,3 +1,4 @@
+import { modelUnavailable } from "../../contracts/catalog"
 import { useState } from "react"
 import { MinusIcon, PlusIcon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
@@ -19,7 +20,7 @@ export function GroupMembershipPicker({ models, selected, providers, pending, on
   const [search, setSearch] = useState("")
   const query = search.trim().toLowerCase()
   const members = models.filter(model => selected.has(model.id))
-  const available = models.filter(model => !selected.has(model.id) && [model.name, model.gatewayModelId || model.id, providers.get(model.providerId)?.name].some(value => value?.toLowerCase().includes(query)))
+  const available = models.filter(model => !selected.has(model.id) && model.enabled && providers.get(model.providerId)?.enabled && !modelUnavailable(model) && [model.name, model.gatewayModelId || model.id, providers.get(model.providerId)?.name].some(value => value?.toLowerCase().includes(query)))
   return <><section aria-label="In this group" className="grid gap-2"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-medium">In this group</h3><span className="text-xs text-muted-foreground">{members.length} {members.length === 1 ? "model" : "models"}</span></div><MembershipList models={members} removing empty="No models in this group." pending={pending} onMove={onMove} /></section>
     <section aria-label="Available models" className="grid gap-2"><h3 className="text-sm font-medium">Available models</h3><Input aria-label="Search available models" placeholder="Search model, provider, or gateway ID" value={search} onChange={event => setSearch(event.target.value)} /><MembershipList models={available} empty={query ? "No matching models." : "No available models."} pending={pending} onMove={onMove} /></section></>
 }
