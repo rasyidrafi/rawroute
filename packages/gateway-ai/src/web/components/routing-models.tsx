@@ -71,12 +71,12 @@ export function RoutingModels({ data, refresh }: { data: ModelEditorList; refres
   const openGroup = (item: ModelPricingGroup | "new") => { setGroup(item); setName(item === "new" ? "" : item.name); setSelected(item === "new" ? [] : item.memberModelIds) }
   const saveGroup = async () => {
     setPending(true)
-    try { await apiPost("/api/admin/model-pricing", group === "new" ? { action: "create-group", name, modelIds: selected } : { action: "update-group", groupId: group?.id, name, modelIds: selected }); await refresh(); setGroup(null) }
+    try { await apiPost("/api/admin/model-pricing", group === "new" ? { action: "create-group", name, modelIds: selected } : { action: "update-group", groupId: group?.id, name, modelIds: selected }); await refresh(); setGroup(null); setPage(0) }
     catch (error) { toast.error(error instanceof Error ? error.message : "Unable to save group") }
     finally { setPending(false) }
   }
   const removeGroup = async (item: ModelPricingGroup) => {
-    try { await apiPost("/api/admin/model-pricing", { action: "delete-group", groupId: item.id }); await refresh(); return true }
+    try { await apiPost("/api/admin/model-pricing", { action: "delete-group", groupId: item.id }); await refresh(); setPage(0); return true }
     catch (error) { toast.error(error instanceof Error ? error.message : "Unable to delete group"); return false }
   }
   const rows = (models: Model[]) => models.map(model => { const provider = providers.get(model.providerId); return provider && <ModelRow key={model.id} model={model} provider={provider.name} price={data.prices[model.id]} checked={bulkIds.has(model.id)} onSelect={() => setBulkSelected(current => bulkIds.has(model.id) ? current.filter(id => id !== model.id) : [...current, model.id])} /> })
@@ -91,7 +91,7 @@ export function RoutingModels({ data, refresh }: { data: ModelEditorList; refres
     </ModelsTable><ModelPagination page={page} total={total} onPage={setPage} />
     {!query && emptyGroups.length > 0 && <details className="mt-4"><summary className="cursor-pointer text-sm font-medium">Empty groups ({emptyGroups.length})</summary><div className="mt-2 divide-y rounded-lg border">{emptyGroups.map(item => <div key={item.id} className="flex items-center justify-between gap-2 p-2"><span className="min-w-0 break-words text-sm">{item.name}</span><div className="flex shrink-0 gap-1"><Button size="icon-sm" variant="ghost" aria-label={`Edit group ${item.name}`} title={`Edit group ${item.name}`} onClick={() => openGroup(item)}><PencilIcon /></Button>{item.kind === "custom" && <ConfirmAction title={`Delete ${item.name}?`} description="Models and their prices are not affected." pending={false} onConfirm={() => removeGroup(item)}><Trash2Icon /></ConfirmAction>}</div></div>)}</div></details>}
     </CardContent></Card>
-    <Dialog open={Boolean(bulkModels)} onOpenChange={open => { if (!open) setBulkModels(null) }}><DialogContent>{bulkModels && <BulkModelEditor models={bulkModels} providers={data.providers} onCancel={() => setBulkModels(null)} onSaved={async () => { setBulkModels(null); setBulkSelected([]); await refresh() }} />}</DialogContent></Dialog>
+    <Dialog open={Boolean(bulkModels)} onOpenChange={open => { if (!open) setBulkModels(null) }}><DialogContent>{bulkModels && <BulkModelEditor models={bulkModels} providers={data.providers} onCancel={() => setBulkModels(null)} onSaved={async () => { setBulkModels(null); setBulkSelected([]); await refresh(); setPage(0) }} />}</DialogContent></Dialog>
     <Dialog open={Boolean(group)} onOpenChange={open => { if (!open && !pending) setGroup(null) }}><DialogContent><DialogHeader><DialogTitle>{group === "new" ? "New group" : "Edit group"}</DialogTitle><DialogDescription>Groups organize models; each model keeps its own pricing.</DialogDescription></DialogHeader><div className="grid gap-2"><label htmlFor="model-group-name" className="text-sm font-medium">Group name</label><Input id="model-group-name" placeholder="Production models" value={name} disabled={pending} onChange={event => setName(event.target.value)} /></div>
       <GroupMembershipPicker models={data.models.filter(model => !assigned.has(model.id) || groupIds.has(model.id))} selected={selectedIds} providers={providers} pending={pending} onMove={id => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])} />
       <DialogFooter><Button variant="outline" disabled={pending} onClick={() => setGroup(null)}><XIcon />Cancel</Button><Button disabled={pending || !name.trim()} onClick={() => void saveGroup()}><SaveIcon />Save group</Button></DialogFooter></DialogContent></Dialog>

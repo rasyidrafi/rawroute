@@ -134,8 +134,15 @@ test("provider selection spans pages and resets on search", async ({ page }) => 
   expect(models.filter((item: { enabled: boolean }) => item.enabled)).toEqual([
     expect.objectContaining({ name: remaining.replace(/^Select /, "") }),
   ])
-  await nav.getByText("Previous").click()
+  await expect(nav).toContainText("1–25 of 27 models")
+  await expect(nav.getByRole("button", { name: "Previous" })).toBeDisabled()
   await expect(rows.first()).toHaveAttribute("aria-label", remaining)
+  await nav.getByText("Next").click()
+  await expect(nav).toContainText("26–27 of 27 models")
+  await page.getByRole("combobox", { name: "Filter by status" }).click()
+  await page.getByRole("option", { name: "Disabled", exact: true }).click()
+  await expect(nav).toContainText("1–25 of 26 models")
+  await expect(nav.getByRole("button", { name: "Previous" })).toBeDisabled()
 })
 
 test("provider models sort naturally by name then gateway ID", async ({ page }) => {

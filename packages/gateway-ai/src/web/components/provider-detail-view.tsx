@@ -167,7 +167,7 @@ function ProviderDetailContent({ providerId, data, mutate, refreshing }: { provi
       <ProviderCredentialsCard provider={provider} apiKeys={apiKeys} isOAuthProvider={isOAuthProvider} usageData={usageData} usageError={usageError} usageLoading={usageLoading} isPending={isPending} actions={actions} login={login} providerKeyOpen={providerKeyOpen} setProviderKeyOpen={setProviderKeyOpen} editingProviderApiKey={editingProviderApiKey} setEditingProviderApiKey={setEditingProviderApiKey} setToggleAccount={setToggleAccount} setResetAccount={setResetAccount} refreshing={refreshing} />
       <CodexResetDialog resetAccount={resetAccount} setResetAccount={setResetAccount} resetConfirmation={resetConfirmation} setResetConfirmation={setResetConfirmation} isPending={isPending} redeemReset={actions.redeemReset} />
       <CredentialToggleDialog toggleAccount={toggleAccount} setToggleAccount={setToggleAccount} isPending={isPending} onToggle={(account) => account.credentialKind === "codex-oauth" ? actions.setCodexAccountEnabled(account) : actions.setProviderApiKeyEnabled(account)} />
-      <ProviderModelsCard data={data} mutate={mutate} refreshing={refreshing} />
+      <ProviderModelsCard key={`${workspaceId}:${provider.id}`} data={data} mutate={mutate} refreshing={refreshing} />
       <ProviderRepricingHistory providerId={provider.id} models={data.models} />
     </DashboardPage>
 }
@@ -369,11 +369,13 @@ function useModelSelection({ provider, models }: ProviderDetailResponse, mutate:
     try {
       await apiPost(`${providerKey(provider.id)}/catalog`, { action: "toggle", ids: selectedModels, enabled })
       setSelectedModels([])
+      setPage(0)
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
     finally { await mutate(); setBulkPending(false) }
   }
-  function filterWith(update: (value: string) => void) {
+  function filterWith(current: string, update: (value: string) => void) {
     return (value: string) => {
+      if (value === current) return
       update(value)
       setPage(0)
       setSelectedModels([])
@@ -389,8 +391,8 @@ function useModelSelection({ provider, models }: ProviderDetailResponse, mutate:
     setSelectedModels(allSelected ? selectedModels.filter(id => !pageIds.has(id)) : [...new Set([...selection, ...pageIds])])
   }
   return {
-    query, setQuery: filterWith(setQuery), statusFilter, setStatusFilter: filterWith(setStatusFilter),
-    sourceFilter, setSourceFilter: filterWith(setSourceFilter), selection, setSelectedModels, bulkPending,
+    query, setQuery: filterWith(query, setQuery), statusFilter, setStatusFilter: filterWith(statusFilter, setStatusFilter),
+    sourceFilter, setSourceFilter: filterWith(sourceFilter, setSourceFilter), selection, setSelectedModels, bulkPending,
     visibleModels, bulkEnable, page, setPage, pageModels, selectedOnPage, allSelected, togglePage,
   }
 }
@@ -444,20 +446,21 @@ function ProviderModelsDescription({ data }: { data: ProviderDetailResponse }) {
   return <CardDescription>{provider.prefix === "codex" ? <>{data.discovery?.succeededAt ? `Last synced: ${formatAppDate(data.discovery.succeededAt)}.` : "Waiting for first sync."}{data.discovery?.error && <details className="text-destructive"><summary>Couldn’t refresh models. Try again.</summary>{data.discovery.error}</details>}</> : provider.catalogLink ? <>Linked to {provider.catalogLink.providerId} · Last synced {formatAppDate(provider.catalogLink.lastSyncedAt)}</> : "Choose which models your apps can use."}</CardDescription>
 }
 
-function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
+function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>, resetModelPage: () => void) {
   const { apiPost, apiDelete } = useDashboardApi()
   const { mutate: refreshCachedResource } = useSWRConfig()
   const [pending, setPending] = useState<Set<string>>(() => new Set())
   const isPending = (key: string) => pending.has(key)
   const [refreshingModels, setRefreshingModels] = useState(false)
   async function resetLinkedModel(model: Model) {
-    try { await apiPost(`${providerKey(provider.id)}/catalog`, { action: "reset", modelId: model.id }); await mutate(); toast.success("Model reset to catalog settings"); return true }
+    try { await apiPost(`${providerKey(provider.id)}/catalog`, { action: "reset", modelId: model.id }); resetModelPage(); await mutate(); toast.success("Model reset to catalog settings"); return true }
     catch (error) { toast.error(error instanceof Error ? error.message : "Model reset failed"); return false }
   }
   async function refreshModels() {
     setRefreshingModels(true)
     try {
       const result = await apiPost<CodexDiscoveryStatus>(`${providerKey(provider.id)}/models/refresh`, {})
+      if (!result.error) resetModelPage()
       await mutate()
       await refreshCachedResource("/api/admin/providers")
       if (result.error) toast.error(result.error)
@@ -468,6 +471,7 @@ function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: K
   async function toggleDiscoveredModel(model: Model) {
     try {
       await apiPost(`${providerKey(provider.id)}/models`, { model: { originalId: model.id, enabled: !model.enabled } })
+      resetModelPage()
       await mutate()
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
   }
@@ -477,6 +481,7 @@ function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: K
     try {
       await apiDelete(`/api/admin/providers/${provider.id}/models/${encodeURIComponent(model.id)}`)
       toast.success("Model deleted")
+      resetModelPage()
       await mutate()
       await refreshCachedResource("/api/admin/providers")
       return true
@@ -490,11 +495,12 @@ function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: K
   return { isPending, refreshingModels, resetLinkedModel, refreshModels, toggleDiscoveredModel, deleteModel }
 }
 
-function ProviderModelsTable({ data, mutate, actions, selectModel }: {
+function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelection }: {
   data: ProviderDetailResponse
   mutate: KeyedMutator<ProviderDetailResponse>
   actions: ReturnType<typeof useProviderModelActions>
   selectModel: (id: string) => void
+  modelSelection: ReturnType<typeof useModelSelection>
 }) {
   const { provider, models } = data
   const showProtocol = provider.prefix !== "codex"
@@ -502,7 +508,7 @@ function ProviderModelsTable({ data, mutate, actions, selectModel }: {
   const {
     query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selection, setSelectedModels,
     bulkPending, visibleModels, bulkEnable, page, setPage, pageModels, selectedOnPage, allSelected, togglePage,
-  } = useModelSelection(data, mutate)
+  } = modelSelection
   const selectAll = <Checkbox
     className="mx-auto"
     aria-label="Select all visible models"
@@ -538,7 +544,9 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
   const { provider, models } = data
   const showProtocol = provider.prefix !== "codex"
   const { mutate: refreshCachedResource } = useSWRConfig()
-  const actions = useProviderModelActions(data, mutate)
+  const modelSelection = useModelSelection(data, mutate)
+  const resetModelPage = () => modelSelection.setPage(0)
+  const actions = useProviderModelActions(data, mutate, resetModelPage)
   const { refreshingModels, refreshModels } = actions
   const [adding, setAdding] = useState(false)
   const [params, setParams] = useSearchParams()
@@ -552,14 +560,14 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
         <CardHeader>
           <CardTitle variant="icon"><BoxesIcon className="size-5" />Models</CardTitle>
           <ProviderModelsDescription data={data} />
-          <CardAction><div className="flex flex-wrap gap-2">{showProtocol && <ProviderCatalog providerId={provider.id} refresh={mutate} />}{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button></div></CardAction>
+          <CardAction><div className="flex flex-wrap gap-2">{showProtocol && <ProviderCatalog providerId={provider.id} refresh={async () => { resetModelPage(); await mutate() }} />}{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button></div></CardAction>
         </CardHeader>
         <Dialog open={adding || Boolean(editingModel)} onOpenChange={open => { if (!open) closeEditor() }}>
           <DialogContent>
-            <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={closeEditor} onSaved={async () => { closeEditor(); await refreshCachedResource(providerHistoryKey(provider.id)); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
+            <ModelEditor key={editingModel?.id || "new"} provider={provider} model={editingModel} onCancel={closeEditor} onSaved={async () => { closeEditor(); resetModelPage(); await refreshCachedResource(providerHistoryKey(provider.id)); await mutate(); await refreshCachedResource("/api/admin/providers") }} />
           </DialogContent>
         </Dialog>
-        <ProviderModelsTable key={provider.id} data={data} mutate={mutate} actions={actions} selectModel={selectModel} />
+        <ProviderModelsTable data={data} mutate={mutate} actions={actions} selectModel={selectModel} modelSelection={modelSelection} />
       </Card>
 }
 
