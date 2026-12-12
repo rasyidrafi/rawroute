@@ -57,8 +57,8 @@ export function RoutingModels({ data, refresh }: { data: ModelEditorList; refres
   const selectedIds = new Set(selected)
   const groupIds = new Set(group && group !== "new" ? group.memberModelIds : [])
   const assigned = new Set(data.groups.flatMap(item => item.memberModelIds))
-  const modelIds = new Set(models.map(model => model.id))
-  const emptyGroups = data.groups.filter(group => !group.memberModelIds.some(id => modelIds.has(id)))
+  const configuredIds = new Set(data.models.map(model => model.id))
+  const emptyGroups = data.groups.filter(group => !group.memberModelIds.some(id => configuredIds.has(id)))
   const groups = [...data.groups.map(group => ({ group, models: visibleModels.filter(model => group.memberModelIds.includes(model.id)) })), { group: undefined, models: visibleModels.filter(model => !assigned.has(model.id)) }]
   const total = groups.reduce((count, section) => count + section.models.length, 0)
   const page = Math.min(requestedPage, Math.max(0, Math.ceil(total / modelsPerPage) - 1))
