@@ -265,3 +265,34 @@ test("keeps a Responses item continuation on its originating Codex account", asy
   expect(requests.map((entry) => entry.accountId)).toEqual(["acct-b", "acct-b"])
   expect(JSON.stringify(requests[1]?.body)).toContain("private replayed output")
 })
+
+test("sends Codex Session-Id for headerless turns and body cache keys", async () => {
+  const sessions: (string | null)[] = []
+  globalThis.fetch = mock(async (input, init) => {
+    if (String(input).includes("registry.npmjs.org")) return Response.json({ version: "1.0.0" })
+    if (String(input).includes("/models")) return Response.json({ data: [] })
+    sessions.push(new Headers(init?.headers).get("session-id"))
+    const response = completedResponse(`cache-${sessions.length}`, "ok")
+    return new Response(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+  }) as unknown as typeof fetch
+  await runInWorkspace(workspace, async () => {
+    const target = resolved(await addAccount("acct-cache", "token"))
+    const send = async (payload: Record<string, unknown>, gatewayKeyId = "key", session?: string) => {
+      const body = { model: "codex/gpt-5", ...payload }
+      const req = request(body)
+      if (session) req.headers.set("Session-Id", session)
+      const prepared = prepareProviderRequest(Buffer.from(JSON.stringify(body)), target, "openai-responses")
+      const result = await proxyToProvider(req, target, prepared, "openai-responses", { workspaceId: workspace.id, gatewayKeyId })
+      expect(result.response.status).toBe(200)
+    }
+    await send({ input: "first" })
+    await send({ input: [{ role: "user", content: [{ type: "input_text", text: "first" }] }, { role: "user", content: "next" }] })
+    await send({ input: "first" }, "other")
+    await send({ input: "first", prompt_cache_key: "client-key" })
+    await send({ input: "first", prompt_cache_key: "client-key" }, "key", "existing")
+  })
+  expect(sessions[0]).toMatch(/^[a-f0-9]{64}$/)
+  expect(sessions[1]).toBe(sessions[0])
+  expect(sessions[2]).not.toBe(sessions[0])
+  expect(sessions.slice(3)).toEqual(["client-key", "existing"])
+})
