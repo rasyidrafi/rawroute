@@ -9,7 +9,7 @@ import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clip
 import { useCodexLogin } from "../use-codex-login"
 import { CodexLoginDialog } from "./codex-login-dialog"
 import { CodexResetCreditsInfo } from "./codex-reset-credits"
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, Link2Icon, Link2OffIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Link, useNavigate, useSearchParams } from "react-router"
@@ -349,6 +349,17 @@ function ProviderHeading({ provider, credentialCount, isOAuthProvider }: { provi
 
 const modelOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" })
 
+function promotionEnd(model: Model): number {
+  const linked = model.linked
+  if (model.source !== "linked" || !linked?.listed || !linked.followPricing) return 0
+  const promotion = linked.promotion
+  const offer = linked.offer
+  if (promotion && !Object.values(promotion.discounts).some(Boolean)) return 0
+  if (!promotion && !offer) return 0
+  if (!promotion && offer?.kind === "discount" && offer.discounts && Object.keys(offer.discounts).length && !Object.values(offer.discounts).some(Boolean)) return 0
+  return Date.parse(promotion?.endsAt ?? offer?.endsAt ?? offer?.staleAt ?? "") || 0
+}
+
 function useModelSelection({ provider, models }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
   const { apiPost } = useDashboardApi()
   const [query, setQuery] = useState("")
@@ -357,11 +368,19 @@ function useModelSelection({ provider, models }: ProviderDetailResponse, mutate:
   const [requestedPage, setPage] = useState(0)
   const [selectedIds, setSelectedModels] = useState<string[]>([])
   const [bulkPending, setBulkPending] = useState(false)
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const next = Math.min(...models.map(promotionEnd).filter(end => end > now))
+    if (!Number.isFinite(next)) return
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(next - Date.now(), 2_147_483_647))
+    return () => clearTimeout(timer)
+  }, [models, now])
   const visibleModels = models.filter(model => {
     const source = model.source
     return (!query || [model.name, model.id, model.gatewayModelId, model.upstreamModel].some(value => value?.toLowerCase().includes(query.toLowerCase()))) && (statusFilter === "all" || (statusFilter === "enabled") === model.enabled) && (sourceFilter === "all" || (sourceFilter === "linked" ? source === "linked" : source !== "linked"))
   }).sort((a, b) =>
     Number(b.enabled) - Number(a.enabled) ||
+    Number(promotionEnd(b) > now) - Number(promotionEnd(a) > now) ||
     modelOrder.compare(a.name, b.name) ||
     modelOrder.compare(a.gatewayModelId || a.id, b.gatewayModelId || b.id))
   const visibleIds = new Set(visibleModels.map(model => model.id))
