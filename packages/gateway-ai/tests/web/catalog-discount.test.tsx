@@ -20,3 +20,10 @@ test("offers do not invent percentages and expire without a list price", () => {
   expect(render("2099-01-01T00:00:00Z")).toContain(">Free offer<")
   expect(render("2000-01-01T00:00:00Z")).toBe("")
 })
+
+test("undated Nous discounts show verified savings without claiming an end date", () => {
+  const html = renderToStaticMarkup(<CatalogDiscount offer={{ kind: "discount", staleAt: "2099-01-01T00:00:00Z",
+    discounts: { input: 90, output: 90 } }} />)
+  expect(html).toContain(">90% off<")
+  expect(html).not.toContain("Ends")
+})

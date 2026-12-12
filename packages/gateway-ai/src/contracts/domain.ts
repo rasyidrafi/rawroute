@@ -268,6 +268,8 @@ export interface CatalogOffer {
   kind: "free" | "discount"
   endsAt?: string
   staleAt?: string
+  list?: PricingRates
+  discounts?: CatalogPromotion["discounts"]
 }
 
 export interface CanonicalModelSummary {

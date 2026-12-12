@@ -69,7 +69,7 @@ function bridgeOffer(detail: RawCatalog): CatalogOffer | undefined {
   if (!offer || (offer.kind !== "free" && offer.kind !== "discount")) return
   if (offer.ends_at === undefined) {
     const staleAt = typeof offer.stale_at === "string" ? offer.stale_at : undefined
-    if (!staleAt || Date.parse(staleAt) > Date.now()) return { kind: offer.kind, staleAt }
+    if (!staleAt || Date.parse(staleAt) > Date.now()) return { kind: offer.kind, staleAt, ...discountDetails(offer) }
     return
   }
   if (typeof offer.ends_at === "string" && Date.parse(offer.ends_at) > Date.now())
@@ -78,10 +78,15 @@ function bridgeOffer(detail: RawCatalog): CatalogOffer | undefined {
 
 function bridgePromotion(detail: RawCatalog): CatalogPromotion | undefined {
   const promo = asRecord(detail.x_promotion)
-  const list = asRecord(promo?.list)
+  if (!promo || typeof promo.ends_at !== "string" || !Number.isFinite(Date.parse(promo.ends_at))) return
+  const details = discountDetails(promo)
+  if (details) return { endsAt: promo.ends_at, ...details }
+}
+
+function discountDetails(promo: RawCatalog) {
+  const list = asRecord(promo.list)
   const percent = asRecord(promo?.discount_percent)
-  if (!promo || typeof promo.ends_at !== "string" || !Number.isFinite(Date.parse(promo.ends_at))
-    || !list || asNumber(list.input) === undefined || asNumber(list.output) === undefined) return
+  if (!list || asNumber(list.input) === undefined || asNumber(list.output) === undefined) return
   const discounts: CatalogPromotion["discounts"] = {}
   for (const key of ["input", "output", "cache_read", "cache_write"] as const) {
     const value = asNumber(percent?.[key])
@@ -90,7 +95,7 @@ function bridgePromotion(detail: RawCatalog): CatalogPromotion | undefined {
   const { pricing } = modelsDevPricing({ cost: { text: {
     input: { price: list.input, cache: { read: list.cache_read, write: list.cache_write } }, output: { price: list.output },
   } } })
-  return { endsAt: promo.ends_at, discounts, list: pricing }
+  return { discounts, list: pricing }
 }
 
 async function fetchCatalog(fetchFn: FetchLike, url: string, timeout: number, unix?: string) {
