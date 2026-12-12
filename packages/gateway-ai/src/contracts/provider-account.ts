@@ -10,6 +10,8 @@ export interface ProviderAccountUsageWindow {
 
 export interface ProviderAccountQuotaWindow {
   label: string
+  /** Numeric amounts are only exposed for quotas scoped to this key. */
+  amounts?: { unit: string; used: number; limit: number }
   used?: string
   limit?: string
   percent?: number

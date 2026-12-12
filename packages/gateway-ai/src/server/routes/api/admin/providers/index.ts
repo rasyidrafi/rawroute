@@ -1,3 +1,4 @@
+import { usageLimits } from "../../../../provider-account/usage-limits"
 import { accountAdapters } from "../../../../provider-account"
 import { normalizeProviderBaseUrl } from "../../../../../contracts/provider-capabilities"
 import { jsonError } from "@rawroute/observability/contracts/http"
@@ -9,6 +10,7 @@ import type { Protocol, Provider } from "../../../../../contracts/domain"
 
 export async function GET(request?: Request) {
   if (request && new URL(request.url).searchParams.has("accountAdapters")) return Response.json(await accountAdapters(), { headers: { "Cache-Control": "no-store" } })
+  if (request && new URL(request.url).searchParams.has("usageLimits")) return usageLimits()
   const providers = await listProviders()
   return Response.json({ providers })
 }

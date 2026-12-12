@@ -1,6 +1,7 @@
 import { lazy, type ReactElement } from "react"
 import { useParams } from "react-router"
 import type { aiPages } from "../contracts/pages"
+import { UsageLimitsView } from "./components/usage-limits-view"
 import { OverviewView } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
 import { IntegrationsView } from "./components/integrations-view"
@@ -36,6 +37,7 @@ export const aiViews = {
   integrations: <IntegrationsView />,
   integrationOpencode: <IntegrationDetailView integration="opencode" />,
   integrationCodex: <IntegrationDetailView integration="codex" />,
+  usageLimits: <UsageLimitsView />,
   budgets: <BudgetsView />,
 } satisfies Record<keyof typeof aiPages, ReactElement>
 

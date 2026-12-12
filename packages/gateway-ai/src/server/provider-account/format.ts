@@ -32,7 +32,7 @@ type WireAccount = Pick<ProviderAccount, "plan" | "periodEndsAt" | "note" | "off
   models?: { name: string; requests: number; share: number }[]
 }
 
-export function formatAccount(data: WireAccount): ProviderAccount {
+export function formatAccount(data: WireAccount, keyQuota = false): ProviderAccount {
   const { currency, plan, periodEndsAt, note, offers, usageScope, usageWindow } = data
   return {
     currency, plan, periodEndsAt, note, offers, usageScope, usageWindow,
@@ -45,10 +45,15 @@ export function formatAccount(data: WireAccount): ProviderAccount {
     requests: count(data.requests),
     inputTokens: count(data.inputTokens, tokens),
     outputTokens: count(data.outputTokens, tokens),
-    windows: data.windows?.map(({ label, percent, status, resets, expiresText, unit = currency, used, limit, remaining }) => ({
-      label, status, resets, expiresText, percent: typeof percent === "number" ? Math.min(100, Math.max(0, percent)) : undefined,
-      used: amount(used, unit), limit: amount(limit, unit), remaining: amount(remaining, unit),
-    })),
+    windows: data.windows?.map(({ label, percent, status, resets, expiresText, unit = currency, used, limit, remaining }) => {
+      if (used === undefined && typeof limit === "number" && typeof remaining === "number") used = limit - remaining
+      const amounts = keyQuota && unit && typeof used === "number" && typeof limit === "number" ? { unit, used, limit } : undefined
+      if (percent === undefined && typeof used === "number" && typeof limit === "number" && limit > 0) percent = Math.floor(1000 * used / limit) / 10
+      return {
+        label, status, resets, expiresText, amounts, percent: typeof percent === "number" ? Math.min(100, Math.max(0, percent)) : undefined,
+        used: amount(used, unit), limit: amount(limit, unit), remaining: amount(remaining, unit),
+      }
+    }),
     models: data.models?.flatMap(({ name, requests, share }) => {
       const formatted = count(requests)
       return formatted ? [{ name, requests: formatted, share }] : []

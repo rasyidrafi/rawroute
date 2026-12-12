@@ -66,6 +66,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const marker = auth === "Bearer kn-e2e-test-secret" ? 0 : auth === "Bearer kn-second-e2e" ? 1 : auth === "Bearer kn-replaced-secret" ? 3 : auth === "Bearer kn-first-should-map-first" ? 0 : 2
     const suffix = marker === 0 ? "" : `-e2e-${marker}`
     return Response.json({
+      provenance: { quota: { access: "inference", scope: "account", capturedAt: new Date().toISOString() } },
       account: { currency: "IDR", available: 5 + marker, balance: 5 + marker, reserved: 0,
         plan: `Indie${suffix}`, windows: [{ label: "Weekly", percent: 16, used: 12000, limit: 75000 }],
         requests: 10, models: [{ name: `deepseek-v4-flash${suffix}`, requests: 10, share: 100 }] },

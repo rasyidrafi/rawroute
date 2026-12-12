@@ -4,7 +4,7 @@ import { dashboardApps } from "./browser-modules"
 import { dashboardPageForPath, dashboardPages, isDashboardPage, pagePaths } from "./contracts/dashboard/routes"
 import { dashboardSkeletonForPath } from "./route-skeleton"
 import { DashboardEvents } from "./dashboard-events"
-import { aiWorkspaceChanged } from "@rawroute/gateway-ai/web"
+import { aiWorkspaceChanged, useBridgeAvailability } from "@rawroute/gateway-ai/web"
 import { useToolsAvailability } from "@rawroute/gateway-tools/web"
 import { useStorageAvailability } from "@rawroute/gateway-storage/web"
 import { reportEvent } from "@rawroute/observability/web/client"
@@ -39,5 +39,9 @@ function ConsoleDashboardAvailability({ children }: { children: ReactNode }) {
   const composition = useShellComposition()
   const tools = useToolsAvailability()
   const storage = useStorageAvailability()
-  return <ShellCompositionProvider value={{ ...composition, availability: { "tool-gateway": tools, "storage-gateway": storage } }}>{children}</ShellCompositionProvider>
+  const bridge = useBridgeAvailability()
+  const apps = bridge ? composition.apps : composition.apps.map(app => app.id !== "ai-gateway" ? app : {
+    ...app, navigation: app.navigation.map(group => ({ ...group, items: group.items.filter(item => item.page !== "usageLimits") })),
+  })
+  return <ShellCompositionProvider value={{ ...composition, apps, availability: { "tool-gateway": tools, "storage-gateway": storage } }}>{children}</ShellCompositionProvider>
 }

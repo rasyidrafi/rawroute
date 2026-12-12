@@ -11,6 +11,7 @@ import { IntegrationDetailView } from "./components/integrations/detail-view"
 import { Skeleton } from "@rawroute/ui/skeleton"
 import { LoadingCard, LoadingTable } from "@rawroute/ui/loading-layout"
 import { DashboardPage } from "@rawroute/ui/page-layout"
+import { UsageLimitsContent } from "./components/usage-limits-content"
 import { UsageSkeleton } from "./components/usage-skeleton"
 import { KeyUsageSkeleton } from "./components/key-usage-skeleton"
 import { aiPages } from "../contracts/pages"
@@ -28,6 +29,7 @@ export function AiContentSkeleton({ variant }: { variant: DashboardSkeletonVaria
 
 function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkeletonVariant, "overview" | "integrations" | "integration-opencode" | "integration-codex"> }) {
   if (variant === "request-logs") return <RequestLogsView />
+  if (variant === "usage-limits") return <UsageLimitsContent />
   if (variant === "usage") return <UsageSkeleton />
   if (variant === "key-usage") return <KeyUsageSkeleton />
   const content = {

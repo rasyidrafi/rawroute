@@ -52,7 +52,7 @@ export async function readAccount(adapter: AccountAdapter, secret: string, targe
     if (JSON.stringify(data).includes(secret)) return failure
     const { account, sections, sectionErrors, partial, provenance } = data
     if (!account || typeof account !== "object" || !sections || !Array.isArray(sectionErrors)) return failure
-    return { status: "supported", account: formatAccount(account), provenance, sections, sectionErrors, partial: partial === true }
+    return { status: "supported", account: formatAccount(account, provenance?.quota?.scope === "key"), provenance, sections, sectionErrors, partial: partial === true }
   } catch {
     return failure
   }
