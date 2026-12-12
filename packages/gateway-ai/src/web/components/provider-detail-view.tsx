@@ -10,7 +10,7 @@ import { useCodexLogin } from "../use-codex-login"
 import { CodexLoginDialog } from "./codex-login-dialog"
 import { CodexResetCreditsInfo } from "./codex-reset-credits"
 import { useCallback, useState } from "react"
-import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
+import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, Link2Icon, Link2OffIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Link, useNavigate, useSearchParams } from "react-router"
 import useSWR, { useSWRConfig, type KeyedMutator } from "swr"
@@ -22,6 +22,7 @@ import { withPendingAction } from "@rawroute/ui/pending-action"
 import { codexUsageError, CodexPlanBadge, CodexQuotaTableCell, type UsageResponse } from "./codex-quota"
 import { ProviderRepricingHistory, providerHistoryKey } from "./provider-repricing-history"
 import { ModelEditor } from "./model-editor"
+import { ModelPrice } from "./model-price"
 import { ProviderCatalog } from "./provider-catalog"
 import { ModelShareButton } from "./model-share-button"
 import { ProviderApiKeyForm } from "./provider-api-key-form"
@@ -42,9 +43,10 @@ import { formatAppDate } from "@rawroute/observability/contracts/timezone"
 import type { CodexDiscoveryStatus } from "../../contracts/codex"
 import type { CodexAutoRedeemResponse, CodexAutoRedeemSettings } from "../../contracts/codex"
 import { modelUnavailable } from "../../contracts/catalog"
+import type { ModelPriceSummary } from "../../contracts/model-editor"
 import { Checkbox } from "@rawroute/ui/checkbox"
 
-type ProviderDetailResponse = { provider: Provider; apiKeys: ProviderApiKey[]; models: (Model & { removalBlockers?: string[] })[]; discovery?: CodexDiscoveryStatus }
+type ProviderDetailResponse = { provider: Provider; apiKeys: ProviderApiKey[]; models: (Model & { removalBlockers?: string[] })[]; prices?: Record<string, ModelPriceSummary>; discovery?: CodexDiscoveryStatus }
 const providerKey = (providerId: string) => `/api/admin/providers/${encodeURIComponent(providerId)}`
 const providerUsageKey = (provider: Provider) => provider.prefix === "codex" ? "/api/admin/oauth-providers/usage" : null
 const usesOAuthCredentials = (provider: Provider) => provider.prefix === "codex"
@@ -400,6 +402,7 @@ function useModelSelection({ provider, models }: ProviderDetailResponse, mutate:
 type ProviderModelRowProps = {
   model: ProviderDetailResponse["models"][number]
   provider: Provider
+  price?: ModelPriceSummary
   selected: boolean
   onSelect: (checked: boolean) => void
   pending: boolean
@@ -425,17 +428,18 @@ function ModelStatus({ model, provider }: { model: Model; provider: Provider }) 
 }
 
 function ProviderModelRow(props: ProviderModelRowProps) {
-  const { model, provider, selected, onSelect } = props
+  const { model, provider, price, selected, onSelect } = props
   const copy = useDashboardClipboard()
   const showProtocol = provider.prefix !== "codex"
   const linked = model.source === "linked"
   const linkedDetails = model.linked
   const gatewayModelId = model.gatewayModelId || model.id
   return <TableRow variant={model.enabled ? "default" : "disabled"}>
-    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<TableCell text="label">{model.name}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{linked && <span className="ml-2 text-xs text-muted-foreground">{linkedDetails?.listed === false ? "Not in catalog" : "Linked"}</span>}</TableCell>
+    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<TableCell text="label">{model.name}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{linked && <span role="img" title={linkedDetails?.listed === false ? "Not in catalog" : "Linked to catalog"} aria-label={linkedDetails?.listed === false ? `${model.name} not in catalog` : `${model.name} linked to catalog`} tabIndex={0}>{linkedDetails?.listed === false ? <Link2OffIcon className="ml-2 inline size-3.5 text-muted-foreground" /> : <Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" />}</span>}</TableCell>
     <TableCell><div className="flex items-center justify-between gap-2"><div className="min-w-0 font-mono text-xs font-medium"><span className="break-all">{gatewayModelId}</span></div><Button aria-label={`Copy gateway ID ${gatewayModelId}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(gatewayModelId, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
     <TableCell>{model.upstreamModel}</TableCell>
     {showProtocol && <TableCell>{protocolLabels[model.protocolOverride ?? provider.protocol]}</TableCell>}
+    <TableCell><ModelPrice price={price} /></TableCell>
     <ModelStatus model={model} provider={provider} />
     <ProviderModelActions {...props} />
   </TableRow>
@@ -529,11 +533,11 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
           <Table>
           <ProviderModelColumns selectAll={showProtocol ? selectAll : undefined} />
             <TableBody>
-              {pageModels.map(model => <ProviderModelRow key={model.id} model={model} provider={provider} selected={selection.has(model.id)}
+              {pageModels.map(model => <ProviderModelRow key={model.id} model={model} provider={provider} price={data.prices?.[model.id]} selected={selection.has(model.id)}
                 onSelect={checked => setSelectedModels(current => checked ? [...current, model.id] : current.filter(id => id !== model.id))}
                 pending={isPending(`delete-model:${model.id}`)} mutate={mutate} selectModel={selectModel}
                 toggleDiscoveredModel={toggleDiscoveredModel} resetLinkedModel={resetLinkedModel} deleteModel={deleteModel} />)}
-              {models.length > 0 && !visibleModels.length && <EmptyTableRow title="No matching models" description="Try a different search or filter." colSpan={showProtocol ? 7 : 5} />}{!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 7 : 5} />}
+              {models.length > 0 && !visibleModels.length && <EmptyTableRow title="No matching models" description="Try a different search or filter." colSpan={showProtocol ? 8 : 6} />}{!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 8 : 6} />}
             </TableBody>
           </Table>
           <ModelPagination page={page} total={visibleModels.length} onPage={setPage} />

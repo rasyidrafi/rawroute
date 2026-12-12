@@ -491,7 +491,17 @@ export async function listActiveModelPriceSummaries(modelIds: string[]) {
   const schedules = await loadModelSchedules()
   return Object.fromEntries(modelIds.flatMap(id => {
     const current = modelRatesAt(latestModelSchedule(schedules.get(id) || []))
-    return current ? [[id, { inputMicrosPerMillion: current.inputMicrosPerMillion, outputMicrosPerMillion: current.outputMicrosPerMillion }]] : []
+    if (!current) return []
+    const promotion = current.promotion && Date.parse(current.promotion.endsAt) > Date.now() ? current.promotion : undefined
+    return [[id, {
+      inputMicrosPerMillion: current.inputMicrosPerMillion,
+      outputMicrosPerMillion: current.outputMicrosPerMillion,
+      ...(promotion ? {
+        listInputMicrosPerMillion: promotion.list.inputMicrosPerMillion,
+        listOutputMicrosPerMillion: promotion.list.outputMicrosPerMillion,
+        promotionEndsAt: promotion.endsAt,
+      } : {}),
+    }]]
   }))
 }
 

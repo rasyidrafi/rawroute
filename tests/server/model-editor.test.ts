@@ -6,8 +6,8 @@ import { createSession, createWorkspace, identity, resetWorkspacesForTests, upda
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { _resetMemoryBackend, deleteAlias, deleteCombo, upsertAlias, upsertCombo, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { listSharedModelsForRecipient, resetModelSharesForTests, setModelShareTargets } from "../../packages/gateway-ai/src/server/model-shares"
-import { createPricingGroup, updatePricingGroup } from "../../packages/gateway-ai/src/server/model-pricing"
-import type { Model, ModelEditorDetail, ModelEditorList } from "../../packages/gateway-ai/src/contracts"
+import { createPricingGroup, listActiveModelPriceSummaries, saveModelPricingVersion, updatePricingGroup } from "../../packages/gateway-ai/src/server/model-pricing"
+import type { Model, ModelEditorDetail, ModelEditorList, ModelPriceSummary } from "../../packages/gateway-ai/src/contracts"
 
 let server: Server<undefined> | undefined
 const originalPath = process.env.SQLITE_PATH
@@ -206,4 +206,34 @@ for (const backend of ["memory", "sqlite"] as const) test(`${backend}: editor HT
   expect((await call(recipient.id, { reviewedTargets: [{ providerId: provider.id, modelId: shared.id, expected: { catalogReference: null, pricingVersionId: null }, patch: { catalogReference: null } }] })).status).toBe(400)
   expect((await call(recipient.id, { providerId: provider.id, modelId: first.id, identity: { name: "Foreign" }, patch: {} })).status).toBe(400)
   expect((await (await detail(first)).json() as ModelEditorDetail).model.name).toBe("First")
+  const promoList = { inputMicrosPerMillion: 1250000, outputMicrosPerMillion: 4000000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
+  const promoEndsAt = new Date(Date.now() + 3_600_000).toISOString()
+  await runInWorkspace(owner, () => saveModelPricingVersion({
+    modelId: first.id,
+    rates: { ...promoList, inputMicrosPerMillion: 625000, outputMicrosPerMillion: 2000000 },
+    contextTiers: [], serviceTiers: [],
+    promotion: { endsAt: promoEndsAt, list: promoList, discounts: { input: 50, output: 50 } },
+  }))
+  const providerDetail = await fetch(new URL(`/api/admin/providers/${provider.id}`, base), { headers: { cookie, "x-rawroute-workspace-id": owner.id } })
+  expect(providerDetail.status).toBe(200)
+  const providerBody = await providerDetail.json() as { prices?: Record<string, ModelPriceSummary> }
+  expect(providerBody.prices?.[first.id]).toEqual({
+    inputMicrosPerMillion: 625000,
+    outputMicrosPerMillion: 2000000,
+    listInputMicrosPerMillion: 1250000,
+    listOutputMicrosPerMillion: 4000000,
+    promotionEndsAt: promoEndsAt,
+  })
+  expect(providerBody.prices?.[second.id]).toEqual({ inputMicrosPerMillion: 42, outputMicrosPerMillion: 20 })
+  const listWithPromo = await (await call(owner.id)).json() as ModelEditorList
+  expect(listWithPromo.prices[first.id]).toEqual(providerBody.prices![first.id])
+  await runInWorkspace(owner, () => saveModelPricingVersion({
+    modelId: first.id,
+    rates: { ...promoList, inputMicrosPerMillion: 625000, outputMicrosPerMillion: 2000000 },
+    contextTiers: [], serviceTiers: [],
+    promotion: { endsAt: "2000-01-01T00:00:00.000Z", list: promoList, discounts: { input: 50, output: 50 } },
+  }))
+  const summaries = await runInWorkspace(owner, () => listActiveModelPriceSummaries([first.id, second.id]))
+  expect(summaries[first.id]).toEqual({ inputMicrosPerMillion: 1250000, outputMicrosPerMillion: 4000000 })
+  expect(summaries[second.id]).toEqual({ inputMicrosPerMillion: 42, outputMicrosPerMillion: 20 })
 })

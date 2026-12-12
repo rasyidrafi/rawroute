@@ -23,5 +23,13 @@ export type ModelEditorSave =
   | { targets: ModelConfigurationTarget[]; patch: ModelConfigurationPatch }
   | { reviewedTargets: ReviewedModelConfiguration[] }
   | { providerId: string; modelId?: string; repriceFromVersion?: string | null; identity: ModelEditorIdentity; patch: ModelConfigurationPatch }
-export interface ModelEditorList { providers: Provider[]; models: Model[]; groups: ModelPricingGroup[]; prices: Record<string, Pick<PricingRates, "inputMicrosPerMillion" | "outputMicrosPerMillion">> }
+/** Active USD rates per 1M tokens; list rates are present only during a promotion. */
+export interface ModelPriceSummary {
+  inputMicrosPerMillion: number
+  outputMicrosPerMillion: number
+  listInputMicrosPerMillion?: number
+  listOutputMicrosPerMillion?: number
+  promotionEndsAt?: string
+}
+export interface ModelEditorList { providers: Provider[]; models: Model[]; groups: ModelPricingGroup[]; prices: Record<string, ModelPriceSummary> }
 export interface ModelEditorDetail { model: Model; versions: ModelOwnedPricingVersion[]; currentVersion: ModelOwnedPricingVersion | null }

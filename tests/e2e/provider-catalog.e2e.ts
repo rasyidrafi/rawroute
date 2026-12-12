@@ -36,7 +36,7 @@ test("link, filter, enable, reset and unlink a provider catalog", async ({ page 
   await expect(dialog.getByRole("checkbox", { name: "Vendor" })).toBeChecked()
   await dialog.getByRole("button", { name: "Review changes" }).click()
   await dialog.getByRole("button", { name: "Link catalog" }).click()
-  await expect(page.locator("td").getByText("Linked", { exact: true })).toHaveCount(2)
+  await expect(page.getByRole("img", { name: / linked to catalog$/ })).toHaveCount(2)
   await expect(page.getByRole("button", { name: "Enable Additional model" })).toBeVisible()
   expect((await page.request.delete(path + "/models/" + model.id, { headers })).status()).toBe(400)
   const all = page.getByRole("checkbox", { name: "Select all visible models" })

@@ -6,6 +6,7 @@ import { scheduleCodexModelRefresh } from "../../../../../codex/model-refresh"
 import { jsonError } from "@rawroute/observability/contracts/http"
 
 import { recordLog } from "../../../../../logging"
+import { listActiveModelPriceSummaries } from "../../../../../model-pricing"
 import { deleteProvider, getProvider, listProviderApiKeys, listProviderModels } from "../../../../../store"
 
 function stripUnprefixed<T>(value: T): Omit<T, "unprefixed"> {
@@ -29,10 +30,12 @@ export async function GET(_request: Request, params: { providerId: string }) {
   if (!provider) return jsonError("Provider not found.", 404)
   const apiKeys = provider.prefix === "codex" ? storedApiKeys.filter((apiKey) => apiKey.credentialKind === "codex-oauth") : storedApiKeys
   if (provider.prefix === "codex") scheduleCodexModelRefresh()
+  const prices = await listActiveModelPriceSummaries(models.map(model => model.id))
   return Response.json({
     discovery: provider.prefix === "codex" ? await codexDiscoveryStatus() : undefined,
     provider,
     apiKeys: apiKeys.map((apiKey) => ({ ...apiKey, key: maskApiKey(apiKey.key) })),
+    prices,
     models: await Promise.all(models.map(async model => modelUnavailable(model) ? { ...stripUnprefixed(model), removalBlockers: await codexRemovalBlockers(model) } : stripUnprefixed(model))),
   })
 }
