@@ -198,6 +198,26 @@ test("keeps Codex replay state isolated across credentials and callers", async (
   expect(JSON.stringify(requests)).not.toContain("rawroute-gateway-key")
 })
 
+test.each([null, "application/octet-stream"])("collects Codex stream usage with content type %s", async (contentType) => {
+  await runInWorkspace(workspace, async () => {
+    const target = resolved(await addAccount("acct-usage", "access-usage"))
+    const response = completedResponse("resp-usage", "ok")
+    const frame = `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response })}\n\n`
+    globalThis.fetch = mock(async (input) => {
+      if (String(input).includes("registry.npmjs.org")) return Response.json({ version: "1.0.0" })
+      if (String(input).includes("/models")) return Response.json({ object: "list", models: [] })
+      return new Response(new TextEncoder().encode(frame), { headers: contentType ? { "content-type": contentType } : {} })
+    }) as unknown as typeof fetch
+
+    const body = { model: "codex/gpt-5", input: "hello", stream: true }
+    const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses")
+    const result = await proxyToProvider(request(body), target, prepared, "openai-responses")
+    expect(await result.response.text()).toContain("response.completed")
+    await expect(result.streamUsage).resolves.toMatchObject({ terminalEventSeen: true, usage: { input: 2, output: 1 } })
+    expect(result.response.headers.get("content-type")).toContain("text/event-stream")
+  })
+})
+
 test("keeps a Responses item continuation on its originating Codex account", async () => {
   const accountA = await runInWorkspace(workspace, () => addAccount("acct-a", "access-a"))
   const accountB = await runInWorkspace(workspace, () => addAccount("acct-b", "access-b"))

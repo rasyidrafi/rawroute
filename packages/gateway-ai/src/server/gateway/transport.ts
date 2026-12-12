@@ -533,7 +533,7 @@ function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, cl
   const chatChoiceCount = upstream === "openai-chat"
     ? typeof converted.n === "number" && Number.isInteger(converted.n) && converted.n >= 1 ? converted.n : 1
     : undefined
-  return { body: new TextEncoder().encode(JSON.stringify(converted)), converter, includeChatStreamUsage, chatChoiceCount }
+  return { body: new TextEncoder().encode(JSON.stringify(converted)), converter, stream: converted.stream === true, includeChatStreamUsage, chatChoiceCount }
 }
 
 export type PreparedProviderRequest = ReturnType<typeof convertRequestBody>
@@ -1145,7 +1145,10 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       return responseFromProviderFailure(failure, clientProtocol, upstream.protocol, pinned && !retry)
     }
 
-    const isEventStream = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") === true
+    // Codex can return SSE without a media type, which Bun may expose as octet-stream.
+    const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+    const inferredStream = converted.stream && (!mediaType || mediaType === "application/octet-stream")
+    const isEventStream = mediaType === "text/event-stream" || inferredStream
     if (isEventStream && response.body) {
       const codexCapture = codexResponseCaptures.get(response)
       const [clientBody, accountingBody] = response.body.tee()
@@ -1157,7 +1160,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
           ? filterUnrequestedChatUsage(observedBody, abort)
         : cancelablePassthrough(observedBody, abort)
       const headers = responseHeaders(response.headers)
-      if (converted.converter) headers.set("content-type", "text/event-stream; charset=utf-8")
+      if (converted.converter || inferredStream) headers.set("content-type", "text/event-stream; charset=utf-8")
       return { response: new Response(outputBody, { status: response.status, statusText: response.statusText, headers }), streamUsage }
     }
 
