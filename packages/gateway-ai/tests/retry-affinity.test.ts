@@ -14,7 +14,7 @@ import { prepareProviderRequest, proxyToProvider } from "../src/server/gateway/t
 import type { ResolvedGatewayModel } from "../src/server/gateway/model-resolution"
 import { sessionPromptCacheScope } from "../src/server/gateway/prompt-cache"
 import { GatewayRetry } from "../src/server/gateway/retry"
-import { proxyGatewayRequestInWorkspace } from "../src/server/gateway/gateway"
+import { proxyGatewayRequestInWorkspace, setGatewayRetryOptionsForTests } from "../src/server/gateway/gateway"
 
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 const originalFetch = globalThis.fetch
@@ -45,11 +45,73 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  setGatewayRetryOptionsForTests()
   globalThis.fetch = originalFetch
   resumeGatewayExecutions()
   await closeLocalDatabase()
   await resetWorkspacesForTests()
   _resetMemoryBackend()
+})
+
+for (const status of [400, 422]) for (const large of [false, true]) test(`invalid ${status} stops equivalent credentials and retains model fallback (${large ? "long" : "short"})`, async () => {
+  let now = 0
+  setGatewayRetryOptionsForTests({ now: () => now, random: () => 0, wait: async ms => { now += ms } })
+  const model = await runInWorkspace(workspace, async () => {
+    const first = await makeModel("invalid")
+    await upsertProviderApiKey(first.provider.id, { name: "other", key: "other", enabled: true })
+    const second = await makeModel("fallback")
+    await upsertCombo({ combo: "invalid-route", name: "invalid-route", members: [{ modelId: first.modelId }, { modelId: second.modelId }] })
+    return "invalid-route"
+  })
+  const calls: string[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get("authorization")!
+    calls.push(auth)
+    return auth === "Bearer fallback" ? Response.json({ choices: [] }) : Response.json({ error: { message: "invalid payload" } }, { status })
+  }) as typeof fetch
+  const before = new Set((await runInWorkspace(workspace, () => listUsageEvents())).map(event => event.id))
+  expect((await invoke(model, large)).status).toBe(200)
+  expect(calls).toEqual(["Bearer invalid", "Bearer fallback"])
+  const events = (await runInWorkspace(workspace, () => listUsageEvents())).filter(event => !before.has(event.id)).sort((a, b) => a.attemptIndex! - b.attemptIndex!)
+  expect(events.map(event => [event.attemptIndex, event.requestFinal])).toEqual([[0, false], [1, true]])
+})
+
+test("budget skips do not advance the logged attempt index", async () => {
+  const model = await runInWorkspace(workspace, async () => {
+    const blocked = await makeModel("blocked")
+    const first = await makeModel("first")
+    const second = await makeModel("second")
+    await upsertCombo({ combo: "budget-route", name: "budget-route", members: [{ modelId: blocked.modelId }, { modelId: first.modelId }, { modelId: second.modelId }] })
+    return "budget-route"
+  })
+  const original = analytics.getBudgetRequestState
+  const budget = spyOn(analytics, "getBudgetRequestState").mockImplementation(async (...args) => {
+    if (args[1] === "blocked/model") throw new analytics.BudgetDeniedError("blocked", 60)
+    return original(...args)
+  })
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => new Headers(init?.headers).get("authorization") === "Bearer first" ? Response.json({ error: "unavailable" }, { status: 503 }) : Response.json({ choices: [] })) as typeof fetch
+  try {
+    const before = new Set((await runInWorkspace(workspace, () => listUsageEvents())).map(event => event.id))
+    expect((await invoke(model, false)).status).toBe(200)
+    const events = (await runInWorkspace(workspace, () => listUsageEvents())).filter(event => !before.has(event.id)).sort((a, b) => a.attemptIndex! - b.attemptIndex!)
+    expect(events.map(event => [event.attemptIndex, event.requestFinal])).toEqual([[0, false], [1, true]])
+  } finally { budget.mockRestore() }
+})
+
+test("plain text quota 400 rotates credentials and records both attempts", async () => {
+  const model = await runInWorkspace(workspace, async () => {
+    const first = await makeModel("quota")
+    await upsertProviderApiKey(first.provider.id, { name: "other", key: "other", enabled: true })
+    return first.modelId
+  })
+  let calls = 0
+  globalThis.fetch = (async () => ++calls === 1 ? new Response("Insufficient quota", { status: 400 }) : Response.json({ choices: [], usage: { prompt_tokens: 2, completion_tokens: 1 } })) as unknown as typeof fetch
+  const before = new Set((await runInWorkspace(workspace, () => listUsageEvents())).map(event => event.id))
+  expect((await invoke(model, false)).status).toBe(200)
+  expect(calls).toBe(2)
+  const events = (await runInWorkspace(workspace, () => listUsageEvents())).filter(event => !before.has(event.id)).sort((a, b) => a.attemptIndex! - b.attemptIndex!)
+  expect(events.map(event => [event.attemptIndex, event.status, event.requestFinal])).toEqual([[0, 400, false], [1, 200, true]])
+  expect(events[0]!.totalTokens).toBe(0)
 })
 
 for (const crossMember of [false, true]) for (const large of [false, true]) {
@@ -76,6 +138,8 @@ for (const crossMember of [false, true]) for (const large of [false, true]) {
     expect(calls).toEqual(large ? ["Bearer a", "Bearer a", "Bearer b"] : ["Bearer a", "Bearer b"])
     const events = await runInWorkspace(workspace, () => listUsageEvents())
     expect(events.filter(event => event.requestFinal).length - before.filter(event => event.requestFinal).length).toBe(1)
+    const recorded = events.filter(event => !before.some(previous => previous.id === event.id)).sort((a, b) => a.attemptIndex! - b.attemptIndex!)
+    expect(recorded.map(event => [event.attemptIndex, event.status, event.requestFinal])).toEqual(calls.map((_, index) => [index, index === calls.length - 1 ? 200 : 429, index === calls.length - 1]))
   })
 }
 
@@ -213,6 +277,61 @@ test("combo probe supplies ready alternate for allowance accounting", async () =
   } finally { wait.mockRestore() }
 })
 
+
+for (const status of [400, 422]) test(`Codex ${status} does not replay an invalid long request`, async () => {
+  const model = await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({ name: "Codex", prefix: "codex", baseUrl: "https://chatgpt.com/backend-api/codex", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true })
+    for (const name of ["a", "b"]) {
+      const payload = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: name } })).toString("base64url")
+      await registerCodexCredential(provider.id, { accountId: name, name, secrets: { accessToken: `token-${name}`, refreshToken: `refresh-${name}`, idToken: `e30.${payload}.sig`, expiresAt: new Date(Date.now() + 600_000).toISOString() } })
+    }
+    await upsertModel(provider.id, { gatewayModelId: "codex/gpt-5", upstreamModel: "gpt-5", name: "GPT-5", enabled: true })
+    return "codex/gpt-5"
+  })
+  let now = 0
+  setGatewayRetryOptionsForTests({ now: () => now, random: () => 0, wait: async ms => { now += ms } })
+  let calls = 0
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "POST") return Response.json({ object: "list", data: [] })
+    calls++
+    return Response.json({ detail: "Unsupported parameter" }, { status })
+  }) as typeof fetch
+  try {
+    const before = new Set((await runInWorkspace(workspace, () => listUsageEvents())).map(event => event.id))
+    expect((await invoke(model, true)).status).toBe(status)
+    expect(calls).toBe(1)
+    const events = (await runInWorkspace(workspace, () => listUsageEvents())).filter(event => !before.has(event.id))
+    expect(events.map(event => [event.attemptIndex, event.requestFinal])).toEqual([[0, true]])
+  } finally { await closeLocalCache() }
+})
+
+test("Codex records each credential dispatch with one final event", async () => {
+  const model = await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({ name: "Codex", prefix: "codex", baseUrl: "https://chatgpt.com/backend-api/codex", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true })
+    for (const name of ["a", "b"]) {
+      const payload = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: name } })).toString("base64url")
+      await registerCodexCredential(provider.id, { accountId: name, name, secrets: { accessToken: `token-${name}`, refreshToken: `refresh-${name}`, idToken: `e30.${payload}.sig`, expiresAt: new Date(Date.now() + 600_000).toISOString() } })
+    }
+    await upsertModel(provider.id, { gatewayModelId: "codex/gpt-5", upstreamModel: "gpt-5", name: "GPT-5", enabled: true })
+    return "codex/gpt-5"
+  })
+  const calls: string[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "POST") return Response.json({ object: "list", data: [] })
+    calls.push(new Headers(init.headers).get("authorization")!)
+    return calls.length === 1 ? Response.json({ error: "rate limited" }, { status: 429 }) : new Response('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp-ok","output":[],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}\n\n', { headers: { "content-type": "text/event-stream" } })
+  }) as typeof fetch
+  try {
+    const before = new Set((await runInWorkspace(workspace, () => listUsageEvents())).map(event => event.id))
+    const response = await runInWorkspace(workspace, () => proxyGatewayRequestInWorkspace(new Request("http://gateway.test/v1/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, input: "hello", stream: true }) }), "/v1/responses", { id: "affinity-key" }))
+    expect(response.status).toBe(200)
+    await response.text()
+    await drainGatewayExecutions()
+    expect(calls).toEqual(["Bearer token-a", "Bearer token-b"])
+    const events = (await runInWorkspace(workspace, () => listUsageEvents())).filter(event => !before.has(event.id)).sort((a, b) => a.attemptIndex! - b.attemptIndex!)
+    expect(events.map(event => [event.attemptIndex, event.status, event.requestFinal])).toEqual([[0, 429, false], [1, 200, true]])
+  } finally { await closeLocalCache() }
+})
 
 test("Codex one-shot probe sends the same account before alternate", async () => {
   const target = await runInWorkspace(workspace, async () => {

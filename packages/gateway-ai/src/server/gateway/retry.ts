@@ -6,7 +6,7 @@ const LONG_WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "
 
 type Target = { count: number; normalAt: number; hintAt: number; hintDelay: number; patience: number; probePending: boolean }
 
-export type UpstreamFailureClass = "quota" | "retryable" | "non-retryable"
+export type UpstreamFailureClass = "quota" | "credential" | "retryable" | "non-retryable"
 
 export type GatewayRetryOptions = {
   inputTokens?: number
@@ -21,12 +21,12 @@ export function classifyUpstreamFailure(status: number, body: Uint8Array | strin
   if (status === 402) return "quota"
   if (status < 400 || status > 599) return "non-retryable"
 
+  const fallback = status === 400 || status === 422 ? "non-retryable" : "retryable"
+  if (typeof body === "string" ? body.length > 8_192 : body.byteLength > 8_192) return fallback
+  const text = typeof body === "string" ? body : new TextDecoder().decode(body)
   let payload: unknown
-  try {
-    if (typeof body === "string" ? body.length > 8_192 : body.byteLength > 8_192) return "retryable"
-    const text = typeof body === "string" ? body : new TextDecoder().decode(body)
-    payload = JSON.parse(text) as unknown
-  } catch { return "retryable" }
+  try { payload = JSON.parse(text) as unknown }
+  catch { payload = text }
 
   const quotaCodes = new Set([
     "payment_required",
@@ -41,11 +41,6 @@ export function classifyUpstreamFailure(status: number, body: Uint8Array | strin
     "billing_hard_limit_reached",
     "credit_balance_too_low",
     "billing_not_active",
-    "credit_balance_exhausted",
-    "organization_spend_limit_exceeded",
-    "project_spend_limit_exceeded",
-    "organization_usage_limit_exceeded",
-    "enforced_spend_limit_reached",
   ])
   const quotaMessages = [
     "payment required",
@@ -61,18 +56,25 @@ export function classifyUpstreamFailure(status: number, body: Uint8Array | strin
     "credit balance is too low",
     "out of credits",
   ]
-  const inspect = (value: unknown, depth: number): boolean => {
-    if (depth > 5 || !value || typeof value !== "object" || Array.isArray(value)) return false
+  const inspect = (value: unknown, depth: number): UpstreamFailureClass | undefined => {
+    if (depth > 5 || !value) return
+    if (typeof value === "string") {
+      const message = value.toLowerCase()
+      if (quotaMessages.some(phrase => message.includes(phrase)) || /(?:^|[.!?]\s)(?:your )?usage limit reached(?:[.!?]|$)/.test(message)) return "quota"
+      return
+    }
+    if (typeof value !== "object" || Array.isArray(value)) return
     const record = value as Record<string, unknown>
     for (const field of ["code", "error_code", "type"]) {
-      const code = record[field]
-      if (typeof code === "string" && quotaCodes.has(code.trim().toLowerCase().replaceAll(/[-:]/g, "_"))) return true
+      const raw = record[field]
+      if (typeof raw !== "string") continue
+      const code = raw.trim().toLowerCase().replaceAll(/[-:]/g, "_")
+      if (quotaCodes.has(code)) return "quota"
+      if (["invalid_api_key", "authentication_error", "invalid_token"].includes(code)) return "credential"
     }
-    const message = typeof record.message === "string" ? record.message.toLowerCase() : ""
-    if (quotaMessages.some((phrase) => message.includes(phrase)) || /(?:^|[.!?]\s)(?:your )?usage limit reached(?:[.!?]|$)/.test(message)) return true
-    return inspect(record.error, depth + 1) || inspect(record.details, depth + 1)
+    return inspect(record.message, depth + 1) || inspect(record.error, depth + 1) || inspect(record.details, depth + 1) || inspect(record.detail, depth + 1)
   }
-  return inspect(payload, 0) ? "quota" : "retryable"
+  return inspect(payload, 0) || fallback
 }
 
 /** Request-local retry and admission pacing. */
@@ -97,6 +99,14 @@ export class GatewayRetry {
   private stopReasonValue = "no_retryable_targets"
   round = 0
   private readonly blocked = new Set<string>()
+  private readonly invalidModels = new Set<string>()
+
+  private modelKey(key: string) {
+    try {
+      const parts: unknown = JSON.parse(key)
+      return Array.isArray(parts) ? JSON.stringify(parts.slice(0, 3)) : key
+    } catch { return key }
+  }
 
   constructor(options: GatewayRetryOptions = {}) {
     this.now = options.now || Date.now
@@ -125,7 +135,7 @@ export class GatewayRetry {
 
   canDispatch(key: string) {
     if (this.pinned && this.pinned !== key) return false
-    if (this.dispatches >= MAX_DISPATCHES || this.blocked.has(key) || this.admissionBlockedTargets.has(key)) return false
+    if (this.dispatches >= MAX_DISPATCHES || this.blocked.has(key) || this.invalidModels.has(this.modelKey(key)) || this.admissionBlockedTargets.has(key)) return false
     const target = this.targets.get(key)
     if (!target) return true
     if (this.round === 0 || target.normalAt > this.now()) return false
@@ -201,10 +211,18 @@ export class GatewayRetry {
   }
 
   failed(key: string, status: number, headers: Headers, failureClass?: UpstreamFailureClass) {
-    void status
-    void failureClass
     const target = this.targets.get(key)
     if (!target) return false
+    if ((status === 400 || status === 422) && failureClass === "credential") {
+      this.block(key)
+      return false
+    }
+    if ((status === 400 || status === 422) && failureClass === "non-retryable") {
+      const model = this.modelKey(key)
+      this.invalidModels.add(model)
+      for (const existing of this.targets.keys()) if (this.modelKey(existing) === model) this.blocked.add(existing)
+      return false
+    }
     const raw = headers.get("retry-after")?.trim()
     const seconds = raw && /^\d+$/.test(raw) ? Number(raw) : undefined
     const httpDate = raw && seconds === undefined && (

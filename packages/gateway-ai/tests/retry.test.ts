@@ -15,8 +15,24 @@ const fail = (retry: GatewayRetry, key: string, hint?: string) => {
 
 test("classification remains available for response shaping", () => {
   expect(classifyUpstreamFailure(402, "")).toBe("quota")
-  expect(classifyUpstreamFailure(400, "{}")).toBe("retryable")
+  expect(classifyUpstreamFailure(400, "{}")).toBe("non-retryable")
+  expect(classifyUpstreamFailure(422, "x".repeat(9_000))).toBe("non-retryable")
+  expect(classifyUpstreamFailure(400, '{"error":{"code":"insufficient_quota"}}')).toBe("quota")
+  for (const body of ["Insufficient quota", "Quota exhausted", "Credit balance too low", '{"error":"Insufficient quota"}']) {
+    expect(classifyUpstreamFailure(400, body)).toBe("quota")
+  }
   expect(classifyUpstreamFailure(307, "")).toBe("non-retryable")
+})
+
+test("an invalid credential reported as HTTP 400 only blocks the affected key", async () => {
+  const { retry } = clock()
+  const key = retry.key("owner", "provider", "model", "a")
+  const alternative = retry.key("owner", "provider", "model", "b")
+  retry.dispatched(key)
+  const failure = classifyUpstreamFailure(400, '{"error":{"code":"invalid_api_key"}}')
+  expect(retry.failed(key, 400, new Headers(), failure)).toBe(false)
+  expect(retry.canDispatch(alternative)).toBe(true)
+  expect(await retry.nextRound(signal())).toBe(false)
 })
 
 test("first failure probes on normal backoff, second respects seconds and HTTP dates", async () => {

@@ -1087,7 +1087,7 @@ function providerConfigurationMatches(provider: Provider, resolved: ResolvedGate
     && promptCacheKey === resolved.promptCacheKey
 }
 
-async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayModel, converted: PreparedProviderRequest, clientProtocol: Protocol, caller?: GatewayCaller, retry?: GatewayRetry, probeKey?: string): Promise<GatewayUpstreamResponse> {
+async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayModel, converted: PreparedProviderRequest, clientProtocol: Protocol, caller?: GatewayCaller, retry?: GatewayRetry, probeKey?: string, onFailure?: (status: number) => void): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
   const credentials = eligibleCredentials(resolved).filter((credential): credential is ProviderApiKey => credential !== undefined)
   if (!credentials.length) return { response: localProviderError(503, "provider_credentials_unavailable", "No enabled Codex accounts are available.") }
@@ -1141,11 +1141,12 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       try { body = new Uint8Array(await response.arrayBuffer()) }
       catch { abort.abort(); return { response: ambiguousProviderFailure() } }
       const failure = { status: response.status, statusText: response.statusText, headers: providerResponseHeaders(response.headers), body }
+      onFailure?.(response.status)
       lastFailure = failure
       if (retry && target) {
         const details = await upstreamFailure(new Response(Buffer.from(body), { headers: failure.headers }))
         if (details.retrySeconds && !failure.headers.has("retry-after")) failure.headers.set("retry-after", String(details.retrySeconds))
-        if (retry.failed(target, response.status, failure.headers)) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
+        if (retry.failed(target, response.status, failure.headers, classifyUpstreamFailure(response.status, body))) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
         retry.rememberFailure(responseFromProviderFailure(failure, clientProtocol, upstream.protocol).response)
         if (retry.preferredProbe(memberKeys) === target) return { ...responseFromProviderFailure(failure, clientProtocol, upstream.protocol), probe: { key: target, memberKeys } }
       }
@@ -1203,7 +1204,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     : { response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
 }
 
-async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatewayModel, prepared: PreparedProviderRequest, clientProtocol: Protocol, caller: GatewayCaller | undefined, scheduler: ProviderCredentialScheduler, retry?: GatewayRetry, probeKey?: string): Promise<GatewayUpstreamResponse> {
+async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatewayModel, prepared: PreparedProviderRequest, clientProtocol: Protocol, caller: GatewayCaller | undefined, scheduler: ProviderCredentialScheduler, retry?: GatewayRetry, probeKey?: string, onFailure?: (status: number) => void): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
   if (!resolved.providerId) return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.") }
   const body = Buffer.from(prepared.body)
@@ -1414,12 +1415,13 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
       catch { abort.abort(); lease?.release(); return { response: ambiguousProviderFailure() } }
       lease?.release()
       const failure = { status: response.status, statusText: response.statusText, headers: providerResponseHeaders(response.headers), body: responseBody }
+      onFailure?.(response.status)
       lastFailure = failure
       const key = targetKey(credential)
       if (retry && key) {
         const details = await upstreamFailure(new Response(Buffer.from(responseBody), { headers: failure.headers }))
         if (details.retrySeconds && !failure.headers.has("retry-after")) failure.headers.set("retry-after", String(details.retrySeconds))
-        if (retry.failed(key, response.status, failure.headers)) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
+        if (retry.failed(key, response.status, failure.headers, classifyUpstreamFailure(response.status, responseBody))) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
         retry.rememberFailure(responseFromProviderFailure(failure, clientProtocol, upstream.protocol).response)
         if (retry.preferredProbe(memberKeys) === key) return {
           ...responseFromProviderFailure(failure, clientProtocol, upstream.protocol),
@@ -1499,9 +1501,10 @@ export async function proxyToProvider(
   scheduler: ProviderCredentialScheduler = providerCredentialScheduler,
   retry?: GatewayRetry,
   probeKey?: string,
+  onFailure?: (status: number) => void,
 ): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream
   if (!upstream) return { response: Response.json({ error: { message: "Provider configuration is unavailable." } }, { status: 503 }) }
-  if (upstream.codex) return proxyToCodexProvider(request, resolved, prepared, clientProtocol, caller, retry, probeKey)
-  return proxyToOrdinaryProvider(request, resolved, prepared, clientProtocol, caller, scheduler, retry, probeKey)
+  if (upstream.codex) return proxyToCodexProvider(request, resolved, prepared, clientProtocol, caller, retry, probeKey, onFailure)
+  return proxyToOrdinaryProvider(request, resolved, prepared, clientProtocol, caller, scheduler, retry, probeKey, onFailure)
 }

@@ -302,6 +302,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       if (current.pending) {
         if (previousAttempt) await flushAttempt(previousAttempt, false)
         previousAttempt = current
+        attempt.attemptIndex = current.attemptIndex + 1
       }
       if (response.ok || response.headers.get("x-rawroute-combo-terminal") === "1" || gatewayDrainSignal().aborted) { if (previousAttempt) await flushAttempt(previousAttempt, !response.ok || recordedCurrent); return response }
       const noDispatch = response.headers.get("x-rawroute-no-dispatch") === "1" && retry.count === before
@@ -311,7 +312,6 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       }
       if (current.resumeMember && !gatewayDrainSignal().aborted && retry.count < 24) {
         await response.body?.cancel().catch(() => undefined)
-        attempt.attemptIndex++
         continue
       }
       if (current.probe) {
@@ -323,12 +323,10 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
         if (waited) {
           probeKey = offered.key
           await response.body?.cancel().catch(() => undefined)
-          attempt.attemptIndex++
           continue
         }
         if (!gatewayDrainSignal().aborted && retry.count < 24) {
           await response.body?.cancel().catch(() => undefined)
-          attempt.attemptIndex++
           continue
         }
       }
@@ -336,7 +334,6 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       const again = await retry.nextRound(retrySignal).catch(async (error: unknown) => { if (request.signal.aborted) { if (previousAttempt) await flushAttempt(previousAttempt, true); throw error }; return false })
       if (!again) { if (previousAttempt) await flushAttempt(previousAttempt, true); recordLog("gateway.retry.stopped", { reason: retry.stopReason() }); return response }
       await response.body?.cancel().catch(() => undefined)
-      attempt.attemptIndex++
     } while (true)
   }
   attempt.routeName = combo.name.trim() || combo.combo
@@ -382,7 +379,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       signal: request.signal,
     })
     const dispatchesBefore = retry.count
-    const memberAttempt: RequestAttempt = { ...attempt, attemptIndex: attemptIndex++, last: false, probeKey }
+    const memberAttempt: RequestAttempt = { ...attempt, attemptIndex, last: false, probeKey }
     probeKey = undefined
     let response: Response
     try { response = await normalizeRoutingFailure(await proxyGatewaySingleRequest(memberRequest, path, apiKey, resolved ? { ...resolved, reasoningEffort, reasoningPolicy, serviceTierOverride, customPayload } : undefined, requestedModel, memberAttempt, retry)) }
@@ -392,6 +389,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       throw error
     }
     retry.rememberMember(memberIndex)
+    if (memberAttempt.pending) attemptIndex = memberAttempt.attemptIndex + 1
     if (response.ok || response.headers.get("x-rawroute-combo-terminal") === "1") {
       if (lastAttempt) await flushAttempt(lastAttempt, !memberAttempt.pending && !response.ok)
       await flushAttempt(memberAttempt, true)
@@ -595,18 +593,29 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
     let streamUsage: ReturnType<typeof collectStreamUsage> | undefined
     const caller = { workspaceId: resolvedModel.shared?.consumerWorkspaceId || currentWorkspaceId(), gatewayKeyId: apiKey.id }
     const dispatchedBefore = retry?.count
+    const intermediateFailures: number[] = []
+    const recordIntermediateFailures = async () => {
+      if (!retry || !attempt || dispatchedBefore === undefined) return
+      const intermediateCount = Math.max(0, retry.count - dispatchedBefore - 1)
+      for (const status of intermediateFailures.slice(0, intermediateCount)) {
+        await recordGatewayUsageWithRetry({ routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, completedAt: new Date().toISOString(), status, response: undefined, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt), requestFinal: false }).catch(() => recordLog("gateway.unable.to.persist.usage.event", {}, { level: "warn" }))
+        attempt.attemptIndex++
+      }
+    }
     try {
       let upstream
       if (resolvedModel.shared) {
         const ownerWorkspace = await getWorkspace(resolvedModel.shared.ownerWorkspaceId)
         if (!ownerWorkspace) throw new Error("Shared model owner is no longer available.")
-        upstream = await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, resolvedModel, preparedProviderRequest, protocol, caller, undefined, retry, attempt?.probeKey))
-      } else upstream = await proxyToProvider(request, resolvedModel, preparedProviderRequest, protocol, caller, undefined, retry, attempt?.probeKey)
+        upstream = await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, resolvedModel, preparedProviderRequest, protocol, caller, undefined, retry, attempt?.probeKey, status => intermediateFailures.push(status)))
+      } else upstream = await proxyToProvider(request, resolvedModel, preparedProviderRequest, protocol, caller, undefined, retry, attempt?.probeKey, status => intermediateFailures.push(status))
+      await recordIntermediateFailures()
       if (attempt) attempt.probe = upstream.probe
       response = upstream.response
       upstreamUsage = upstream.usage
       streamUsage = upstream.streamUsage
     } catch {
+      await recordIntermediateFailures()
       await releaseBudgetReservationWithLog(reservation)
       if (!retry || retry.count !== dispatchedBefore) {
         const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, status: 502, response: undefined, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt), requestFinal: true }
