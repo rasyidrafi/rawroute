@@ -1,6 +1,6 @@
 {
   "$schema": "https://react.doctor/schema/config.json",
   "ignore": {
-    "files": ["dist/**"]
+    "files": ["dist/**", "vendor/rosetta-ai/**"]
   }
 }

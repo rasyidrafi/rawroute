@@ -3,4 +3,5 @@ plugins = ["bun-plugin-tailwind"]
 env = "disable"
 
 [test]
+pathIgnorePatterns = ["vendor/rosetta-ai/**"]
 preload = ["./tests/setup"]

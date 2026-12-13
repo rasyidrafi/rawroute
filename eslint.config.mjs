@@ -58,7 +58,7 @@ const eslintConfig = defineConfig([
       }],
     },
   },
-  globalIgnores(["dist/**", "coverage/**", "playwright-report/**", "test-results/**"]),
+  globalIgnores(["vendor/rosetta-ai/**", "dist/**", "coverage/**", "playwright-report/**", "test-results/**"]),
 ])
 
 export default eslintConfig

@@ -1,0 +1,4 @@
+[submodule "vendor/rosetta-ai"]
+	path = vendor/rosetta-ai
+	url = https://github.com/rasyidrafi/rosetta-ai.git
+	branch = rawroute

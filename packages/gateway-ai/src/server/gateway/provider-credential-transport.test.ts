@@ -513,7 +513,7 @@ describe("ordinary provider credential transport", () => {
     const workspaceJson = JSON.stringify(ownerWorkspace)
     const transportUrl = JSON.stringify(new URL("./transport.ts", import.meta.url).href)
     const script = `
-      const { proxyToProvider } = await import(${transportUrl});
+      const { prepareProviderRequest, proxyToProvider } = await import(${transportUrl});
       const { runInWorkspace } = await import("@rawroute/platform/server/workspace-context");
       const resolved = ${resolvedJson};
       const caller = ${callerJson};
@@ -521,7 +521,7 @@ describe("ordinary provider credential transport", () => {
       globalThis.fetch = async () => { fetchCalls++; return Response.json({ id: "unexpected" }); };
       const body = new TextEncoder().encode(JSON.stringify({ model: "synthetic/model", previous_response_id: "captured-before-restart", input: "continue" }));
       const request = new Request("http://rawroute.test/v1/responses", { method: "POST", body, headers: { "content-type": "application/json" } });
-      const result = await runInWorkspace(${workspaceJson}, () => proxyToProvider(request, resolved, { body }, "openai-responses", caller));
+      const result = await runInWorkspace(${workspaceJson}, () => proxyToProvider(request, resolved, prepareProviderRequest(body, resolved, "openai-responses"), "openai-responses", caller));
       console.log(JSON.stringify({ status: result.response.status, body: await result.response.json(), fetchCalls }));
     `
     const child = spawnSync(process.execPath, ["-e", script], {

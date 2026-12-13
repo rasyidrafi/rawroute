@@ -8,6 +8,7 @@ COPY packages/gateway-tools/package.json packages/gateway-tools/
 COPY packages/gateway-storage/package.json packages/gateway-storage/
 COPY packages/observability/package.json packages/observability/
 COPY packages/ui/package.json packages/ui/
+COPY vendor/rosetta-ai/src/ vendor/rosetta-ai/src/
 RUN bun install --frozen-lockfile
 
 FROM dependencies AS builder
@@ -26,6 +27,7 @@ ENV NODE_ENV=production \
     RAWROUTE_DATA_DIR=/data \
     SQLITE_PATH=/data/rawroute.sqlite
 COPY --from=builder --chown=bun:bun /app/dist ./dist
+COPY --chown=bun:bun THIRD_PARTY_NOTICES ./
 RUN mkdir -p /data && chown bun:bun /data
 WORKDIR /app/dist
 USER bun

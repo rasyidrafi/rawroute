@@ -1,24 +1,19 @@
 import {
-  ChatCompletionToMessagesConverter,
-  ChatCompletionToResponsesConverter,
-  MessagesToChatCompletionConverter,
-  MessagesToResponsesConverter,
-  ResponsesToChatCompletionConverter,
-  ResponsesToMessagesConverter,
-} from "@zenmux/rosetta-ai"
+  codexReferenceKeys, codexResponseReferences, codexStreamReferences, convertResponseBody, convertStreamBody,
+  createSseDecoder, decodePayload, filterUnrequestedChatUsage, makeClientError, parseProviderResponse,
+  ProtocolConversionError, providerResponseReferenceIds, responseIds, serviceTierProfile, upstreamErrorDetails,
+  type PreparedProviderRequest,
+} from "@zenmux/rosetta-ai/rawroute"
+export { prepareProviderRequest, ProtocolConversionError, type PreparedProviderRequest } from "@zenmux/rosetta-ai/rawroute"
 import { createHash } from "node:crypto"
 import { createOpenAIOAuthTransport, type OpenAIOAuthSession, type OpenAIOAuthTransport } from "@openai-oauth/core"
 import type { Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
-import { applyServiceTierOverride } from "../../contracts/service-tier"
-import { mergeComboCustomPayload, applyReasoningOverride, stripReasoningFields, stripServiceTierFields } from "../../contracts/combo-reasoning"
 import { normalizeProviderBaseUrl, providerResponsesUrl } from "../../contracts/provider-capabilities"
-import { normalizeModelCompatibility } from "../compatibility/normalize"
-import { normalizeResponsesRequest } from "../request-normalization"
 import { withProviderCredentialRoutingSnapshot } from "../store"
-import { extractUsageMetrics, type UsageMetrics } from "../usage-metrics"
+import type { UsageMetrics } from "../usage-metrics"
 import type { ResolvedGatewayModel } from "./model-resolution"
 import { codexCacheSession, sessionPromptCacheScope } from "./prompt-cache"
-import { collectStreamUsage, isTerminalStreamEvent } from "./stream-usage"
+import { collectStreamUsage } from "./stream-usage"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { providerCredentialScheduler, type ProviderCredentialAdmission, type ProviderCredentialScheduler } from "./provider-credential-scheduler"
 import { classifyUpstreamFailure, GatewayRetry } from "./retry"
@@ -100,52 +95,16 @@ function lookupProviderResponseCredential(namespace: string, id: string) {
     : { found: true as const, credential }
 }
 
-function providerResponseReferenceIds(payload: Record<string, unknown>) {
-  const ids = [
-    ...(typeof payload.previous_response_id === "string" ? [payload.previous_response_id] : []),
-    ...responseReferences(payload.input),
-  ]
-  return [...new Set(ids)]
-}
-
 function rememberProviderResponseValue(namespace: string, credential: ProviderResponseCredential, value: unknown, jsonRoot = false) {
-  const record = objectValue(value)
-  if (!record) return
-  const response = objectValue(record.response) || record
-  const responseId = response.id
-  const isResponseEvent = typeof record.type === "string" && record.type.startsWith("response.")
-  if (typeof responseId === "string" && responseId && (jsonRoot || Object.hasOwn(record, "response") || isResponseEvent)) {
-    rememberProviderResponseCredential(namespace, responseId, credential)
-  }
-  if (Array.isArray(response.output)) for (const entry of response.output.slice(0, PROVIDER_RESPONSE_REFERENCE_LIMIT)) {
-    const item = objectValue(entry)
-    if (typeof item?.id === "string" && item.id) rememberProviderResponseCredential(namespace, item.id, credential)
-  }
-  const item = objectValue(record.item)
-  if (typeof item?.id === "string" && item.id) rememberProviderResponseCredential(namespace, item.id, credential)
-  for (const field of [record.item_id, record.response_id]) {
-    if (typeof field === "string" && field) rememberProviderResponseCredential(namespace, field, credential)
+  for (const id of responseIds(value, jsonRoot, PROVIDER_RESPONSE_REFERENCE_LIMIT)) {
+    rememberProviderResponseCredential(namespace, id, credential)
   }
 }
 
 function createProviderResponseReferenceObserver(namespace: string, credential: ProviderResponseCredential): ProviderResponseReferenceObserver {
-  const decoder = new TextDecoder()
-  let buffer = ""
-  const observe = (event: ParsedSseEvent) => {
-    if (event.data.trim() === "[DONE]") return
-    try { rememberProviderResponseValue(namespace, credential, JSON.parse(event.data)) } catch {}
-  }
-  return {
-    write(chunk) {
-      buffer = drainSseFrames(buffer + decoder.decode(chunk, { stream: true }), observe)
-      if (buffer.length > PROVIDER_RESPONSE_REFERENCE_FRAME_LIMIT) buffer = ""
-    },
-    finish() {
-      buffer += decoder.decode()
-      if (buffer && buffer.length <= PROVIDER_RESPONSE_REFERENCE_FRAME_LIMIT) drainSseFrames(`${buffer}\n\n`, observe)
-      buffer = ""
-    },
-  }
+  return createSseDecoder(event => {
+    rememberProviderResponseValue(namespace, credential, decodePayload(event.data))
+  }, PROVIDER_RESPONSE_REFERENCE_FRAME_LIMIT)
 }
 
 // The OAuth transport owns response replay state. Keep it caller/account scoped;
@@ -174,29 +133,11 @@ function codexCallerNamespace(resolved: ResolvedGatewayModel, caller: GatewayCal
   return JSON.stringify([caller.workspaceId, caller.gatewayKeyId, resolved.providerId, resolved.upstream!.baseUrl])
 }
 
-function responseReferences(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(responseReferences)
-  const record = objectValue(value)
-  if (!record) return []
-  const own = record.type === "item_reference" && typeof record.id === "string" ? [record.id] : []
-  return [...own, ...Object.values(record).flatMap(responseReferences)]
-}
-
-function codexReplayReferenceKeys(payload: Record<string, unknown>, namespace: string) {
-  return [
-    ...(typeof payload.previous_response_id === "string" ? [`response:${namespace}:${payload.previous_response_id}`] : []),
-    ...responseReferences(payload.input).map((id) => `item:${namespace}:${id}`),
-  ]
-}
-
-function preferredCodexCredential(request: Request, body: Uint8Array, resolved: ResolvedGatewayModel, caller: GatewayCaller | undefined) {
+function preferredCodexCredential(request: Request, payload: Record<string, unknown>, resolved: ResolvedGatewayModel, caller: GatewayCaller | undefined) {
   if (!caller) return undefined
   const callerNamespace = codexCallerNamespace(resolved, caller)
   const session = sessionPromptCacheScope(request.headers, caller.workspaceId, caller.gatewayKeyId)
-  let payload: Record<string, unknown> | undefined
-  try { payload = objectValue(JSON.parse(new TextDecoder().decode(body))) } catch {}
-  if (!payload) return undefined
-  const referenceKeys = codexReplayReferenceKeys(payload, callerNamespace)
+  const referenceKeys = codexReferenceKeys(payload, callerNamespace)
   const credentials = new Set(referenceKeys.map((key) => codexReplayCredentialIds.get(key)).filter((id): id is string => Boolean(id)))
   if (credentials.size > 1) throw new ProtocolConversionError("Responses continuation items belong to different Codex sessions.")
   const credentialId = [...credentials][0]
@@ -207,17 +148,14 @@ function preferredCodexCredential(request: Request, body: Uint8Array, resolved: 
   return credentialId ? { credentialId, continuation: referenceKeys.length > 0 } : undefined
 }
 
-function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey, body: Uint8Array, caller: GatewayCaller | undefined, loadSession: () => Promise<OpenAIOAuthSession>) {
+function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey, prepared: PreparedProviderRequest, caller: GatewayCaller | undefined, loadSession: () => Promise<OpenAIOAuthSession>) {
   const accountId = credential.accountId || credential.id
   const callerNamespace = caller ? codexCallerNamespace(resolved, caller) : ""
   const namespace = caller ? JSON.stringify([callerNamespace, accountId]) : ""
   const session = caller ? sessionPromptCacheScope(request.headers, caller.workspaceId, caller.gatewayKeyId) : undefined
-  let payload: Record<string, unknown> | undefined
-  try {
-    payload = objectValue(JSON.parse(new TextDecoder().decode(body)))
-  } catch {}
+  const payload = prepared.payload
   const sessionKey = session && namespace ? `session:${namespace}:${session}` : undefined
-  const referenceKeys = payload && callerNamespace ? codexReplayReferenceKeys(payload, callerNamespace) : []
+  const referenceKeys = callerNamespace ? codexReferenceKeys(payload, callerNamespace) : []
   const referenced = referenceKeys.flatMap((referenceKey) => {
     const id = referenceKey.slice(referenceKey.lastIndexOf(":") + 1)
     const type = referenceKey.startsWith("response:") ? "response" : "item"
@@ -259,7 +197,7 @@ function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, 
   if (sessionKey) rememberCodexTransport(sessionKey, transport)
   return {
     transport,
-    cacheSession: caller && payload ? codexCacheSession(payload, request.headers, caller.workspaceId, caller.gatewayKeyId) : undefined,
+    cacheSession: caller ? codexCacheSession(payload, request.headers, caller.workspaceId, caller.gatewayKeyId, prepared.codexSessionHint) : undefined,
     sessionState: codexTransportSessions.get(transport),
     capture: namespace ? { namespace, callerNamespace, sessionKey: session && callerNamespace ? `session:${callerNamespace}:${session}` : undefined, credentialId: credential.id, transport } : undefined,
   }
@@ -271,17 +209,12 @@ class CodexPreDispatchError extends Error {
 
 function rememberCodexResponse(capture: CodexReplayCapture | undefined, value: unknown) {
   if (!capture) return
-  const response = objectValue(objectValue(value)?.response) || objectValue(value)
-  const responseId = response?.id
-  if (typeof responseId === "string" && responseId) {
+  const { responseId, itemIds } = codexResponseReferences(value)
+  if (responseId) {
     rememberCodexTransport(`response:${capture.namespace}:${responseId}`, capture.transport)
     rememberCodexCredential(`response:${capture.callerNamespace}:${responseId}`, capture.credentialId)
   }
-  if (Array.isArray(response?.output)) for (const output of response.output) {
-    const item = objectValue(output)
-    if (typeof item?.id !== "string" || !item.id) continue
-    rememberCodexItem(capture, item.id)
-  }
+  for (const id of itemIds) rememberCodexItem(capture, id)
   if (capture.sessionKey) rememberCodexCredential(capture.sessionKey, capture.credentialId)
 }
 
@@ -307,13 +240,6 @@ function providerResponseHeaders(source: Headers) {
   headers.delete("x-rawroute-no-dispatch")
   headers.delete("x-rawroute-quota-failure")
   return headers
-}
-
-export class ProtocolConversionError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = "ProtocolConversionError"
-  }
 }
 
 function localProviderError(status: number, code: string, message: string, options: { retryAfterSeconds?: number; terminal?: boolean } = {}) {
@@ -361,192 +287,6 @@ function continuationUnavailable() {
 
 function continuationConflict() {
   return localProviderError(400, "provider_response_continuation_conflict", "Responses continuation items belong to different requests.", { terminal: true })
-}
-
-type RosettaRoundTrip = {
-  convertRequest(value: Record<string, unknown>): unknown
-  convertResponse(value: Record<string, unknown>): unknown
-  convertStreamEvent?(value: Record<string, unknown>): unknown
-  convertStreamChunk?(value: Record<string, unknown>): unknown
-  flushTerminalEvents?(): unknown
-  finalizeStream?(): unknown
-}
-
-function createConverter(client: Protocol, upstream: Protocol): RosettaRoundTrip | undefined {
-  if (client === upstream) return undefined
-  if (client === "openai-chat" && upstream === "anthropic-messages") return new ChatCompletionToMessagesConverter() as unknown as RosettaRoundTrip
-  if (client === "openai-chat" && upstream === "openai-responses") return new ChatCompletionToResponsesConverter() as unknown as RosettaRoundTrip
-  if (client === "anthropic-messages" && upstream === "openai-chat") return new MessagesToChatCompletionConverter() as unknown as RosettaRoundTrip
-  if (client === "anthropic-messages" && upstream === "openai-responses") return new MessagesToResponsesConverter() as unknown as RosettaRoundTrip
-  if (client === "openai-responses" && upstream === "openai-chat") return new ResponsesToChatCompletionConverter() as unknown as RosettaRoundTrip
-  if (client === "openai-responses" && upstream === "anthropic-messages") return new ResponsesToMessagesConverter() as unknown as RosettaRoundTrip
-  return undefined
-}
-
-function objectValue(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-}
-
-function convertRequestBody(body: Uint8Array, resolved: ResolvedGatewayModel, client: Protocol) {
-  let payload: Record<string, unknown>
-  try {
-    payload = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>
-  } catch {
-    throw new ProtocolConversionError("Request body must be a JSON object.")
-  }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new ProtocolConversionError("Request body must be a JSON object.")
-  const upstream = resolved.upstreamProtocol
-  const forcedModelEffort = !resolved.reasoningPolicy && resolved.requestDefaults?.reasoning?.mode === "override" ? resolved.requestDefaults.reasoning.effort : undefined
-  const tierPayload = resolved.serviceTierOverride ? stripServiceTierFields(payload) : payload
-  const clientPayload = forcedModelEffort && client !== upstream ? stripReasoningFields(tierPayload) : tierPayload
-  const converter = createConverter(client, upstream)
-  const normalizedClientPayload = client === "openai-responses" ? normalizeResponsesRequest(clientPayload) : clientPayload
-  let converted: Record<string, unknown>
-  if (!converter) converted = structuredClone(normalizedClientPayload)
-  else {
-    try {
-      const result = objectValue(converter.convertRequest(normalizedClientPayload))
-      if (!result) throw new Error("The converter did not produce a JSON request.")
-      converted = result
-    } catch (error) {
-      if (error instanceof ProtocolConversionError) throw error
-      throw new ProtocolConversionError(error instanceof Error ? error.message : "This request cannot be converted to the selected provider protocol.")
-    }
-  }
-  // The converter may drop explicit nulls. Track client presence separately,
-  // including protocol spellings that map to different upstream fields.
-  const presence = structuredClone(clientPayload)
-  const markMapped = (source: string, target: string) => {
-    const sourcePath = source.split(".")
-    let current: unknown = clientPayload
-    for (const [index, part] of sourcePath.entries()) {
-      const object = objectValue(current)
-      if (!object) {
-        if (index > 0) break
-        return
-      }
-      if (!Object.hasOwn(object, part)) return
-      current = object[part]
-    }
-    const parts = target.split(".")
-    let object = presence
-    for (const part of parts.slice(0, -1)) {
-      if (Object.hasOwn(object, part) && !objectValue(object[part])) return
-      object = (object[part] ??= {}) as Record<string, unknown>
-    }
-    object[parts[parts.length - 1]!] = null
-  }
-  if (upstream === "openai-responses") {
-    for (const source of ["max_tokens", "max_completion_tokens"]) markMapped(source, "max_output_tokens")
-    if (client === "openai-chat") {
-      markMapped("response_format", "text.format")
-      markMapped("verbosity", "text.verbosity")
-    } else if (client === "anthropic-messages") {
-      markMapped("output_config.format", "text.format")
-      markMapped("system", "instructions")
-    }
-    if (client === "anthropic-messages") markMapped("tool_choice.disable_parallel_tool_use", "parallel_tool_calls")
-    if (client === "openai-chat") {
-      markMapped("functions", "tools")
-      markMapped("web_search_options", "tools")
-      markMapped("function_call", "tool_choice")
-      markMapped("top_logprobs", "include")
-      if (Array.isArray(clientPayload.messages) && clientPayload.messages.some(message => ["system", "developer"].includes(String(objectValue(message)?.role)))) presence.instructions = null
-    }
-  } else if (upstream === "openai-chat") {
-    markMapped(client === "openai-responses" ? "max_output_tokens" : "max_tokens", "max_completion_tokens")
-    if (client === "anthropic-messages") markMapped("stop_sequences", "stop")
-    if (client === "openai-responses") {
-      markMapped("text.format", "response_format")
-      markMapped("text.verbosity", "verbosity")
-    } else if (client === "anthropic-messages") markMapped("output_config.format", "response_format")
-    if (client === "anthropic-messages") {
-      markMapped("metadata.user_id", "user")
-      markMapped("tool_choice.disable_parallel_tool_use", "parallel_tool_calls")
-    }
-    if (client === "openai-responses") {
-      markMapped("include", "top_logprobs")
-      markMapped("tools", "web_search_options")
-    }
-    if (client === "anthropic-messages") markMapped("tools", "web_search_options")
-  } else {
-    for (const source of client === "openai-responses" ? ["max_output_tokens"] : ["max_tokens", "max_completion_tokens"]) markMapped(source, "max_tokens")
-    if (client === "openai-chat") markMapped("stop", "stop_sequences")
-    if (client === "openai-chat") markMapped("response_format", "output_config.format")
-    if (client === "openai-responses") markMapped("text.format", "output_config.format")
-    if (client === "openai-chat") markMapped("user", "metadata.user_id")
-    markMapped("parallel_tool_calls", "tool_choice")
-    if (client === "openai-responses") markMapped("instructions", "system")
-    if (client === "openai-chat") markMapped("web_search_options", "tools")
-    const messages = client === "openai-chat" ? clientPayload.messages : clientPayload.input
-    if (Array.isArray(messages) && messages.some(message => {
-      const item = objectValue(message)
-      return (item?.role === "system" || item?.role === "developer") && (client === "openai-chat" || !item.type || item.type === "message")
-    })) presence.system = null
-  }
-  const fillAbsent = (base: Record<string, unknown>, defaults: Record<string, unknown>, present: Record<string, unknown>) => {
-    for (const [key, value] of Object.entries(defaults)) {
-      const nested = objectValue(value)
-      const clientNested = objectValue(present[key])
-      if (Object.hasOwn(present, key) && !clientNested) continue
-      if (!Object.hasOwn(base, key) && !clientNested) base[key] = structuredClone(value)
-      else if (nested) {
-        const existing = objectValue(base[key])
-        if (existing) fillAbsent(existing, nested, clientNested || {})
-        else if (!Object.hasOwn(base, key)) {
-          const added: Record<string, unknown> = {}
-          fillAbsent(added, nested, clientNested || {})
-          if (Object.keys(added).length) base[key] = added
-        }
-      }
-    }
-  }
-  if (resolved.requestDefaults?.payload) fillAbsent(converted, resolved.requestDefaults.payload, presence)
-  const hasReasoning = (value: Record<string, unknown>): boolean => {
-    if (["reasoning", "reasoning_effort", "thinking", "thinking_config"].some(key => Object.hasOwn(value, key))) return true
-    if (Object.hasOwn(objectValue(value.output_config) || {}, "effort") || Object.hasOwn(objectValue(value.google) || {}, "thinking_config") || Object.hasOwn(objectValue(value.generationConfig) || {}, "thinkingConfig")) return true
-    const extra = objectValue(value.extra_body)
-    return extra ? hasReasoning(extra) : false
-  }
-  const defaultReasoning = resolved.requestDefaults?.reasoning
-  const useDefaultReasoning = !resolved.reasoningPolicy && !hasReasoning(clientPayload) && !hasReasoning(converted)
-  converted = mergeComboCustomPayload(converted, resolved.customPayload)
-  if (forcedModelEffort) converted = applyReasoningOverride(converted, forcedModelEffort, upstream)
-  converted = applyReasoningOverride(converted, resolved.reasoningEffort, upstream)
-  converted = applyServiceTierOverride(converted, resolved.serviceTierOverride, upstream)
-  converted.model = resolved.upstreamModel
-  if (upstream === "openai-responses") converted = normalizeResponsesRequest(converted)
-  // Provider opt-in for thinking summaries; explicit request, model, or combo
-  // reasoning settings always win over the provider default.
-  if (
-    upstream === "openai-responses" &&
-    resolved.reasoningSummaries &&
-    !resolved.reasoningPolicy &&
-    !(useDefaultReasoning && defaultReasoning?.mode === "provider-default") &&
-    !Object.hasOwn(converted, "reasoning") &&
-    !hasReasoning(clientPayload)
-  ) {
-    converted.reasoning = { summary: "auto" }
-  }
-  if (upstream === "openai-chat" && converted.stream === true) {
-    converted.stream_options = { ...objectValue(converted.stream_options), include_usage: true }
-  }
-  converted = normalizeModelCompatibility(converted, {
-    baseUrl: resolved.upstream?.baseUrl,
-    model: resolved.upstreamModel,
-    protocol: upstream,
-  })
-  const includeChatStreamUsage = client === "openai-chat" && payload.stream === true && objectValue(payload.stream_options)?.include_usage === true
-  const chatChoiceCount = upstream === "openai-chat"
-    ? typeof converted.n === "number" && Number.isInteger(converted.n) && converted.n >= 1 ? converted.n : 1
-    : undefined
-  return { body: new TextEncoder().encode(JSON.stringify(converted)), converter, stream: converted.stream === true, includeChatStreamUsage, chatChoiceCount }
-}
-
-export type PreparedProviderRequest = ReturnType<typeof convertRequestBody>
-
-export function prepareProviderRequest(body: Uint8Array, resolved: ResolvedGatewayModel, client: Protocol): PreparedProviderRequest {
-  return convertRequestBody(body, resolved, client)
 }
 
 function endpointUrl(baseUrl: string, protocol: Protocol, search: string) {
@@ -624,188 +364,25 @@ async function codexSession(resolved: ResolvedGatewayModel, credential: Provider
   }
 }
 
-function eventObjects(value: unknown) {
-  if (Array.isArray(value)) return value.flatMap((entry) => objectValue(entry) ? [entry as Record<string, unknown>] : [])
-  return objectValue(value) ? [value as Record<string, unknown>] : []
-}
-
-function encodeSse(value: Record<string, unknown>, client: Protocol) {
-  const data = JSON.stringify(value)
-  const eventType = typeof value.type === "string" ? value.type : undefined
-  if (client === "openai-chat") return `data: ${data}\n\n`
-  if (client === "openai-responses") return `${eventType ? `event: ${eventType}\n` : ""}data: ${data}\n\n`
-  return `${eventType ? `event: ${eventType}\n` : ""}data: ${data}\n\n`
-}
-
-type ParsedSseEvent = { event: string; data: string }
-
-function findSseSeparator(buffer: string) {
-  let previousStart = -1
-  let previousEnd = -1
-  for (let index = 0; index < buffer.length;) {
-    const character = buffer[index]
-    let end = index
-    if (character === "\r") {
-      // Hold a trailing CR until the next chunk establishes CR vs CRLF.
-      if (index + 1 === buffer.length) return undefined
-      end = buffer[index + 1] === "\n" ? index + 2 : index + 1
-    } else if (character === "\n") end = index + 1
-    else {
-      previousStart = -1
-      previousEnd = -1
-      index += 1
-      continue
-    }
-    if (previousEnd === index) return { start: previousStart, end }
-    previousStart = index
-    previousEnd = end
-    index = end
-  }
-  return undefined
-}
-
-function takeSseEvent(buffer: string): { consumed: boolean; event?: ParsedSseEvent; frame?: string; rest: string } {
-  const separator = findSseSeparator(buffer)
-  if (!separator) return { consumed: false, rest: buffer }
-  const raw = buffer.slice(0, separator.start)
-  const rest = buffer.slice(separator.end)
-  const frame = buffer.slice(0, separator.end)
-  let event = ""
-  const data: string[] = []
-  for (const line of raw.split(/\r\n|\r|\n/)) {
-    if (!line || line.startsWith(":")) continue
-    if (line.startsWith("event:")) event = line.slice(6).trim()
-    else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""))
-  }
-  return { consumed: true, event: data.length ? { event, data: data.join("\n") } : undefined, frame, rest }
-}
-
-function drainSseFrames(buffer: string, consume: (event: ParsedSseEvent) => void) {
-  let rest = buffer
-  while (true) {
-    const next = takeSseEvent(rest)
-    if (!next.consumed) return next.rest
-    rest = next.rest
-    if (next.event) consume(next.event)
-  }
-}
-
 function observeCodexResponseIds(source: ReadableStream<Uint8Array>, abort: AbortController, capture: CodexReplayCapture) {
   const reader = source.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ""
-  const observeEvent = (event: ParsedSseEvent | undefined) => {
-    if (!event || event.data.trim() === "[DONE]") return
-    try {
-      const payload = objectValue(JSON.parse(event.data))
-      if (!payload) return
-      const item = objectValue(payload.item)
-      if (typeof item?.id === "string") rememberCodexItem(capture, item.id)
-      const response = objectValue(payload.response)
-      if (["response.completed", "response.failed", "response.incomplete", "response.cancelled", "response.canceled", "error"].includes(String(payload.type)) || ["completed", "failed", "incomplete", "cancelled", "canceled"].includes(String(response?.status))) {
-        rememberCodexResponse(capture, response || payload)
-      }
-    } catch {}
-  }
+  const observer = createSseDecoder(event => {
+    const { itemId, response } = codexStreamReferences(event)
+    if (itemId) rememberCodexItem(capture, itemId)
+    if (response) rememberCodexResponse(capture, response)
+  })
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const next = await reader.read()
         if (next.done) {
-          buffer += decoder.decode()
-          if (buffer) drainSseFrames(`${buffer}\n\n`, observeEvent)
+          observer.finish()
           controller.close()
           return
         }
-        buffer += decoder.decode(next.value, { stream: true })
-        buffer = drainSseFrames(buffer, observeEvent)
+        observer.write(next.value)
         controller.enqueue(next.value)
       } catch (error) {
-        controller.error(error)
-      }
-    },
-    async cancel(reason) {
-      abort.abort(reason)
-      await reader.cancel(reason).catch(() => undefined)
-    },
-  })
-}
-
-function convertEvent(event: ParsedSseEvent, converter: RosettaRoundTrip, client: Protocol, includeChatStreamUsage: boolean) {
-  if (event.data.trim() === "[DONE]") return { output: [], terminal: true }
-  let parsed: Record<string, unknown>
-  try {
-    const value = objectValue(JSON.parse(event.data))
-    if (!value) throw new Error()
-    parsed = value
-  } catch {
-    throw new Error("The provider returned an invalid event during protocol conversion.")
-  }
-  const response = objectValue(parsed.response)
-  const failed = event.event.trim().toLowerCase() === "error" || ["error", "response.failed", "response.cancelled", "response.canceled"].includes(String(parsed.type)) || ["failed", "cancelled", "canceled"].includes(String(response?.status))
-  if (failed) {
-    const error = makeClientError(client, upstreamErrorDetails(parsed))
-    const value = client === "openai-chat" ? error : { type: "error", ...error }
-    return { output: [new TextEncoder().encode(encodeSse(value, client))], terminal: true, failed: true }
-  }
-  const convert = converter.convertStreamEvent || converter.convertStreamChunk
-  if (!convert) throw new Error("The converter does not support streaming responses.")
-  const converted = convert.call(converter, parsed)
-  const output = eventObjects(converted).filter((value) => client !== "openai-chat" || includeChatStreamUsage || !Array.isArray(value.choices) || value.choices.length > 0 || !Object.hasOwn(value, "usage"))
-  return {
-    output: output.map((value) => new TextEncoder().encode(encodeSse(value, client))),
-    terminal: isTerminalStreamEvent(event.event, parsed),
-    failed: false,
-  }
-}
-
-function convertStreamBody(source: ReadableStream<Uint8Array>, converter: RosettaRoundTrip, client: Protocol, abort: AbortController, includeChatStreamUsage: boolean) {
-  const reader = source.getReader()
-  const decoder = new TextDecoder()
-  const queue: Uint8Array[] = []
-  let buffer = ""
-  let ended = false
-  let terminalEventSeen = false
-  let failedEventSeen = false
-  const finalize = () => {
-    if (terminalEventSeen) {
-      if (!failedEventSeen) {
-        const final = converter.flushTerminalEvents?.() ?? converter.finalizeStream?.()
-        queue.push(...eventObjects(final).map((value) => new TextEncoder().encode(encodeSse(value, client))))
-      }
-      if (client === "openai-chat") queue.push(new TextEncoder().encode("data: [DONE]\n\n"))
-    }
-  }
-  const readEvents = async () => {
-    while (!queue.length && !ended) {
-      const next = await reader.read()
-      if (next.done) {
-        ended = true
-        buffer += decoder.decode()
-        if (buffer) buffer = drainSseFrames(`${buffer}\n\n`, consumeEvent)
-        finalize()
-        break
-      }
-      buffer += decoder.decode(next.value, { stream: true })
-      buffer = drainSseFrames(buffer, consumeEvent)
-    }
-  }
-  const consumeEvent = (event: ParsedSseEvent) => {
-    const converted = convertEvent(event, converter, client, includeChatStreamUsage)
-    terminalEventSeen ||= converted.terminal
-    failedEventSeen ||= converted.failed === true
-    queue.push(...converted.output)
-  }
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        await readEvents()
-        const value = queue.shift()
-        if (value) controller.enqueue(value)
-        else if (ended) controller.close()
-      } catch (error) {
-        abort.abort(error)
-        await reader.cancel(error).catch(() => undefined)
         controller.error(error)
       }
     },
@@ -894,104 +471,15 @@ function providerBodyLifetime(source: ReadableStream<Uint8Array>, abort: AbortCo
   })
 }
 
-function chatUsageOnly(event: ParsedSseEvent | undefined) {
-  if (!event || event.data.trim() === "[DONE]") return false
-  try {
-    const value = objectValue(JSON.parse(event.data))
-    return Boolean(value && Array.isArray(value.choices) && value.choices.length === 0 && Object.hasOwn(value, "usage"))
-  } catch {
-    return false
-  }
-}
-
-function filterUnrequestedChatUsage(source: ReadableStream<Uint8Array>, abort: AbortController) {
-  const reader = source.getReader()
-  const decoder = new TextDecoder()
-  const encoder = new TextEncoder()
-  const queue: Uint8Array[] = []
-  let buffer = ""
-  let ended = false
-  const drain = () => {
-    while (true) {
-      const next = takeSseEvent(buffer)
-      if (!next.consumed) { buffer = next.rest; return }
-      buffer = next.rest
-      if (next.frame && !chatUsageOnly(next.event)) queue.push(encoder.encode(next.frame))
-    }
-  }
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        while (!queue.length && !ended) {
-          const next = await reader.read()
-          if (next.done) {
-            ended = true
-            buffer += decoder.decode()
-            if (buffer) {
-              const final = takeSseEvent(`${buffer}\n\n`)
-              if (!chatUsageOnly(final.event)) queue.push(encoder.encode(buffer))
-              buffer = ""
-            }
-            break
-          }
-          buffer += decoder.decode(next.value, { stream: true })
-          drain()
-        }
-        const value = queue.shift()
-        if (value) controller.enqueue(value)
-        else if (ended) controller.close()
-      } catch (error) {
-        abort.abort(error)
-        await reader.cancel(error).catch(() => undefined)
-        controller.error(error)
-      }
-    },
-    async cancel(reason) {
-      abort.abort(reason)
-      await reader.cancel(reason).catch(() => undefined)
-    },
-  })
-}
-
-function upstreamErrorDetails(value: unknown) {
-  const record = objectValue(value)
-  const nested = objectValue(record?.error)
-  const source = nested || record
-  const sourceType = typeof source?.type === "string" && source.type !== "error" ? source.type : undefined
-  const rootType = typeof record?.type === "string" && record.type !== "error" ? record.type : undefined
-  const type = sourceType || rootType || (typeof source?.code === "string" ? source.code : undefined)
-  const code = typeof source?.code === "string" ? source.code : typeof record?.code === "string" ? record.code : undefined
-  const message = typeof source?.message === "string" ? source.message : typeof record?.message === "string" ? record.message : "The provider returned an error."
-  return { message, type, code }
-}
-
-function makeClientError(protocol: Protocol, details: ReturnType<typeof upstreamErrorDetails>) {
-  if (protocol === "anthropic-messages") return {
-    type: "error",
-    ...(details.code ? { code: details.code } : {}),
-    error: { type: details.type || "api_error", ...(details.code ? { code: details.code } : {}), message: details.message },
-  }
-  if (protocol === "openai-responses") return { error: { type: details.type || "server_error", ...(details.code ? { code: details.code } : {}), message: details.message } }
-  return { error: { type: details.type || "upstream_error", ...(details.code ? { code: details.code } : {}), message: details.message } }
-}
-
-function nativeUsage(body: Uint8Array, protocol: Protocol, contentType: string | null): UsageMetrics | undefined {
-  if (!contentType?.toLowerCase().includes("json")) return undefined
-  try {
-    const payload = objectValue(JSON.parse(new TextDecoder().decode(body)))
-    if (!payload) return undefined
-    return extractUsageMetrics(payload, protocol === "anthropic-messages" ? "anthropic" : "openai")
-  } catch { return undefined }
-}
-
-async function makeUpstreamResponse(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey | undefined, body: Uint8Array, abort: AbortController, caller?: GatewayCaller, retry?: GatewayRetry, target?: string) {
+async function makeUpstreamResponse(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey | undefined, prepared: PreparedProviderRequest, abort: AbortController, caller?: GatewayCaller, retry?: GatewayRetry, target?: string) {
   const upstream = resolved.upstream!
+  const body = prepared.body
   const headers = upstreamHeaders(request, upstream.headers, credential, upstream.authType, upstream.protocol)
   const signal = request.signal ? AbortSignal.any([request.signal, abort.signal]) : abort.signal
   if (upstream.codex) {
     if (!credential) throw new Error("No enabled Codex credentials are available.")
     const loadSession = () => codexSession(resolved, credential)
-    const { transport, sessionState, capture, cacheSession } = codexReplayTransport(request, resolved, credential, body, caller, loadSession)
+    const { transport, sessionState, capture, cacheSession } = codexReplayTransport(request, resolved, credential, prepared, caller, loadSession)
     if (cacheSession && !headers.get("session-id")) headers.set("session-id", cacheSession)
     if (retry && target) codexRetrySignals.set(signal, { retry, target })
     const send = () => transport.request(`/v1/responses${new URL(request.url).search}`, { method: "POST", headers, body: Buffer.from(body), signal, cache: "no-store" })
@@ -1027,30 +515,33 @@ export interface GatewayUpstreamResponse {
   probe?: { key: string; memberKeys: string[]; isAdmissible?: () => boolean }
 }
 
-type ProviderFailure = { status: number; statusText: string; headers: Headers; body: Uint8Array }
+type FailureObserver = (status: number, usage?: UsageMetrics) => void
+type ProviderFailure = ReturnType<typeof providerFailure>
+
+function providerFailure(response: Response, body: Uint8Array, protocol: Protocol, onFailure?: FailureObserver) {
+  const { payload, usage } = parseProviderResponse(body, serviceTierProfile(protocol))
+  onFailure?.(response.status, usage)
+  return { status: response.status, statusText: response.statusText, headers: providerResponseHeaders(response.headers), body, payload, usage }
+}
 
 function responseFromProviderFailure(failure: ProviderFailure, clientProtocol: Protocol, upstreamProtocol: Protocol, terminal = false): GatewayUpstreamResponse {
+  const { payload, usage } = failure
   const responseHeadersForFailure = responseHeaders(failure.headers)
   if (classifyUpstreamFailure(failure.status, failure.body) === "quota") responseHeadersForFailure.set("x-rawroute-quota-failure", "1")
   if (terminal) responseHeadersForFailure.set("x-rawroute-combo-terminal", "1")
   if (clientProtocol === upstreamProtocol) {
-    return { response: new Response(Buffer.from(failure.body), { status: failure.status, statusText: failure.statusText, headers: responseHeadersForFailure }) }
+    return { usage, response: new Response(Buffer.from(failure.body), { status: failure.status, statusText: failure.statusText, headers: responseHeadersForFailure }) }
   }
-  let payload: unknown
-  try { payload = JSON.parse(new TextDecoder().decode(failure.body)) } catch { payload = undefined }
   const headers = responseHeadersForFailure
   headers.set("content-type", "application/json")
   headers.delete("content-length")
-  return { response: Response.json(makeClientError(clientProtocol, upstreamErrorDetails(payload)), { status: failure.status, statusText: failure.statusText, headers }) }
+  return { usage, response: Response.json(makeClientError(clientProtocol, upstreamErrorDetails(payload)), { status: failure.status, statusText: failure.statusText, headers }) }
 }
 
-function responseReferencesForOrdinaryRequest(body: Uint8Array, clientProtocol: Protocol, resolved: ResolvedGatewayModel, caller: GatewayCaller | undefined) {
+function responseReferencesForOrdinaryRequest(payload: Record<string, unknown>, clientProtocol: Protocol, resolved: ResolvedGatewayModel, caller: GatewayCaller | undefined) {
   const upstream = resolved.upstream
   if (!caller || clientProtocol !== "openai-responses" || upstream?.protocol !== "openai-responses") return { continuation: false as const }
   const namespace = providerResponseNamespace(resolved, caller)
-  let payload: Record<string, unknown> | undefined
-  try { payload = objectValue(JSON.parse(new TextDecoder().decode(body))) } catch {}
-  if (!payload) return { continuation: false as const, namespace }
   const references = providerResponseReferenceIds(payload)
   if (!references.length) return { continuation: false as const, namespace }
   const credentials = references.map((id) => lookupProviderResponseCredential(namespace, id))
@@ -1087,12 +578,35 @@ function providerConfigurationMatches(provider: Provider, resolved: ResolvedGate
     && promptCacheKey === resolved.promptCacheKey
 }
 
-async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayModel, converted: PreparedProviderRequest, clientProtocol: Protocol, caller?: GatewayCaller, retry?: GatewayRetry, probeKey?: string, onFailure?: (status: number) => void): Promise<GatewayUpstreamResponse> {
+function providerStreamBody(source: ReadableStream<Uint8Array>, prepared: PreparedProviderRequest, clientProtocol: Protocol, abort: AbortController) {
+  if (prepared.converter) return convertStreamBody(source, prepared.converter, clientProtocol, abort, prepared.includeChatStreamUsage, prepared.chatChoiceCount)
+  if (clientProtocol === "openai-chat" && !prepared.includeChatStreamUsage) return filterUnrequestedChatUsage(source, abort)
+  return cancelablePassthrough(source, abort)
+}
+
+function providerJsonResponse(body: Uint8Array, response: Response, prepared: PreparedProviderRequest, protocol: Protocol, capture?: (payload: Record<string, unknown>) => void): GatewayUpstreamResponse {
+  const headers = responseHeaders(response.headers)
+  const init = { status: response.status, statusText: response.statusText, headers }
+  const { payload, usage } = parseProviderResponse(body, serviceTierProfile(protocol))
+  if (payload) capture?.(payload)
+  if (!prepared.converter) return { response: new Response(Buffer.from(body), init), usage }
+  try {
+    const result = convertResponseBody(payload, prepared.converter)
+    headers.set("content-type", "application/json")
+    headers.delete("content-length")
+    return { response: Response.json(result, init), usage }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The provider response could not be converted."
+    return { response: localProviderError(502, "unsupported_protocol_conversion", message, { terminal: true }), usage }
+  }
+}
+
+async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayModel, converted: PreparedProviderRequest, clientProtocol: Protocol, caller?: GatewayCaller, retry?: GatewayRetry, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
   const credentials = eligibleCredentials(resolved).filter((credential): credential is ProviderApiKey => credential !== undefined)
   if (!credentials.length) return { response: localProviderError(503, "provider_credentials_unavailable", "No enabled Codex accounts are available.") }
   let preferred: ReturnType<typeof preferredCodexCredential>
-  try { preferred = preferredCodexCredential(request, converted.body, resolved, caller) }
+  try { preferred = preferredCodexCredential(request, converted.payload, resolved, caller) }
   catch { return { response: continuationConflict() } }
   if (preferred) {
     const selected = credentials.find((credential) => credential.id === preferred!.credentialId)
@@ -1117,7 +631,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     const abort = new AbortController()
     const dispatchesBeforeCredential = retry?.count
     let response: Response
-    try { response = await makeUpstreamResponse(request, resolved, credential, converted.body, abort, caller, retry, target) }
+    try { response = await makeUpstreamResponse(request, resolved, credential, converted, abort, caller, retry, target) }
     catch (error) {
       abort.abort()
       if (request.signal.aborted) throw request.signal.reason
@@ -1130,9 +644,12 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
         continue
       }
       if (error instanceof Error && error.message === "No enabled Codex credentials are available.") {
-        return { response: lastFailure
-          ? noDispatch(responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response)
-          : localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
+        if (lastFailure) {
+          const result = responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol)
+          noDispatch(result.response)
+          return result
+        }
+        return { response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
       }
       return { response: ambiguousProviderFailure() }
     }
@@ -1140,8 +657,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       let body: Uint8Array
       try { body = new Uint8Array(await response.arrayBuffer()) }
       catch { abort.abort(); return { response: ambiguousProviderFailure() } }
-      const failure = { status: response.status, statusText: response.statusText, headers: providerResponseHeaders(response.headers), body }
-      onFailure?.(response.status)
+      const failure = providerFailure(response, body, upstream.protocol, onFailure)
       lastFailure = failure
       if (retry && target) {
         const details = await upstreamFailure(new Response(Buffer.from(body), { headers: failure.headers }))
@@ -1161,13 +677,9 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     if (isEventStream && response.body) {
       const codexCapture = codexResponseCaptures.get(response)
       const [clientBody, accountingBody] = response.body.tee()
-      const streamUsage = collectStreamUsage(accountingBody, upstream.protocol === "anthropic-messages" ? "anthropic" : "openai", converted.chatChoiceCount)
+      const streamUsage = collectStreamUsage(accountingBody, serviceTierProfile(upstream.protocol), converted.chatChoiceCount)
       const observedBody = codexCapture ? observeCodexResponseIds(clientBody, abort, codexCapture) : clientBody
-      const outputBody = converted.converter
-        ? convertStreamBody(observedBody, converted.converter, clientProtocol, abort, converted.includeChatStreamUsage)
-        : clientProtocol === "openai-chat" && upstream.protocol === "openai-chat" && !converted.includeChatStreamUsage
-          ? filterUnrequestedChatUsage(observedBody, abort)
-        : cancelablePassthrough(observedBody, abort)
+      const outputBody = providerStreamBody(observedBody, converted, clientProtocol, abort)
       const headers = responseHeaders(response.headers)
       if (converted.converter || inferredStream) headers.set("content-type", "text/event-stream; charset=utf-8")
       return { response: new Response(outputBody, { status: response.status, statusText: response.statusText, headers }), streamUsage }
@@ -1177,24 +689,8 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     try { upstreamBody = new Uint8Array(await response.arrayBuffer()) }
     catch { abort.abort(); return { response: ambiguousProviderFailure() } }
     const codexCapture = codexResponseCaptures.get(response)
-    if (codexCapture) {
-      try { rememberCodexResponse(codexCapture, JSON.parse(new TextDecoder().decode(upstreamBody)) as unknown) } catch {}
-    }
-    const usage = nativeUsage(upstreamBody, upstream.protocol, response.headers.get("content-type"))
-    if (!converted.converter) return { response: new Response(Buffer.from(upstreamBody), { status: response.status, statusText: response.statusText, headers: responseHeaders(response.headers) }), usage }
-    try {
-      const value = objectValue(JSON.parse(new TextDecoder().decode(upstreamBody)))
-      if (!value) throw new Error("The provider returned a non-JSON response.")
-      const result = objectValue(converted.converter.convertResponse(value))
-      if (!result) throw new Error("The converter did not produce a JSON response.")
-      const headers = responseHeaders(response.headers)
-      headers.set("content-type", "application/json")
-      headers.delete("content-length")
-      return { response: new Response(JSON.stringify(result), { status: response.status, statusText: response.statusText, headers }), usage }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "The provider response could not be converted."
-      return { response: localProviderError(502, "unsupported_protocol_conversion", message, { terminal: true }), usage }
-    }
+    return providerJsonResponse(upstreamBody, response, converted, upstream.protocol,
+      payload => rememberCodexResponse(codexCapture, payload))
   }
   if (skippedByRetry && retry && retry.count === dispatchesBefore) {
     return { response: noDispatch(retry.previousFailure() || localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.")) }
@@ -1204,13 +700,13 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     : { response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
 }
 
-async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatewayModel, prepared: PreparedProviderRequest, clientProtocol: Protocol, caller: GatewayCaller | undefined, scheduler: ProviderCredentialScheduler, retry?: GatewayRetry, probeKey?: string, onFailure?: (status: number) => void): Promise<GatewayUpstreamResponse> {
+async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatewayModel, prepared: PreparedProviderRequest, clientProtocol: Protocol, caller: GatewayCaller | undefined, scheduler: ProviderCredentialScheduler, retry?: GatewayRetry, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
   if (!resolved.providerId) return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.") }
   const body = Buffer.from(prepared.body)
   const url = endpointUrl(upstream.baseUrl, upstream.protocol, new URL(request.url).search)
   const baseHeaders = upstreamHeaders(request, upstream.headers, undefined, upstream.authType, upstream.protocol)
-  const continuation = responseReferencesForOrdinaryRequest(prepared.body, clientProtocol, resolved, caller)
+  const continuation = responseReferencesForOrdinaryRequest(prepared.payload, clientProtocol, resolved, caller)
   if (continuation.error) return { response: continuation.error }
   const namespace = continuation.namespace
   const usesCredentialScheduler = upstream.authType !== "none"
@@ -1219,6 +715,11 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
   const sessionScopeHash = caller ? sessionPromptCacheScope(request.headers, caller.workspaceId, caller.gatewayKeyId) : undefined
   const targetKey = (credential: ProviderApiKey | undefined) => retry?.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId!, resolved.upstreamModel, credential?.id || "__none__")
   let lastFailure: ProviderFailure | undefined
+  const blockedFailure = (failure: ProviderFailure, skipped = false) => {
+    const result = responseFromProviderFailure(failure, clientProtocol, upstream.protocol)
+    if (skipped) noDispatch(result.response)
+    return { kind: "blocked" as const, ...result }
+  }
   let override = probeKey
   const dispatchesAtEntry = retry?.count
   let skippedByRetry = false
@@ -1232,12 +733,12 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
       | { kind: "dispatched"; pending: Promise<Response>; abort: AbortController; credential?: ProviderApiKey; lease?: Extract<ProviderCredentialAdmission, { ok: true }> }
       | { kind: "retry" }
       | { kind: "aborted" }
-      | { kind: "blocked"; response: Response }
+      | { kind: "blocked"; response: Response; usage?: UsageMetrics }
     let dispatch: DispatchResult
     try {
       dispatch = await withProviderCredentialRoutingSnapshot(resolved.providerId, (snapshot): DispatchResult => {
         if (!snapshot.provider || !providerConfigurationMatches(snapshot.provider, resolved)) {
-          if (lastFailure) return { kind: "blocked", response: responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response }
+          if (lastFailure) return blockedFailure(lastFailure)
           return {
             kind: "blocked",
             response: localProviderError(
@@ -1254,13 +755,11 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           : snapshot.apiKeys.filter((key) => key.enabled && key.credentialKind !== "codex-oauth" && key.key.trim())
         if (!credentials.length) {
           if (continuation.continuation) return { kind: "blocked", response: continuationUnavailable() }
-          if (lastFailure) return { kind: "blocked", response: responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response }
+          if (lastFailure) return blockedFailure(lastFailure)
           return { kind: "blocked", response: localProviderError(503, "provider_credentials_unavailable", "No enabled provider credentials are available.") }
         }
         if (upstream.authType === "none" && attemptedCredentialIds.has("__none__")) {
-          return { kind: "blocked", response: lastFailure
-            ? responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response
-            : localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
+          return lastFailure ? blockedFailure(lastFailure) : { kind: "blocked", response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
         }
 
         if (continuation.credential) {
@@ -1285,7 +784,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           }
         }
         if (upstream.authType === "none" && attemptedCredentialIds.has("__none__")) {
-          return { kind: "blocked", response: lastFailure ? responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response : localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
+          return lastFailure ? blockedFailure(lastFailure) : { kind: "blocked", response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
         }
 
         let credential: ProviderApiKey | undefined
@@ -1324,7 +823,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
               return !attemptedCredentialIds.has(candidate?.id || "__none__") && retry.canDispatch(key)
             })
             if (lastFailure && !continuation.continuation) {
-              return { kind: "blocked", response: noDispatch(responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response) }
+              return blockedFailure(lastFailure, true)
             }
             if (hasAlternative && !continuation.continuation && admission.reason !== "no_eligible_credentials" && admission.reason !== "required_credential_unavailable") {
               return { kind: "blocked", response: noDispatch(providerAdmissionFailure(admission)) }
@@ -1338,9 +837,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
             ? !attemptedCredentialIds.has("__none__")
             : !attemptedCredentialIds.has(candidate.id))
           if (!credential && upstream.authType !== "none") {
-            return { kind: "blocked", response: lastFailure
-              ? responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response
-              : localProviderError(503, "provider_credentials_unavailable", "No enabled provider credentials are available.") }
+            return lastFailure ? blockedFailure(lastFailure) : { kind: "blocked", response: localProviderError(503, "provider_credentials_unavailable", "No enabled provider credentials are available.") }
           }
         }
 
@@ -1349,7 +846,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           if (!resolvedCredential || credentialFingerprint(resolvedCredential) !== credentialFingerprint(credential)) {
             lease?.cancelBeforeDispatch()
             if (continuation.continuation) return { kind: "blocked", response: continuationUnavailable() }
-            if (lastFailure) return { kind: "blocked", response: responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response }
+            if (lastFailure) return blockedFailure(lastFailure)
             return { kind: "blocked", response: localProviderError(503, "provider_configuration_changed", "Provider credentials changed during request preparation. Retry the request.") }
           }
         }
@@ -1388,14 +885,16 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         }
       })
     } catch {
-      return { response: lastFailure && !continuation.continuation
-        ? noDispatch(responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol).response)
-        : localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.", { terminal: continuation.continuation }) }
+      if (lastFailure && !continuation.continuation) {
+        const { response, usage } = blockedFailure(lastFailure, true)
+        return { response, usage }
+      }
+      return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.", { terminal: continuation.continuation }) }
     }
     if (dispatch.kind === "blocked") {
       if (retry && retry.count === dispatchesAtEntry && skippedByRetry) recordLog("gateway.retry.stopped", { reason: "no_retryable_targets" })
       const response = retry && retry.count === dispatchesAtEntry ? skippedFailure || retry.previousFailure() || dispatch.response : dispatch.response
-      return { response: retry && retry.count === dispatchesAtEntry && (skippedByRetry || dispatch.response.headers.get("x-rawroute-no-dispatch") === "1") ? noDispatch(response) : response }
+      return { usage: dispatch.usage, response: retry && retry.count === dispatchesAtEntry && (skippedByRetry || dispatch.response.headers.get("x-rawroute-no-dispatch") === "1") ? noDispatch(response) : response }
     }
     if (dispatch.kind === "aborted") throw request.signal.reason
     if (dispatch.kind === "retry") continue
@@ -1414,8 +913,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
       try { responseBody = new Uint8Array(await response.arrayBuffer()) }
       catch { abort.abort(); lease?.release(); return { response: ambiguousProviderFailure() } }
       lease?.release()
-      const failure = { status: response.status, statusText: response.statusText, headers: providerResponseHeaders(response.headers), body: responseBody }
-      onFailure?.(response.status)
+      const failure = providerFailure(response, responseBody, upstream.protocol, onFailure)
       lastFailure = failure
       const key = targetKey(credential)
       if (retry && key) {
@@ -1446,12 +944,8 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           : undefined
         const lifetimeBody = providerBodyLifetime(response.body, abort, lease, observer)
         const [clientBody, accountingBody] = lifetimeBody.tee()
-        const streamUsage = collectStreamUsage(accountingBody, upstream.protocol === "anthropic-messages" ? "anthropic" : "openai", prepared.chatChoiceCount)
-        const outputBody = prepared.converter
-          ? convertStreamBody(clientBody, prepared.converter, clientProtocol, abort, prepared.includeChatStreamUsage)
-          : clientProtocol === "openai-chat" && upstream.protocol === "openai-chat" && !prepared.includeChatStreamUsage
-            ? filterUnrequestedChatUsage(clientBody, abort)
-            : cancelablePassthrough(clientBody, abort)
+        const streamUsage = collectStreamUsage(accountingBody, serviceTierProfile(upstream.protocol), prepared.chatChoiceCount)
+        const outputBody = providerStreamBody(clientBody, prepared, clientProtocol, abort)
         const headers = responseHeaders(response.headers)
         if (prepared.converter) headers.set("content-type", "text/event-stream; charset=utf-8")
         return { response: new Response(outputBody, { status: response.status, statusText: response.statusText, headers }), streamUsage }
@@ -1464,24 +958,11 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
 
     try {
       const responseBody = new Uint8Array(await response.arrayBuffer())
-      if (responseCaptureEnabled && response.headers.get("content-type")?.toLowerCase().includes("json")) {
-        try { rememberProviderResponseValue(namespace!, { credentialId: credential?.id || null, ...(credential ? { keyFingerprint: credentialFingerprint(credential) } : {}) }, JSON.parse(new TextDecoder().decode(responseBody)), true) } catch {}
-      }
-      const usage = nativeUsage(responseBody, upstream.protocol, response.headers.get("content-type"))
-      if (!prepared.converter) return { response: new Response(Buffer.from(responseBody), { status: response.status, statusText: response.statusText, headers: responseHeaders(response.headers) }), usage }
-      try {
-        const value = objectValue(JSON.parse(new TextDecoder().decode(responseBody)))
-        if (!value) throw new Error("The provider returned a non-JSON response.")
-        const result = objectValue(prepared.converter.convertResponse(value))
-        if (!result) throw new Error("The converter did not produce a JSON response.")
-        const headers = responseHeaders(response.headers)
-        headers.set("content-type", "application/json")
-        headers.delete("content-length")
-        return { response: new Response(JSON.stringify(result), { status: response.status, statusText: response.statusText, headers }), usage }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "The provider response could not be converted."
-        return { response: localProviderError(502, "unsupported_protocol_conversion", message, { terminal: true }), usage }
-      }
+      return providerJsonResponse(responseBody, response, prepared, upstream.protocol, payload => {
+        if (responseCaptureEnabled) rememberProviderResponseValue(namespace!, {
+          credentialId: credential?.id || null, ...(credential ? { keyFingerprint: credentialFingerprint(credential) } : {}),
+        }, payload, true)
+      })
     } catch {
       abort.abort()
       return { response: ambiguousProviderFailure() }
@@ -1501,7 +982,7 @@ export async function proxyToProvider(
   scheduler: ProviderCredentialScheduler = providerCredentialScheduler,
   retry?: GatewayRetry,
   probeKey?: string,
-  onFailure?: (status: number) => void,
+  onFailure?: FailureObserver,
 ): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream
   if (!upstream) return { response: Response.json({ error: { message: "Provider configuration is unavailable." } }, { status: 503 }) }

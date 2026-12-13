@@ -1,3 +1,4 @@
+import { codexCacheHint, codexPromptCacheKey, codexSessionHint, withPromptCacheKey } from "@zenmux/rosetta-ai/rawroute"
 import { createHash } from "node:crypto"
 
 function identity(headers: Headers, names: string[]) {
@@ -17,35 +18,21 @@ export function sessionPromptCacheScope(headers: Headers, workspaceId: string, g
 }
 
 export function withSessionPromptCacheKey(payload: Record<string, unknown>, headers: Headers, workspaceId: string, gatewayKeyId: string) {
-  // Explicit client/provider policy wins, including invalid values for upstream validation.
-  if (Object.hasOwn(payload, "prompt_cache_key")) return payload
-  const key = sessionPromptCacheScope(headers, workspaceId, gatewayKeyId)
-  return key ? { ...payload, prompt_cache_key: key } : payload
+  return withPromptCacheKey(payload, sessionPromptCacheScope(headers, workspaceId, gatewayKeyId))
 }
 
 // Codex routes prefix-cache lookups by Session-Id. A shared opening message
 // is only a routing hint and must never grant access to replay state.
-export function codexCacheSession(payload: Record<string, unknown>, headers: Headers, workspaceId: string, gatewayKeyId: string) {
-  const key = payload.prompt_cache_key
-  if (typeof key === "string" && /^[\x21-\x7e]{1,512}$/.test(key)) return key
+export function codexCacheSession(payload: Record<string, unknown>, headers: Headers, workspaceId: string, gatewayKeyId: string, sessionHint?: string) {
+  const key = codexPromptCacheKey(payload)
+  if (key) return key
   const session = sessionPromptCacheScope(headers, workspaceId, gatewayKeyId)
   if (session) return session
 
-  const metadata = payload.metadata as Record<string, unknown> | undefined
-  const user = metadata?.user_id
-  const claudeSession = typeof user === "string" ? user.match(/_session_([\w-]+)$/)?.[1] : undefined
-  const id = [
-    headers.get("x-claude-code-session-id"), payload.session_id, payload.conversation_id,
-    metadata?.session_id, metadata?.conversation_id, claudeSession,
-  ]
-    .find((value): value is string => typeof value === "string" && !!value.trim() && value.length <= 512)
+  const id = identity(headers, ["x-claude-code-session-id"]) || sessionHint || codexSessionHint(payload)
   const hash = createHash("sha256").update(JSON.stringify(["rawroute:codex-cache:v1", workspaceId, gatewayKeyId]))
   if (id) return hash.update(JSON.stringify(["session", id.trim()])).digest("hex")
 
-  const input = payload.input
-  const content = typeof input === "string" ? input : Array.isArray(input) ? input.find(item => item?.role === "user")?.content : undefined
-  const root = typeof content === "string" ? content : Array.isArray(content) ? content.find(part => typeof part?.text === "string")?.text : undefined
-  if (!root) return undefined
-  const instructions = typeof payload.instructions === "string" ? payload.instructions.slice(0, 50) : ""
-  return hash.update(JSON.stringify(["user", instructions, root])).digest("hex")
+  const hint = codexCacheHint(payload)
+  return hint ? hash.update(JSON.stringify(hint)).digest("hex") : undefined
 }

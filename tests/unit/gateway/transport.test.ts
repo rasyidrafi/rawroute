@@ -340,7 +340,7 @@ test("converts upstream stream errors to the requested client protocol", async (
   const text = await result.response.text()
   expect(text).toContain('"message":"provider busy"')
   expect(text).toContain('"type":"rate_limit_error"')
-  expect(text).toContain("data: [DONE]")
+  expect(text).not.toContain("data: [DONE]")
   await expect(result.streamUsage).resolves.toMatchObject({ terminalEventSeen: true, completedNormally: false })
 })
 

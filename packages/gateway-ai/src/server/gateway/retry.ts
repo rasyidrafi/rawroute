@@ -1,3 +1,5 @@
+import { providerFailureKind } from "@zenmux/rosetta-ai/rawroute"
+
 const MAX_DISPATCHES = 24
 const BACKOFF_MS = [500, 1_000, 2_000, 4_000] as const
 const CONCURRENCY_POLL_MS = [250, 500, 1_000] as const
@@ -22,59 +24,7 @@ export function classifyUpstreamFailure(status: number, body: Uint8Array | strin
   if (status < 400 || status > 599) return "non-retryable"
 
   const fallback = status === 400 || status === 422 ? "non-retryable" : "retryable"
-  if (typeof body === "string" ? body.length > 8_192 : body.byteLength > 8_192) return fallback
-  const text = typeof body === "string" ? body : new TextDecoder().decode(body)
-  let payload: unknown
-  try { payload = JSON.parse(text) as unknown }
-  catch { payload = text }
-
-  const quotaCodes = new Set([
-    "payment_required",
-    "credit_balance_exhausted",
-    "organization_spend_limit_exceeded",
-    "project_spend_limit_exceeded",
-    "organization_usage_limit_exceeded",
-    "enforced_spend_limit_reached",
-    "insufficient_quota",
-    "quota_exceeded",
-    "usage_limit_reached",
-    "billing_hard_limit_reached",
-    "credit_balance_too_low",
-    "billing_not_active",
-  ])
-  const quotaMessages = [
-    "payment required",
-    "insufficient quota",
-    "quota exhausted",
-    "quota has been exhausted",
-    "quota is exhausted",
-    "quota is depleted",
-    "exceeded your current quota",
-    "billing hard limit reached",
-    "billing hard limit has been reached",
-    "credit balance too low",
-    "credit balance is too low",
-    "out of credits",
-  ]
-  const inspect = (value: unknown, depth: number): UpstreamFailureClass | undefined => {
-    if (depth > 5 || !value) return
-    if (typeof value === "string") {
-      const message = value.toLowerCase()
-      if (quotaMessages.some(phrase => message.includes(phrase)) || /(?:^|[.!?]\s)(?:your )?usage limit reached(?:[.!?]|$)/.test(message)) return "quota"
-      return
-    }
-    if (typeof value !== "object" || Array.isArray(value)) return
-    const record = value as Record<string, unknown>
-    for (const field of ["code", "error_code", "type"]) {
-      const raw = record[field]
-      if (typeof raw !== "string") continue
-      const code = raw.trim().toLowerCase().replaceAll(/[-:]/g, "_")
-      if (quotaCodes.has(code)) return "quota"
-      if (["invalid_api_key", "authentication_error", "invalid_token"].includes(code)) return "credential"
-    }
-    return inspect(record.message, depth + 1) || inspect(record.error, depth + 1) || inspect(record.details, depth + 1) || inspect(record.detail, depth + 1)
-  }
-  return inspect(payload, 0) || fallback
+  return providerFailureKind(body) || fallback
 }
 
 /** Request-local retry and admission pacing. */

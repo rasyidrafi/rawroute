@@ -2,6 +2,9 @@
 dist
 node_modules
 **/node_modules
+**/.git
+vendor/rosetta-ai/.npmrc
+vendor/rosetta-ai/src/**/__tests__
 **/dist
 **/*.tsbuildinfo
 old-uage

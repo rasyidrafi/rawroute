@@ -1,37 +1,12 @@
-import type { PricingServiceTier, Protocol } from "./domain"
+import type { PricingServiceTier } from "./domain"
+import { normalizeServiceTier } from "@zenmux/rosetta-ai/rawroute/policy"
 
-export type ServiceTierProfile = "openai" | "anthropic"
+export { normalizeServiceTier, requestServiceTier, serviceTierProfile, type ServiceTierProfile } from "@zenmux/rosetta-ai/rawroute/policy"
+
 export type ServiceTierContext = { protocolConverted?: boolean; requestedServiceTier?: string; sentServiceTier?: string; effectiveServiceTier?: string }
-
-/** Keep provider tier identifiers, not UI mode names, as the accounting key. */
-export function normalizeServiceTier(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined
-  const tier = value.trim().toLowerCase()
-  return /^[a-z][a-z0-9_-]{0,63}$/.test(tier) ? tier : undefined
-}
 
 export function serviceTierLabel(tier: string) {
   return ({ default: "Standard", standard: "Standard", priority: "Fast (OpenAI)", fast: "Fast (Anthropic)", ultrafast: "Ultrafast", flex: "Flex", auto: "Auto" } as Record<string, string>)[tier] || tier
-}
-
-export function serviceTierProfile(protocol: Protocol): ServiceTierProfile {
-  return protocol === "anthropic-messages" ? "anthropic" : "openai"
-}
-
-export function requestServiceTier(payload: Record<string, unknown>, profile: ServiceTierProfile) {
-  const tier = normalizeServiceTier(profile === "anthropic" ? payload.speed : payload.service_tier)
-  if (profile === "openai" && tier === "fast") return "priority"
-  return tier === "standard" ? "default" : tier
-}
-
-export function applyServiceTierOverride(payload: Record<string, unknown>, tier: string | undefined, protocol: Protocol) {
-  const next = { ...payload }
-  if (!tier) return next
-  delete next.service_tier
-  delete next.speed
-  if (protocol === "anthropic-messages") next.speed = tier
-  else next.service_tier = tier === "fast" ? "priority" : tier
-  return next
 }
 
 /** A Standard response does not cancel an explicit non-Standard request to the provider. */

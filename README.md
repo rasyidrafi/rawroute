@@ -136,9 +136,11 @@ conditional sharing. Existing grants remain unconditional.
 
 ## Develop and verify
 
-Install Bun 1.4.2:
+Use Bun 1.4.2 and initialize the pinned Rosetta fork before installing dependencies.
+The gateway and Docker build consume its local TypeScript package directly.
 
 ```sh
+git submodule update --init --recursive
 bun install --frozen-lockfile
 bun run dev
 ```

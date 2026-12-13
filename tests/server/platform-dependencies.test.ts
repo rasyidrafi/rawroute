@@ -14,6 +14,7 @@ test.each([
   ["packages/gateway-tools/src/server/runtime.ts", 'void import("@rawroute/gateway-ai/server")', /Undeclared/],
   ["packages/gateway-storage/src/server/security.ts", 'void import("@rawroute/gateway-ai/server")', /Undeclared/],
   ["packages/gateway-ai/src/contracts/pages.ts", 'type Secret = import("../server/store")', /server-only/],
+  ["packages/gateway-ai/src/contracts/pages.ts", 'export * from "@zenmux/rosetta-ai/rawroute"', /server-only external/],
   ["packages/platform/src/web/api.ts", 'export * from "../server/runtime"', /server-only/],
   ["packages/observability/src/contracts/timezone.ts", 'void process.env.SESSION_SECRET', /Server-only global/],
   ["packages/observability/src/contracts/timezone.ts", 'export * from "node:crypto"', /server-only external/],
@@ -42,6 +43,13 @@ test("actual-output graph guard follows lazy/shared chunks and rejects server in
     },
   }
   expect(assertBrowserBuildGraph(meta).chunks).toBe(2)
+  for (const root of ["packages/gateway-ai/node_modules/@zenmux/rosetta-ai", "vendor/rosetta-ai/src"]) {
+    meta.outputs["./lazy.js"]!.inputs = { [root + "/rawroute/policy.ts"]: { bytesInOutput: 1 } }
+    expect(assertBrowserBuildGraph(meta).chunks).toBe(2)
+    meta.outputs["./lazy.js"]!.inputs = { [root + "/rawroute/request.ts"]: { bytesInOutput: 1 } }
+    expect(() => assertBrowserBuildGraph(meta)).toThrow(/server-side protocol converter/)
+  }
+  meta.outputs["./lazy.js"]!.inputs = {}
   meta.outputs["./lazy.js"]!.inputs["packages/gateway-ai/src/server/store.ts"] = { bytesInOutput: 1 }
   expect(() => assertBrowserBuildGraph(meta)).toThrow(/server\/private source/)
   meta.outputs["./lazy.js"]!.inputs = {}

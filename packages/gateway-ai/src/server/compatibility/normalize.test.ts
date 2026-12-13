@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { normalizeModelCompatibility, parseModelCompatibility } from "./normalize"
+import { normalizeModelCompatibility, parseModelCompatibility } from "@zenmux/rosetta-ai/rawroute"
 
 const target = {
   baseUrl: "https://CCS.HALOTEC.MY.ID:443/custom/v1/responses",

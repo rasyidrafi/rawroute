@@ -599,3 +599,31 @@ test("unavailable probe is checked after member reservation release", async () =
     expect(check).toHaveBeenCalledTimes(1)
   } finally { check.mockRestore(); release.mockRestore() }
 })
+
+for (const drain of [true, false]) test((drain ? "drain" : "abort") + " between credentials preserves the last real failure and native counters", async () => {
+  const model = await runInWorkspace(workspace, async () => {
+    const first = await makeModel("interrupted")
+    await upsertProviderApiKey(first.provider.id, { name: "b", key: "b", enabled: true })
+    return first.modelId
+  })
+  const controller = new AbortController()
+  let draining: Promise<void> | undefined
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls++
+    if (drain) draining = drainGatewayExecutions()
+    else controller.abort()
+    return Response.json({ error: { code: "rate_limit_exceeded" }, usage: { prompt_tokens: 12, completion_tokens: 3 } },
+      { status: 429, headers: { "retry-after": "600" } })
+  }) as unknown as typeof fetch
+  const before = new Set((await runInWorkspace(workspace, () => listUsageEvents())).map(event => event.id))
+  const response = invoke(model, false, controller.signal)
+  if (drain) {
+    expect((await response).status).toBe(503)
+    await draining
+  } else await expect(response).rejects.toBeDefined()
+  expect(calls).toBe(1)
+  const events = (await runInWorkspace(workspace, () => listUsageEvents())).filter(event => !before.has(event.id))
+  expect(events).toHaveLength(1)
+  expect(events[0]).toMatchObject({ status: 429, inputTokens: 12, outputTokens: 3, attemptIndex: 0, requestFinal: true })
+})

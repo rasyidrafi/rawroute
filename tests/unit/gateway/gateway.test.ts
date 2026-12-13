@@ -1117,6 +1117,31 @@ function chatUpstreamUsageStream() {
   ].join("")
 }
 
+for (const native of [undefined, { prompt_tokens: 123, completion_tokens: 7, total_tokens: 130 }]) {
+  test(native ? "uses native Chat usage even when JSON is labeled text/plain" : "keeps missing Chat usage eligible for estimated settlement after Messages conversion", async () => {
+    mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol: "openai-chat", authType: "none", headers: {}, enabled: true }])
+    mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "upstream-chat", enabled: true }])
+    const estimatedUsage = { input: 9, output: 5 }
+    mocks.getBudgetRequestState.mockResolvedValueOnce({ estimatedUsage, estimatedCostMicros: 17 })
+    spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => new Response(JSON.stringify({
+      id: "chat-1", object: "chat.completion", created: 1, model: "upstream-chat",
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+      usage: native,
+    }), { headers: { "content-type": native ? "text/plain" : "application/json" } })))
+    const response = await proxyGatewayRequest(new Request("http://gateway/v1/messages", {
+      method: "POST",
+      headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+      body: JSON.stringify({ model: "p/model", max_tokens: 16, messages: [{ role: "user", content: "hello" }] }),
+    }))
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toContain("application/json")
+    expect(await response.json()).toMatchObject({ type: "message", content: [{ type: "text", text: "ok" }] })
+    const event = mocks.createGatewayUsageEvent.mock.calls.at(-1)?.[0]
+    expect(event.metrics).toEqual(native ? { input: 123, output: 7 } : undefined)
+    expect(event).toMatchObject({ estimatedUsage, assumedCostMicros: 17 })
+  })
+}
+
 test("requests upstream Chat usage for settlement without exposing an unsolicited Chat usage chunk", async () => {
   mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol: "openai-chat", authType: "none", headers: {}, enabled: true }])
   mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "upstream-chat", enabled: true }])
@@ -1276,3 +1301,75 @@ test("provider reasoning summaries do not override a resolved model effort or ex
   expect(prepare({ model: "p/a", input: "hello", reasoning: { effort: "high", summary: "detailed" } }).reasoning).toEqual({ effort: "high", summary: "detailed" })
   expect(prepare({ model: "p/a", input: "hello" }).reasoning).toEqual({ summary: "auto" })
 })
+
+test("skips an incompatible combo member before reservation and dispatches all requested Chat choices once", async () => {
+  mocks.listProviders.mockResolvedValue(["openai-responses", "openai-chat"].map((protocol, i) => ({
+    id: String(i), name: protocol, prefix: "p" + i, baseUrl: "https://provider.test/v1", protocol, authType: "none", headers: {}, enabled: true,
+  })))
+  mocks.listModels.mockResolvedValue(["responses", "chat"].map((id, i) => ({
+    id, name: id, providerId: String(i), gatewayModelId: "p" + i + "/" + id, upstreamModel: id, enabled: true,
+  })))
+  mocks.listCombos.mockResolvedValue([{ id: "combo", combo: "choices", name: "Choices", members: [{ modelId: "p0/responses" }, { modelId: "p1/chat" }] }])
+  const response = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
+    method: "POST", headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+    body: JSON.stringify({ model: "choices", n: 2, messages: [{ role: "user", content: "hello" }] }),
+  }))
+  expect(response.status).toBe(200)
+  expect(mocks.reserveBudgetAdmission).toHaveBeenCalledTimes(1)
+  expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+  const sent = JSON.parse(String((globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]?.[1]?.body))
+  expect(sent).toMatchObject({ model: "chat", n: 2 })
+  expect(mocks.createGatewayUsageEvent).toHaveBeenCalledTimes(1)
+  expect(mocks.createGatewayUsageEvent.mock.calls[0]![0]).toMatchObject({ attemptIndex: 0, requestFinal: true })
+})
+
+for (const [path, terminal, payload] of [
+  ["/v1/responses", "response.completed", { input: "hello" }],
+  ["/v1/messages", "message_stop", { max_tokens: 16, messages: [{ role: "user", content: "hello" }] }],
+] as const) {
+  for (const finished of [true, false]) {
+    test(path + " agrees with native accounting at Chat EOF after " + (finished ? "finish_reason" : "usage alone"), async () => {
+      mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol: "openai-chat", authType: "none", headers: {}, enabled: true }])
+      mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "upstream-chat", enabled: true }])
+      const frames = chatUpstreamUsageStream().split("\n\n")
+      const stream = [frames[0], frames[finished ? 1 : 2], ""].join("\n\n")
+      spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => new Response(stream, { headers: { "content-type": "text/event-stream" } })))
+      const response = await proxyGatewayRequest(new Request("http://gateway" + path, {
+        method: "POST", headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+        body: JSON.stringify({ model: "p/model", ...payload, stream: true }),
+      }))
+      const events = (await response.text()).split("\n").filter(line => line === "event: " + terminal)
+      await drainBackgroundTasks()
+      expect(events).toHaveLength(finished ? 1 : 0)
+      expect(mocks.createGatewayUsageEvent.mock.calls.at(-1)?.[0]).toMatchObject({ status: finished ? 200 : 502, requestFinal: true })
+    })
+  }
+}
+
+for (const path of ["/v1/chat/completions", "/v1/messages"]) {
+  test(path + " records native usage for each rejected Chat credential without estimates", async () => {
+    mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true }])
+    mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "upstream-chat", enabled: true }])
+    mocks.listProviderApiKeys.mockResolvedValue(["a", "b"].map((id, index) => ({ id, name: id, providerId: "p", key: id, enabled: true, priority: index, createdAt: "2026-01-01T00:00:00.000Z" })))
+    mocks.getBudgetRequestState.mockResolvedValue({ estimatedUsage: { input: 50, output: 10 }, estimatedCostMicros: 70 })
+    let calls = 0
+    spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => {
+      if (++calls === 1) return Response.json({ error: { code: "rate_limit_exceeded" }, usage: { prompt_tokens: 4, completion_tokens: 1 } }, { status: 429, headers: { "retry-after": "600" } })
+      return Response.json({ error: { message: "invalid request" }, usage: { prompt_tokens: 12, completion_tokens: 3 } }, { status: 400 })
+    }))
+    const response = await proxyGatewayRequest(new Request("http://gateway" + path, {
+      method: "POST", headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+      body: JSON.stringify({ model: "p/model", max_tokens: 16, messages: [{ role: "user", content: "hello" }] }),
+    }))
+    expect(response.status).toBe(400)
+    expect(calls).toBe(2)
+    const entries = mocks.createGatewayUsageEvent.mock.calls.map(([event]) => event)
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ metrics: { input: 4, output: 1 }, status: 429, attemptIndex: 0, requestFinal: false })
+    expect(entries[1]).toMatchObject({ metrics: { input: 12, output: 3 }, status: 400, attemptIndex: 1, requestFinal: true })
+    for (const event of entries) {
+      expect(event.assumedCostMicros).toBeUndefined()
+      expect(event.estimatedUsage).toBeUndefined()
+    }
+  })
+}

@@ -94,7 +94,7 @@ describe("combo reasoning policies", () => {
     expect(applyReasoningOverride(payload, "high", "openai-chat")).toEqual({ model: "workspace/provider/model", reasoning_effort: "high", output_config: { verbosity: "low" } })
     expect(applyReasoningOverride(payload, "xhigh", "openai-responses")).toEqual({ model: "workspace/provider/model", reasoning: { effort: "xhigh" }, output_config: { verbosity: "low" } })
     expect(applyReasoningOverride(payload, "max", "anthropic-messages")).toEqual({ model: "workspace/provider/model", thinking: { type: "adaptive" }, output_config: { verbosity: "low", effort: "max" } })
-    expect(applyReasoningOverride(payload, "auto", "anthropic-messages")).toEqual({ model: "workspace/provider/model", thinking: { type: "enabled" }, output_config: { verbosity: "low" } })
+    expect(applyReasoningOverride(payload, "auto", "anthropic-messages")).toEqual({ model: "workspace/provider/model", thinking: { type: "adaptive" }, output_config: { verbosity: "low" } })
     expect(applyReasoningOverride(payload, "none", "anthropic-messages")).toEqual({ model: "workspace/provider/model", thinking: { type: "disabled" }, output_config: { verbosity: "low" } })
     expect(applyReasoningOverride({ model: "m", reasoning: { effort: "low", summary: "auto" } }, "high", "openai-responses")).toEqual({ model: "m", reasoning: { summary: "auto", effort: "high" } })
   })

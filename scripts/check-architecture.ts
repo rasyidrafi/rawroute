@@ -129,7 +129,7 @@ export function checkArchitecture(options: { root?: string; overrides?: Map<stri
     browserSeen.add(file)
     if (layer(file) === "server") fail(`Browser reaches server-only module: ${relative(root, file)}`)
     if (globals.get(file)?.length) fail(`Server-only global in browser: ${relative(root, file)} ${globals.get(file)!.join(",")}`)
-    for (const specifier of externals.get(file) ?? []) if (!browserExternal.has(packageName(specifier))) fail(`Browser reaches server-only external: ${specifier}`)
+    for (const specifier of externals.get(file) ?? []) if (specifier !== "@zenmux/rosetta-ai/rawroute/policy" && !browserExternal.has(packageName(specifier))) fail(`Browser reaches server-only external: ${specifier}`)
     for (const next of graph.get(file) ?? []) browser(next)
   }
   for (const file of browserRoots) browser(file)
@@ -167,6 +167,8 @@ export function assertBrowserBuildGraph(meta: Bun.BuildMetafile, root = reposito
       const file = normalize(input)
       inputs.add(file)
       const local = relative(root, file).split(sep)
+      const rosetta = local.join("/").match(/(?:^|\/)(?:@zenmux\/rosetta-ai|vendor\/rosetta-ai\/src)\/(.+)$/)
+      if (rosetta && rosetta[1] !== "rawroute/policy.ts") throw new Error(`Browser output contains a server-side protocol converter: ${input}`)
       if ((local[0] === "packages" || local[0] === "apps") && local[2] === "src") {
         const allowed = local[0] === "packages" && local[1] === "ui" || ["web", "contracts", "frontend"].includes(local[3]!)
         if (!allowed) throw new Error(`Browser output contains server/private source: ${input}`)

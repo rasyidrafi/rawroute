@@ -1,3 +1,4 @@
+import { requestOutputLimit } from "@zenmux/rosetta-ai/rawroute"
 import { budgetModelOptions } from "./budget-models"
 import { queryLocalRequestLogs, queryLocalUsageRange } from "./local-db"
 import type { OverviewDetails, OverviewPayload } from "../contracts/overview"
@@ -1169,14 +1170,6 @@ export interface BudgetAdmission {
   spentMicros: number
   reservationMicros: number
   ttlSeconds: number
-}
-
-function requestOutputLimit(payload: Record<string, unknown> | undefined) {
-  for (const key of ["max_output_tokens", "max_completion_tokens", "max_tokens"]) {
-    const value = payload?.[key]
-    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value
-  }
-  return undefined
 }
 
 function calibratedPayloadPrediction(

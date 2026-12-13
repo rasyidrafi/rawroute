@@ -296,3 +296,48 @@ test("sends Codex Session-Id for headerless turns and body cache keys", async ()
   expect(sessions[2]).not.toBe(sessions[0])
   expect(sessions.slice(3)).toEqual(["client-key", "existing"])
 })
+
+test("filters Codex fields after conversion and keeps metadata session affinity scoped to the caller", async () => {
+  const posts: Array<{ body: Record<string, unknown>; session: string | null }> = []
+  globalThis.fetch = mock(async (input, init) => {
+    if (String(input).includes("registry.npmjs.org")) return Response.json({ version: "1.0.0" })
+    if (String(input).includes("/models")) return Response.json({ data: [] })
+    posts.push({ body: JSON.parse(String(init?.body)), session: new Headers(init?.headers).get("session-id") })
+    const response = completedResponse("metadata-" + posts.length, "ok")
+    return new Response("event: response.completed\ndata: " + JSON.stringify({ type: "response.completed", response }) + "\n\n", { headers: { "content-type": "text/event-stream" } })
+  }) as unknown as typeof fetch
+
+  await runInWorkspace(workspace, async () => {
+    const target = resolved(await addAccount("acct-metadata", "token"))
+    const defaults = { temperature: 0.7, metadata: { user_id: "client_session_7abc" } }
+    const fields = { ...defaults, service_tier: "auto" }
+    const messages = [{ role: "user", content: "chat" }]
+    const turns = [
+      { protocol: "openai-chat", payload: { messages, reasoning_effort: "high", ...fields } },
+      { protocol: "openai-responses", payload: { input: "second", reasoning: { effort: "high" } }, options: { requestDefaults: { payload: defaults }, serviceTierOverride: "auto" } },
+      { protocol: "anthropic-messages", payload: { messages: [{ role: "user", content: "third" }], max_tokens: 100, thinking: { type: "adaptive" }, output_config: { effort: "high" } }, options: { customPayload: fields } },
+      { protocol: "openai-responses", payload: { input: "second", ...fields, reasoning: { effort: "high" } }, otherCaller: true },
+    ] as const
+    for (const turn of turns) {
+      const body = { model: "codex/gpt-5", ...turn.payload }
+      const selected = { ...target, ...("options" in turn ? turn.options : {}) }
+      const prepared = prepareProviderRequest(Buffer.from(JSON.stringify(body)), selected, turn.protocol)
+      const result = await proxyToProvider(request(body), selected, prepared, turn.protocol, {
+        workspaceId: workspace.id, gatewayKeyId: "otherCaller" in turn ? "other" : "key",
+      })
+      expect(result.response.status).toBe(200)
+      await result.response.text()
+    }
+  })
+  expect(posts).toHaveLength(4)
+  for (const { body } of posts) {
+    expect(body).not.toHaveProperty("metadata")
+    expect(body).not.toHaveProperty("temperature")
+    expect(body).not.toHaveProperty("service_tier")
+    expect(body).toMatchObject({ model: "gpt-5", reasoning: { effort: "high" }, store: false, stream: true })
+  }
+  expect(posts[0]!.session).toMatch(/^[a-f0-9]{64}$/)
+  expect(posts[1]!.session).toBe(posts[0]!.session)
+  expect(posts[2]!.session).toBe(posts[0]!.session)
+  expect(posts[3]!.session).not.toBe(posts[0]!.session)
+})
