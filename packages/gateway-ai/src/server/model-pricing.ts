@@ -551,13 +551,27 @@ export async function activeModelPricingIdInTransaction(transaction: Transaction
 
 /** Prepare memory changes without mutating pricing state. */
 export function prepareMemoryModelPricing(inputs: ModelPricingInput[]) {
-  const all = [...workspaceState().modelVersions.values()]
+  return changedModelPricing(inputs, [...workspaceState().modelVersions.values()])
+}
+
+function changedModelPricing(inputs: ModelPricingInput[], history: ModelOwnedPricingVersion[]) {
+  const byModel = Map.groupBy(history, version => version.modelId)
   return inputs.flatMap(input => {
-    const versions = all.filter(version => version.modelId === input.modelId)
+    const versions = byModel.get(input.modelId) ?? []
     const next = createModelPricingVersion(input, versions)
     const current = latestModelSchedule(versions)
     return current && sameModelSchedule(current, next) ? [] : [next]
   })
+}
+
+// Catalog plans contain one input per staged model. Read their history in one
+// transaction query, including for price-only changes to otherwise identical models.
+export async function stageCatalogPricing(transaction: Transaction, inputs: ModelPricingInput[]) {
+  if (!inputs.length) return
+  const ref = modelVersionsRef()
+  const snapshot = await transaction.get(ref.where("modelId", "in", inputs.map(input => input.modelId)))
+  const history = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as ModelOwnedPricingVersion))
+  for (const version of changedModelPricing(inputs, history)) transaction.create(ref.doc(version.id), version)
 }
 
 export function commitMemoryModelPricing(versions: ModelOwnedPricingVersion[]) {

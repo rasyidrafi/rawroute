@@ -224,6 +224,12 @@ function applyFilterSql(filters: Filter[], parameters: unknown[], where: string[
     if (filter.operator === "in" || filter.operator === "not-in" || filter.operator === "array-contains-any") {
       if (!Array.isArray(filter.value)) throw new Error(`${filter.operator} requires an array.`)
       if (filter.operator === "array-contains-any" && !jsonExpression) throw new Error("array-contains-any cannot target the document ID.")
+      // Bind string sets once so large catalogs do not hit SQLite's expression depth limit.
+      if (filter.operator === "in" && jsonExpression && filter.value.every(value => typeof value === "string")) {
+        const values = textParameter(parameters, JSON.stringify(filter.value))
+        where.push(`(${typeExpression} = 'text' AND ${jsonExpression} IN (SELECT value FROM json_each(${values})))`)
+        continue
+      }
       const comparisons = filter.value.map((value) => {
         if (filter.operator === "array-contains-any") return `(${typeExpression} = 'array' AND EXISTS (SELECT 1 FROM json_each(${jsonExpression}) WHERE ${jsonComparison("value", "type", value, parameters)}))`
         if (!jsonExpression) return `document_id = ${textParameter(parameters, value)}`

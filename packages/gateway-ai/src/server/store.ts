@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { mapConcurrent } from "@rawroute/platform/server/concurrency"
 import { createHash, randomBytes } from "node:crypto"
 import { type DocumentSnapshot, FieldValue, getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
@@ -2439,11 +2440,16 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
     }
     const plan = prepare(provider, models, reserved)
     if (action.action === "preview") return { ...plan.counts, review: plan.review }
-    await Promise.all(plan.changes.map(async ({ model, pricing: price }) => {
+    const existing = new Map(models.map(model => [model.id, model]))
+    for (const { model } of plan.changes) {
+      const previous = existing.get(model.id)
+      if (previous && isDeepStrictEqual(storedModel(previous), storedModel(model))) continue
       stageModelConfiguration(transaction, model)
-      reserveSqliteGatewayId(transaction, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id))
-      if (price) await pricing.saveChangedModelPricingInTransaction(transaction, { ...price, modelId: model.id }, model.id)
-    }))
+      if (!previous || previous.gatewayModelId !== model.gatewayModelId) {
+        reserveSqliteGatewayId(transaction, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id))
+      }
+    }
+    await pricing.stageCatalogPricing(transaction, plan.changes.flatMap(({ model, pricing }) => pricing ? [{ ...pricing, modelId: model.id }] : []))
     transaction.set(providerRef(providerId), storedProvider(plan.next))
     bumpRoutingRevision(transaction)
     stageAudit(transaction, audit)

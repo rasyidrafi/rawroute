@@ -1,6 +1,6 @@
 import "../../apps/console/src/server/composition"
 import { afterEach, expect, test } from "bun:test"
-import { closeLocalDatabase } from "@rawroute/platform/server/database"
+import { closeLocalDatabase, getDatabase } from "@rawroute/platform/server/database"
 import { createWorkspace, identity, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { _resetMemoryBackend, applyCatalog, deleteModel, getProvider, listProviderModels, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
@@ -88,5 +88,34 @@ for (const backend of ["memory", "sqlite"]) test(backend + ": linked discount ex
     expect(await getModelOwnedPricingAt(key, new Date(end))).toMatchObject({
       inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 5_000_000, cacheReadMicrosPerMillion: 200_000,
     })
+  })
+})
+
+test("SQLite catalog sync saves only changed prices without rewriting unchanged models or IDs", async () => {
+  process.env.STORAGE_BACKEND = "sqlite"
+  process.env.SQLITE_PATH = ":memory:"
+  _resetMemoryBackend()
+  identity.reset()
+  await identity.readMeta()
+  await resetWorkspacesForTests()
+  const owner = await createWorkspace("Catalog pricing")
+  await runInWorkspace(owner, async () => {
+    const { id } = await upsertProvider({ prefix: "local", name: "Local", baseUrl: "https://example.test", protocol: "openai-chat" })
+    const link = { action: "link", providerId: "vendor", autoEnable: true } as const
+    const sync = { ...link, action: "sync" } as const
+    const entries = buildModelsDevCanonicalModels({ vendor: { models: { one: { name: "One" }, two: { name: "Two" } } } })
+      .map((entry, i) => ({ ...entry, pricingInput: { pricing: { inputMicrosPerMillion: i + 1 }, contextTiers: [], serviceTiers: [] } }))
+    await applyCatalog(id, link, entries)
+    const db = getDatabase()
+    db.run(`CREATE TEMP TRIGGER reject_rewrite BEFORE INSERT ON rawroute_documents
+      WHEN NEW.collection_path LIKE '%/models' OR NEW.collection_path LIKE '%/gatewayIds'
+      BEGIN SELECT RAISE(ABORT, 'unexpected catalog rewrite'); END`)
+    const prices = () => db.query("SELECT json_extract(data, '$.inputMicrosPerMillion') FROM rawroute_documents WHERE collection_path LIKE '%/modelOwnedPricingVersions' ORDER BY 1").values().flat()
+    await applyCatalog(id, sync, entries)
+    expect(prices()).toEqual([1, 2])
+    entries[0].pricingInput.pricing.inputMicrosPerMillion = 9
+    await applyCatalog(id, sync, entries)
+    await applyCatalog(id, sync, entries)
+    expect(prices()).toEqual([1, 2, 9])
   })
 })
