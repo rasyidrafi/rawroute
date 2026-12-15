@@ -1,3 +1,4 @@
+import { audioRequest } from "./audio"
 import { realtimeHttp } from "./realtime-http"
 import {
   comboMemberRequest, confirmedLimitError, decodePayload, forwardedReasoningEffort, memberProbe,
@@ -8,12 +9,13 @@ import { authenticateProxyKey } from "../auth"
 import { assertUnlimitedModelsAllowed, BudgetDeniedError, BudgetModelExcludedError, BudgetPricingUnavailableError, createGatewayUsageEvent, getBudgetRequestState, recordUsageEvent, releaseBudgetReservation, reserveBudgetAdmission, type BudgetReservation } from "../analytics"
 import { scheduleCodexModelRefresh } from "../codex/model-refresh"
 import { trackBackgroundTask } from "@rawroute/platform/server/background-tasks"
+import { realtimeCatalog } from "../codex/realtime-access"
 import { catalogModels } from "../../contracts/catalog"
 import { comboMembers, normalizeModelDefaultPayload, normalizeComboCustomPayload } from "../../contracts/combo-reasoning"
 import { normalizeRequestLogMetadata, type RequestLogMetadata } from "../request-log-metadata"
 import { recordLog } from "../logging"
 import type { UsageMetrics } from "../usage-metrics"
-import { listAliases, listCombos, listModels, listProviders } from "../store"
+import { listAliases, listCombos, listModels, listProviders, listProviderApiKeys } from "../store"
 import type { ComboMember, Protocol, UsageEvent } from "../../contracts/domain"
 import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { runWithGatewayAuditIdentity } from "@rawroute/observability/server/audit-context"
@@ -113,7 +115,11 @@ export async function testComboMemberPolicy(member: ComboMember, modelDraft=fals
 async function canonicalModelsResponse() {
   scheduleCodexModelRefresh()
   const [models, providers, aliases, combos, sharedModels] = await Promise.all([listModels(), listProviders(), listAliases(), listCombos(), listSharedModelsForRecipient()])
-  return Response.json({ object: "list", data: catalogModels(providers, models, aliases, combos, sharedModels) }, { headers: { "cache-control": "no-store" } })
+  const provider = providers.find(p => p.prefix === "codex")
+  const rows = provider ? realtimeCatalog(provider, models, await listProviderApiKeys(provider.id)) : []
+  const data = catalogModels(providers, models, aliases, combos, sharedModels)
+    .filter(entry => !["openai-realtime", "openai-audio"].includes(entry.protocol) || rows.some(row => row.id === entry.id && row.status !== "unavailable"))
+  return Response.json({ object: "list", data }, { headers: { "cache-control": "no-store" } })
 }
 
 export async function proxyGatewayRequest(request: Request, path = new URL(request.url).pathname) {
@@ -123,7 +129,7 @@ export async function proxyGatewayRequest(request: Request, path = new URL(reque
     recordLog("gateway.authentication.rejected", { protocol: protocolForLogPath(path) }, { level: "warn" })
     return new Response(JSON.stringify({ error: { message: "Invalid gateway API key." } }), { status: 401, headers: { "content-type": "application/json" } })
   }
-  return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => proxyGatewayRequestInWorkspace(request, path, authenticated.apiKey)))
+  return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => path.startsWith("/v1/audio/") ? audioRequest(request, path, authenticated.apiKey.id) : proxyGatewayRequestInWorkspace(request, path, authenticated.apiKey)))
     .then(normalizeRoutingFailure)
     .then(responseWithoutComboHeaders)
 }

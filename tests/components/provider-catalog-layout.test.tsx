@@ -21,6 +21,8 @@ test("provider route and inline loading include the catalog model controls", () 
 test("Codex loading keeps its own actions and columns", () => {
   const markup = renderToStaticMarkup(<AiContentSkeleton variant="codex-detail" />)
   expect(markup).toContain("Refresh models")
+  expect(markup).not.toContain("Built-in voice and screen models")
+  expect(markup).not.toContain("Loading built-in realtime models")
   expect(markup).not.toContain("Link catalog")
   expect(markup).not.toContain("Select all visible models")
   expect(markup).not.toContain("Filter by source")

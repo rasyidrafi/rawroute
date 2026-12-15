@@ -1,3 +1,4 @@
+import { realtimeCatalog } from "../../../../../codex/realtime-access"
 import { ensureCodexProvider } from "../../../../../codex/oauth"
 import { codexDiscoveryStatus } from "../../../../../codex/model-discovery"
 import { codexRemovalBlockers } from "../../../../../codex/model-removal"
@@ -32,6 +33,7 @@ export async function GET(_request: Request, params: { providerId: string }) {
   if (provider.prefix === "codex") scheduleCodexModelRefresh()
   const prices = await listActiveModelPriceSummaries(models.map(model => model.id))
   return Response.json({
+    realtimeModels: provider.prefix === "codex" ? realtimeCatalog(provider, models, apiKeys) : undefined,
     discovery: provider.prefix === "codex" ? await codexDiscoveryStatus() : undefined,
     provider,
     apiKeys: apiKeys.map((apiKey) => ({ ...apiKey, key: maskApiKey(apiKey.key) })),

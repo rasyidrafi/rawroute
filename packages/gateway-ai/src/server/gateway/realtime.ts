@@ -1,5 +1,6 @@
+import { observeRealtime, realtimeCandidates, watchRealtimeHandshake } from "../codex/realtime-access"
 import { authenticateRealtime, type RealtimePrincipal } from "./realtime-auth"
-import { createSkydiveCall } from "../codex/skydive"
+import { createSkydiveCall, SkydiveError } from "../codex/skydive"
 import { openStandardRealtime } from "../codex/standard-realtime"
 import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
@@ -41,6 +42,7 @@ async function prepareTransport(account: ProviderApiKey, input: RealtimeSession,
   let socket: WebSocket | undefined
   return { sdp: "", connect: async () => {
     socket = await standard(account, model, signal, connecting => { socket = connecting })
+    watchRealtimeHandshake(socket, account, model)
     return socket
   }, terminate: async () => {
     if (!socket || socket.readyState === WebSocket.CLOSED) return true
@@ -92,7 +94,7 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       const state = await getBudgetRequestState(auth.apiKey.id, resolved.pricingGatewayModelId, resolved.providerModelId, input, encoder.encode(JSON.stringify(input)).length, "openai-responses")
       if (state.admission) return failure(403, "Realtime calls are unavailable for budget-limited keys.")
       const owner = auth.workspace
-      const candidates = resolved.upstream.apiKeys.filter(key => key.enabled && key.credentialKind === "codex-oauth" && key.accountId)
+      const candidates = realtimeCandidates(resolved.upstream.apiKeys, model)
       if (!candidates.length) return failure(503, "No enabled Codex accounts are available.")
       const id = crypto.randomUUID()
       let pending = true
@@ -155,7 +157,7 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       // Body streaming and policy resolution may outlive the issuing key.
       const current = await authenticateRealtime(request)
       if (current?.owner !== principal.owner) return failure(401, "Realtime credential revoked.")
-      const account = calls.selectAccount(auth.workspace.id, candidates)
+      let account = calls.selectAccount(auth.workspace.id, candidates)
       if (!account) return failure(409, "All Codex accounts are busy with realtime calls.")
       if (!principal.consume()) return failure(401, "Expired or consumed realtime secret.")
       if (!calls.reserve(id, principal.owner, auth.workspace.id, account.accountId!, {
@@ -169,7 +171,22 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       request.signal.addEventListener("abort", onRequestAbort, { once: true })
       if (request.signal.aborted) close()
       const timeout = setTimeout(() => close(), 30_000)
-      try { live = await runInWorkspace(owner, () => prepareTransport(account, input, sdp, controller.signal)) }
+      const attempted = new Set<string>()
+      try {
+        while (true) {
+          attempted.add(account.accountId!)
+          try {
+            live = await runInWorkspace(owner, () => prepareTransport(account!, input, sdp, controller.signal))
+            break
+          } catch (error) {
+            const rejected = (error instanceof CodexLiveError && !error.terminate || error instanceof SkydiveError) && [403, 404, 429].includes(error.status)
+            if (!rejected || controller.signal.aborted) throw error
+            const next = calls.selectAccount(auth.workspace.id, candidates.filter(candidate => !attempted.has(candidate.accountId!)))
+            if (!next || !calls.switchAccount(id, next.accountId!, next.name)) throw error
+            account = next
+          }
+        }
+      }
       catch (error) {
         if (error instanceof CodexLiveError && error.terminate) {
           live = { sdp: "", terminate: error.terminate, connect: async () => { throw error } }
@@ -178,6 +195,7 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
         throw error
       } finally { clearTimeout(timeout); request.signal.removeEventListener("abort", onRequestAbort); pending = false; if (!live) finish(); else if (controller.signal.aborted) close() }
       if (controller.signal.aborted || request.signal.aborted) { close(); return failure(503, "Realtime call was interrupted.") }
+      if (sdp) observeRealtime(account, model, true)
       calls.setStatus(id, "active")
       entry.timer = setTimeout(() => close(), SESSION_TTL_MS)
       entry.timer.unref()

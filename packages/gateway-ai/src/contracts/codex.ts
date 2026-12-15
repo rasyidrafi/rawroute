@@ -1,4 +1,5 @@
 export interface CodexQuotaWindow { usedPercent: number; remainingPercent: number; resetAt?: string }
+export interface CodexDisplayQuotaWindow { source: "primary" | "secondary"; windowSeconds?: number; remainingPercent?: number; resetAt?: string; resetEstimated?: boolean }
 export interface CodexResetCredit { id: string; status: string; grantedAt?: string; expiresAt?: string }
 export interface CodexUsageSnapshot {
   planType?: string
@@ -6,6 +7,7 @@ export interface CodexUsageSnapshot {
   resetCreditsError?: string
   fiveHour: CodexQuotaWindow | null
   weekly: CodexQuotaWindow | null
+  displayWindows?: CodexDisplayQuotaWindow[]
   unusedResetCredits?: number
 }
 export interface CodexUsageResult extends CodexUsageSnapshot {

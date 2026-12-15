@@ -19,7 +19,11 @@ export function validRealtimeSession(value: unknown): value is RealtimeSession {
   const keys = ["type", "model", "instructions"]
   if (session.instructions !== undefined && typeof session.instructions !== "string") return false
   if (model === liveModel) {
-    keys.push("output_modalities", "initial_items", "delegation")
+    keys.push("output_modalities", "initial_items", "delegation", "audio")
+    if (session.audio !== undefined) {
+      const voice = (session.audio as { output?: { voice?: unknown } } | null)?.output?.voice
+      if (typeof voice !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(voice) || !isDeepStrictEqual(session.audio, { output: { voice } })) return false
+    }
     if (session.delegation !== undefined) {
       const filler = (session.delegation as { ack_filler?: unknown } | null)?.ack_filler
       if (!isDeepStrictEqual(session.delegation, { type: "client" }) && !(typeof filler === "boolean" && isDeepStrictEqual(session.delegation, { type: "client", ack_filler: filler }))) return false

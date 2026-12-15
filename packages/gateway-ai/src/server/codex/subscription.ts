@@ -28,7 +28,7 @@ export function parseSubscription(payload: unknown, now = Date.now()): CodexSubs
   const graceEnd = timestamp(data.grace_period_end_timestamp)
   const delinquent = typeof data.is_delinquent === "boolean" ? data.is_delinquent : undefined
   const active = typeof data.is_active === "boolean" ? data.is_active : undefined
-  if (!periodEnd && !graceEnd && active === undefined && delinquent === undefined) return
+  if (!periodEnd && !graceEnd && active === undefined && delinquent === undefined && typeof data.plan_type !== "string" && typeof data.will_renew !== "boolean") return
   const result: CodexSubscription = {
     plan: typeof data.plan_type === "string" ? data.plan_type : undefined,
     active, delinquent, periodEnd, graceEnd,

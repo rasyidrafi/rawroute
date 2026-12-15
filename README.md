@@ -223,3 +223,29 @@ RawRoute rotates idle accounts in the key's workspace and returns 409 when busy.
 Admins can inspect calls, force stop or retry failed hangups in **Gateway → Realtime**.
 Failed remote hangups keep the account reserved. Separate processes and calls
 outside this gateway do not share its in-memory reservations.
+
+### Calling from another application
+
+The Codex provider page shows copyable built-in model IDs and eligibility.
+Discovery never removes built-ins. An unverified model has no recent decisive
+account result. A successful signaling request cannot guarantee that media or
+a later tool action will work. Before a call exists, Live and Skydive can try
+another free account on HTTP 403, 404 or 429. An established call stays on
+one account. The [calling example](vendor/rosetta-ai/README.md#switching-calls)
+uses this repository's Rosetta fork.
+
+Use the same unrestricted workspace key on your backend for these routes.
+
+| Request | Payload and result |
+| --- | --- |
+| GET /v1/audio/voices?language=en-US | Returns data with voice IDs and names from an eligible account. The catalog request does not reserve that account. |
+| POST /v1/audio/transcriptions | Multipart file, model=codex-transcribe, optional language and response_format=json or text. |
+| POST /v1/audio/speech | JSON {"model":"codex-speech","input":"Hello","language":"en","voice":"default"}. Returns MP3 pronunciation audio. |
+
+For Live, open the Codex provider's account list and choose **Voice**.
+Saving changes the ChatGPT account preference for future calls, including
+other clients sharing the account. Set each eligible account individually.
+The workspace admin routes GET and PATCH /api/admin/oauth-providers/:accountId/voice
+read options and save {"voice":"<id>"}. Ordinary gateway keys cannot write
+the account preference. Live accepts an optional startup audio.output.voice
+hint, but the provider may ignore it. Standard Realtime has its own voice list.

@@ -16,11 +16,13 @@ test("validates realtime multipart input", () => {
   expect(parseRealtimeInput(form)).toBeUndefined()
 })
 
-test("rejects voice switches on Codex Live and accepts a text-only history and client delegation", () => {
+test("accepts a startup voice hint on Codex Live and accepts a text-only history and client delegation", () => {
   const form = new FormData()
   const session = { type: "realtime", model: "gpt-live-1.1-codex" }
   form.set("sdp", "offer")
-  form.set("session", JSON.stringify({ ...session, audio: { output: { voice: "cedar" } } }))
+  form.set("session", JSON.stringify({ ...session, audio: { output: { voice: "breeze" } } }))
+  expect(parseRealtimeInput(form)?.session.audio).toEqual({ output: { voice: "breeze" } })
+  form.set("session", JSON.stringify({ ...session, audio: { input: {}, output: { voice: "breeze" } } }))
   expect(parseRealtimeInput(form)).toBeUndefined()
   form.set("session", JSON.stringify({ ...session, delegation: { type: "client", ack_filler: false }, initial_items: [
     { type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] },

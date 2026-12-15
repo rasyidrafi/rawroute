@@ -1,3 +1,4 @@
+import { observeRealtimeFailure } from "./realtime-access"
 import { boundedBody } from "../realtime-body"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { codexLiveHeaders } from "./upstream"
@@ -6,6 +7,10 @@ const URL = "https://chatgpt.com/realtime/sd"
 const MAX_BYTES = 1024 * 1024
 
 type Dependencies = { headers: typeof codexLiveHeaders; fetch: typeof fetch }
+
+export class SkydiveError extends Error {
+  constructor(message: string, readonly status: number) { super(message) }
+}
 
 /** Freefall's Skydive signaling schema; no caller-controlled destination or headers. */
 export function createSkydiveAdapter(deps: Dependencies = { headers: codexLiveHeaders, fetch: globalThis.fetch }) {
@@ -24,7 +29,7 @@ export function createSkydiveAdapter(deps: Dependencies = { headers: codexLiveHe
     const upstream: Record<string, unknown> = { type: "skydive", computer, context: instructions }
     if (prompt) upstream.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: prompt }] }]
     const response = await deps.fetch(URL, { method: "POST", headers: { ...headers, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ session: upstream, transport: { type: "webrtc", dcid: 0, sdp: offer } }), redirect: "error", cache: "no-store", signal })
-    if (!response.ok) { await response.body?.cancel().catch(() => undefined); throw new Error(`Skydive call failed (${response.status}).`) }
+    if (!response.ok) { await observeRealtimeFailure(response, account, "skydive"); throw new SkydiveError(`Skydive call failed (${response.status}).`, response.status) }
     let answer: unknown
     try { answer = JSON.parse((await boundedBody(response, MAX_BYTES))?.toString() ?? "null") }
     catch { throw new Error("Invalid Skydive answer.") }

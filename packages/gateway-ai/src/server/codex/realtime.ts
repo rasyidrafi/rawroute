@@ -1,3 +1,4 @@
+import { observeRealtimeFailure } from "./realtime-access"
 import { boundedBody } from "../realtime-body"
 import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
@@ -57,10 +58,10 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
     const response = standard ? await createStandard() : await dependencies.fetch(prepared.account, CALL_URL, {
       method: "POST", signal, redirect: "error",
       headers: { "content-type": "application/json", accept: "application/sdp", "openai-alpha": "quicksilver=v2" },
-      body: JSON.stringify({ sdp: offer, session: { model, instructions, delegation: session.delegation ?? { type: "client" }, initial_items: session.initial_items } }),
+      body: JSON.stringify({ sdp: offer, session: { model, instructions, audio: session.audio, delegation: session.delegation ?? { type: "client" }, initial_items: session.initial_items } }),
     }, undefined, undefined, accountId, rememberHeaders)
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined)
+      await observeRealtimeFailure(response, account, model)
       throw new CodexLiveError("Codex live call failed.", response.status >= 400 && response.status < 500 ? response.status : 502)
     }
     const location = response.headers.get("location") || ""

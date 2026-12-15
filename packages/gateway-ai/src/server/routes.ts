@@ -21,6 +21,7 @@ import * as ApiAdminModelPricingModels from "./routes/api/admin/model-pricing/mo
 import * as ApiAdminModelPricing from "./routes/api/admin/model-pricing/index"
 import * as ApiAdminModelEditor from "./routes/api/admin/model-editor/index"
 import * as ApiAdminModelShares from "./routes/api/admin/model-shares/index"
+import * as ApiAdminOauthProvidersByAccountVoice from "./routes/api/admin/oauth-providers/by-account/voice/index"
 import * as ApiAdminOauthProvidersByAccountReset from "./routes/api/admin/oauth-providers/by-account/reset/index"
 import * as ApiAdminOauthProvidersByAccount from "./routes/api/admin/oauth-providers/by-account/index"
 import * as ApiAdminOauthProvidersAutoRedeem from "./routes/api/admin/oauth-providers/auto-redeem/index"
@@ -80,6 +81,7 @@ export const aiServerRoutes = { id: "ai", routes: [
   apiRoute(ApiAdminModelPricing, "workspace", "/api/admin/model-pricing"),
   apiRoute(ApiAdminModelEditor, "workspace", "/api/admin/model-editor"),
   apiRoute(ApiAdminModelShares, "workspace", "/api/admin/model-shares"),
+  apiRoute(ApiAdminOauthProvidersByAccountVoice, "workspace", "/api/admin/oauth-providers/:accountId/voice"),
   apiRoute(ApiAdminOauthProvidersByAccountReset, "workspace", "/api/admin/oauth-providers/:accountId/reset"),
   apiRoute(ApiAdminOauthProvidersAutoRedeem, "workspace", "/api/admin/oauth-providers/auto-redeem/settings"),
   apiRoute(ApiAdminOauthProvidersByAccount, "workspace", "/api/admin/oauth-providers/:accountId"),

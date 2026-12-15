@@ -119,6 +119,54 @@ test("bootstrap failure keeps account reserved until hangup retry", async () => 
   expect(terminateCount).toBe(2)
 })
 
+test("retries definitive Live rejections sequentially with one secret", async () => {
+  const { CodexLiveError } = await import("../codex/realtime")
+  setRealtimeCreateCallForTests(async account => {
+    selected.push(account.accountId!)
+    if (selected.length === 1) throw new CodexLiveError("rejected", 404)
+    return { sdp: "answer", connect: async () => { throw new Error("unused") }, terminate: async () => true }
+  })
+  const token = await secret({ type: "realtime", model: "gpt-live-1.1-codex" })
+  const start = () => gateway("/v1/realtime/calls", token, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
+  expect((await start()).status).toBe(201)
+  expect(new Set(selected).size).toBe(2)
+  expect(listRealtimeCalls(workspace.id)[0]?.accountName).toBe(selected[1])
+  expect((await start()).status).toBe(401)
+})
+
+test("retries Skydive rejections and stops after exhausting accounts", async () => {
+  const { SkydiveError } = await import("../codex/skydive")
+  setAdditionalTransportsForTests(async account => {
+    selected.push(account.accountId!)
+    throw new SkydiveError("rejected", selected.length === 1 ? 403 : 429)
+  })
+  const token = await secret({ type: "realtime", model: "skydive" })
+  expect((await gateway("/v1/realtime/calls", token, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })).status).toBe(503)
+  expect(new Set(selected).size).toBe(2)
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
+test("does not retry ambiguous, post-creation, or cancelled failures", async () => {
+  const { CodexLiveError } = await import("../codex/realtime")
+  for (const error of [new Error("network"), new CodexLiveError("created", 403, async () => true)]) {
+    selected.length = 0
+    setRealtimeCreateCallForTests(async account => { selected.push(account.accountId!); throw error })
+    expect((await createRealtimeCall(request())).status).toBe(503)
+    await tick()
+    expect(selected).toHaveLength(1)
+  }
+  selected.length = 0
+  let rejectCreate!: (error: Error) => void
+  setRealtimeCreateCallForTests(async account => { selected.push(account.accountId!); return await new Promise((_, reject) => { rejectCreate = reject }) })
+  const creating = createRealtimeCall(request())
+  while (!rejectCreate) await tick()
+  stopRealtimeCall(workspace.id, listRealtimeCalls(workspace.id)[0]!.id)
+  rejectCreate(new CodexLiveError("rejected", 429))
+  expect((await creating).status).toBe(503)
+  expect(selected).toHaveLength(1)
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
 test("failed teardown releases activity so workspace deletion and shutdown can drain", async () => {
   await createRealtimeCall(request())
   terminationResult = false
@@ -353,6 +401,8 @@ test("standard WS delivers session settings, model selection, initial events and
       }
     })
     expect(selectedModel).toBe("gpt-realtime-2.1")
+    const catalog = await gateway("/v1/realtime/capabilities", "voice-token")
+    expect(await catalog.json()).toMatchObject({ data: expect.arrayContaining([expect.objectContaining({ id: "codex/gpt-realtime-2.1", status: "verified" })]) })
     expect(received).toEqual([{ type: "session.created" }, { type: "session.update", session: { type: "realtime", audio: { output: { voice: "cedar" } } } }])
   } finally { await Promise.all([server.stop(true), upstream.stop(true)]) }
 })
@@ -414,4 +464,41 @@ test("drain holds admission during pre-socket credential preparation", async () 
   await Promise.all([pending, drain])
   expect(listRealtimeCalls(workspace.id)).toEqual([])
   resumeGatewayExecutions()
+})
+
+test("only explicit model denials remove accounts from realtime discovery", async () => {
+  const { observeRealtimeFailure, realtimeCatalog } = await import("../codex/realtime-access")
+  const { listProviders, listProviderApiKeys } = await import("../store")
+  await runInWorkspace(workspace, async () => {
+    const provider = (await listProviders())[0]!
+    const accounts = await listProviderApiKeys(provider.id)
+    const screen = () => realtimeCatalog(provider, [], accounts).find(row => row.model === "skydive")!
+    const deny = (code: string) => Response.json({ error: { code } }, { status: 403 })
+    await observeRealtimeFailure(deny("invalid_sdp"), accounts[0]!, "skydive")
+    await observeRealtimeFailure(deny("model_access_denied"), accounts[1]!, "skydive")
+    expect(screen().status).toBe("unverified")
+    await observeRealtimeFailure(deny("model_access_denied"), accounts[0]!, "skydive")
+    expect(screen().status).toBe("unavailable")
+    expect(realtimeCatalog(provider, [], []).every(row => row.status === "unavailable")).toBe(true)
+  })
+  const result = await gateway("/v1/realtime/capabilities")
+  expect((await result.json() as { data: { id: string }[] }).data.map(item => item.id)).not.toContain("codex/skydive")
+})
+
+import { proxyGatewayRequest } from "./gateway"
+import { setCodexUpstreamFetchForTests } from "../codex/upstream"
+
+test("audio routes authenticate and expose the voice catalog and MP3 without account credentials", async () => {
+  const audio = (path: string, init?: RequestInit) => proxyGatewayRequest(new Request("http://local/v1/audio/" + path, init))
+  const headers = { authorization: "Bearer voice-token", "content-type": "application/json" }
+  setCodexUpstreamFetchForTests((async (url: URL) => String(url).includes("settings/voices")
+    ? Response.json({ selected: "ember", voices: [{ voice: "ember" }] })
+    : new Response("ID3mp3", { headers: { "content-type": "audio/mpeg" } })) as unknown as typeof fetch)
+  try {
+    expect((await audio("voices")).status).toBe(401)
+    expect((await audio("unknown", { headers })).status).toBe(404)
+    expect((await audio("voices", { headers })).status).toBe(200)
+    const result = await audio("speech", { headers, method: "POST", body: JSON.stringify({ model: "codex/codex-speech", input: "Hello", language: "en" }) })
+    expect(await result.text()).toBe("ID3mp3")
+  } finally { setCodexUpstreamFetchForTests() }
 })

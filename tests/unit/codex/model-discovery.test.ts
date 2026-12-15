@@ -111,6 +111,35 @@ test("filters models that are hidden or unsupported by the Codex API", () => {
   ] })).toEqual(new Map([["visible", "Visible"]]))
 })
 
+test("protects virtual realtime models from admin writes and discovery", async () => {
+  const { provider } = await setup()
+  const { POST } = await import("../../../packages/gateway-ai/src/server/routes/api/admin/providers/by-provider/models/index")
+  const { DELETE } = await import("../../../packages/gateway-ai/src/server/routes/api/admin/providers/by-provider/models/by-model/index")
+  const save = (model: object) => POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ model }) }), { providerId: provider.id })
+  expect((await save({ gatewayModelId: "gpt-realtime", name: "Shadow", upstreamModel: "other" })).status).toBe(400)
+  expect((await save({ gatewayModelId: "other", name: "Shadow", upstreamModel: "gpt-realtime" })).status).toBe(400)
+  expect((await DELETE(new Request("http://localhost"), { providerId: provider.id, modelId: encodeURIComponent("codex/gpt-realtime") })).status).toBe(400)
+  mocks.upstream.mockResolvedValue(Response.json({ models: [{ slug: "gpt-realtime" }, { slug: "future-model" }] }))
+  expect(await refreshCodexModels(true)).toMatchObject({ added: 1, skipped: 1 })
+  expect((await listProviderModels(provider.id)).map(model => model.gatewayModelId)).toEqual(["codex/future-model"])
+})
+
+test("keeps disabled legacy realtime entries and permits re-enabling them", async () => {
+  await useSqlite()
+  const { provider } = await setup()
+  const model = await upsertModel(provider.id, { gatewayModelId: "codex/legacy", name: "Legacy", upstreamModel: "legacy", enabled: false })
+  const ref = getSqliteDatabase().collection(`${collectionPrefix()}_workspaces`).doc("default").collection("providers").doc(provider.id).collection("models").doc(model.id)
+  await ref.set({ gatewayModelId: "codex/gpt-realtime", upstreamModel: "gpt-realtime" }, { merge: true })
+  const { invalidateRoutingCaches } = await import("../../../packages/gateway-ai/src/server/store")
+  invalidateRoutingCaches()
+  await expect(upsertModel(provider.id, { originalId: model.id, name: "Changed" })).rejects.toThrow("Built-in realtime")
+  await expect(deleteModel(provider.id, model.id)).rejects.toThrow("Built-in realtime")
+  await refreshCodexModels(true)
+  expect((await listProviderModels(provider.id)).find(entry => entry.id === model.id)?.enabled).toBe(false)
+  await upsertModel(provider.id, { originalId: model.id, enabled: true })
+  expect((await listProviderModels(provider.id)).find(entry => entry.id === model.id)?.enabled).toBe(true)
+})
+
 test("preserves a custom ID collision, including the internal writer's ownership check", async () => {
   const { provider } = await setup()
   const custom = await upsertModel(provider.id, { gatewayModelId: "codex/future-model", name: "My mapping", upstreamModel: "alternate", source: "custom", enabled: false })

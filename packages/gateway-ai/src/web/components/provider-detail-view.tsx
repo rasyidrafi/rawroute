@@ -44,11 +44,12 @@ import { protocolLabels, type Model, type Provider, type ProviderApiKey, type Pr
 import { formatAppDate } from "@rawroute/observability/contracts/timezone"
 import type { CodexDiscoveryStatus } from "../../contracts/codex"
 import type { CodexAutoRedeemResponse, CodexAutoRedeemSettings } from "../../contracts/codex"
-import { canRemoveManagedModel, modelUnavailable } from "../../contracts/catalog"
+import { canRemoveManagedModel, isLiveTarget, modelUnavailable } from "../../contracts/catalog"
 import type { ModelPriceSummary } from "../../contracts/model-editor"
 import { Checkbox } from "@rawroute/ui/checkbox"
 
-type ProviderDetailResponse = { provider: Provider; apiKeys: ProviderApiKey[]; models: (Model & { removalBlockers?: string[] })[]; prices?: Record<string, ModelPriceSummary>; discovery?: CodexDiscoveryStatus }
+import type { CallingProviderData } from "./calling-models"
+type ProviderDetailResponse = CallingProviderData & { prices?: Record<string, ModelPriceSummary>; discovery?: CodexDiscoveryStatus }
 const providerKey = (providerId: string) => `/api/admin/providers/${encodeURIComponent(providerId)}`
 const providerUsageKey = (provider: Provider) => provider.prefix === "codex" ? "/api/admin/oauth-providers/usage" : null
 const usesOAuthCredentials = (provider: Provider) => provider.prefix === "codex"
@@ -363,7 +364,8 @@ function promotionEnd(model: Model): number {
   return Date.parse(promotion?.endsAt ?? offer?.endsAt ?? offer?.staleAt ?? "") || 0
 }
 
-function useModelSelection({ provider, models }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
+function useModelSelection({ provider, models: configuredModels }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
+  const models = configuredModels.filter(model => !isLiveTarget(provider, model))
   const { apiPost } = useDashboardApi()
   const [query, setQuery] = useState("")
   const [statusFilter, setStatusFilter] = useState("all")
@@ -533,13 +535,14 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
   selectModel: (id: string) => void
   modelSelection: ReturnType<typeof useModelSelection>
 }) {
-  const { provider, models } = data
+  const { provider } = data
   const showProtocol = provider.prefix !== "codex"
   const { isPending, resetLinkedModel, toggleDiscoveredModel, deleteModel } = actions
   const {
     query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selection, setSelectedModels,
     bulkPending, visibleModels, bulkEnable, page, setPage, pageModels, selectedOnPage, allSelected, togglePage,
   } = modelSelection
+  const filtered = Boolean(query) || statusFilter !== "all" || sourceFilter !== "all"
   const selectAll = <Checkbox
     className="mx-auto"
     aria-label="Select all visible models"
@@ -564,7 +567,7 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
                 onSelect={checked => setSelectedModels(current => checked ? [...current, model.id] : current.filter(id => id !== model.id))}
                 pending={isPending(`delete-model:${model.id}`)} mutate={mutate} selectModel={selectModel}
                 toggleDiscoveredModel={toggleDiscoveredModel} resetLinkedModel={resetLinkedModel} deleteModel={deleteModel} />)}
-              {models.length > 0 && !visibleModels.length && <EmptyTableRow title="No matching models" description="Try a different search or filter." colSpan={showProtocol ? 8 : 6} />}{!models.length && <EmptyTableRow title="No models yet" description="Add a model mapping to expose an upstream model through this provider." icon={BoxesIcon} colSpan={showProtocol ? 8 : 6} />}
+              {!visibleModels.length && <EmptyTableRow title={filtered ? "No matching models" : "No configured models"} description={filtered ? "Try a different search or filter." : "Add a model mapping to expose an upstream model through this provider."} icon={BoxesIcon} colSpan={showProtocol ? 8 : 6} />}
             </TableBody>
           </Table>
           <ModelPagination page={page} total={visibleModels.length} onPage={setPage} />
@@ -621,6 +624,10 @@ type ProviderKeyRowProps = {
   deleteProviderApiKey: (account: ProviderApiKey) => Promise<boolean>
 }
 
+function ProviderKeyName({ apiKey, accountPath, error }: { apiKey: ProviderApiKey; accountPath?: string; error?: string }) {
+  return <TableCell text="label">{accountPath ? <Link to={accountPath} className="hover:underline" onClick={(event) => event.stopPropagation()}>{apiKey.name}</Link> : apiKey.name}{error && <span className="block break-words text-sm text-destructive">{error}</span>}</TableCell>
+}
+
 function ProviderKeyRow({ canOpenAccount, apiKey, index, apiKeyCount, provider, isOAuthProvider, usageData, usageError, usageLoading, isPending, moveProviderApiKey, setToggleAccount, deleteCodexAccount, setResetAccount, editApiKey, deleteProviderApiKey }: ProviderKeyRowProps) {
   const navigate = useNavigate()
   const accountPath = canOpenAccount ? providerApiKeyPagePath(provider.id, apiKey.id) : undefined
@@ -630,11 +637,9 @@ function ProviderKeyRow({ canOpenAccount, apiKey, index, apiKeyCount, provider, 
   const rowError = showQuota ? codexUsageError(accountUsage, usageError?.message) : undefined
   const orderCell = <AccountOrderCell apiKey={apiKey} index={index} apiKeyCount={apiKeyCount} isPending={isPending} moveProviderApiKey={moveProviderApiKey} />
   const codexActionCell = <CodexAccountActions apiKey={apiKey} isPending={isPending} setToggleAccount={setToggleAccount} deleteCodexAccount={deleteCodexAccount} />
-  if (provider.prefix === "codex" && rowError) return <TableRow key={apiKey.id} variant="error">{orderCell}<TableCell colSpan={6} density="comfortable"
-            className="whitespace-normal"><div className="flex min-w-0 flex-col gap-1"><span className="font-medium text-destructive">{apiKey.name}</span><CodexSubscriptionInfo data={accountUsage?.subscription} name={apiKey.name} enabled={apiKey.enabled} /><span className="break-words text-sm text-destructive">{rowError}</span></div></TableCell>{codexActionCell}</TableRow>
-  return <TableRow key={apiKey.id} variant={apiKey.enabled ? "default" : "disabled"} {...accountPath && { className: "cursor-pointer", onClick: () => navigate(accountPath) }}>
+  return <TableRow key={apiKey.id} variant={rowError ? "error" : apiKey.enabled ? "default" : "disabled"} {...accountPath && { className: "cursor-pointer", onClick: () => navigate(accountPath) }}>
       {orderCell}
-      <TableCell text="label">{accountPath ? <Link to={accountPath} className="hover:underline" onClick={(event) => event.stopPropagation()}>{apiKey.name}</Link> : apiKey.name}</TableCell>
+      <ProviderKeyName apiKey={apiKey} accountPath={accountPath} error={accountUsage?.refreshPending || loadingUsage ? rowError : undefined} />
       <ProviderKeyMetadata apiKey={apiKey} isOAuthProvider={isOAuthProvider} accountUsage={accountUsage} usageLoading={loadingUsage} />
       {isOAuthProvider && (showQuota ? <CodexQuotaTableCell accountUsage={accountUsage} loading={loadingUsage} error={usageError?.message} /> : <TableCell tone="muted">N/A</TableCell>)}
       {isOAuthProvider && <AccountResetCell apiKey={apiKey} usageData={usageData} isPending={isPending} setResetAccount={setResetAccount} />}
@@ -787,7 +792,7 @@ function ProviderCredentialsHeader({ provider, isOAuthProvider, login, onAdd }: 
 }
 
 function ProviderKeyMetadata({ apiKey, isOAuthProvider, accountUsage, usageLoading }: Pick<ProviderKeyRowProps, "apiKey" | "isOAuthProvider" | "usageLoading"> & { accountUsage?: UsageResponse["accounts"][string] }) {
-  return <><TableCell>{isOAuthProvider ? <div className="flex items-center gap-2"><CodexPlanBadge accountUsage={accountUsage} loading={usageLoading} />{apiKey.credentialKind === "codex-oauth" && !usageLoading && <CodexSubscriptionInfo data={accountUsage?.subscription} name={apiKey.name} enabled={apiKey.enabled} />}</div> : <span className="text-sm text-muted-foreground">{apiKey.rpmLimit !== undefined ? `${apiKey.rpmLimit} rpm` : "—"}<span className="mx-2 text-border">·</span>{apiKey.maxConcurrency !== undefined ? `${apiKey.maxConcurrency} concurrent` : "—"}</span>}</TableCell>
+  return <><TableCell>{isOAuthProvider ? <div className="flex items-center gap-2"><CodexPlanBadge accountUsage={accountUsage} loading={usageLoading} />{apiKey.credentialKind === "codex-oauth" && !usageLoading && <CodexSubscriptionInfo data={accountUsage?.subscription} usage={accountUsage} name={apiKey.name} enabled={apiKey.enabled} />}</div> : <span className="text-sm text-muted-foreground">{apiKey.rpmLimit !== undefined ? `${apiKey.rpmLimit} rpm` : "—"}<span className="mx-2 text-border">·</span>{apiKey.maxConcurrency !== undefined ? `${apiKey.maxConcurrency} concurrent` : "—"}</span>}</TableCell>
                     <TableCell><Badge variant={apiKey.enabled ? "secondary" : "outline"}>{apiKey.enabled ? "Enabled" : "Disabled"}</Badge></TableCell></>
 }
 

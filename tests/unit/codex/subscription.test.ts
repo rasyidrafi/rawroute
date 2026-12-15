@@ -27,3 +27,8 @@ test("a past period end is only an inferred payment date", () => {
   expect(parseSubscription({ ...overdue, active_until: "2026-12-07T07:43:42Z" }, now))
     .toMatchObject({ dueAt: "2026-12-07T07:43:42.000Z", inferredDue: true })
 })
+
+test("retains a reported plan or renewal setting without dates", () => {
+  expect(parseSubscription({ plan_type: "free" })).toMatchObject({ plan: "free" })
+  expect(parseSubscription({ will_renew: false })).toMatchObject({ renews: false })
+})

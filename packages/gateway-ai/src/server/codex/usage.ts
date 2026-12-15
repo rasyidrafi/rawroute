@@ -1,7 +1,7 @@
 import { localCacheGet, localCacheSet, localCacheSetIfAbsent, localCacheDelete } from "@rawroute/platform/server/local-cache"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
-import type { CodexQuotaWindow, CodexUsageSnapshot, CodexResetCredit, CodexUsageResult } from "../../contracts/codex"
+import type { CodexQuotaWindow, CodexDisplayQuotaWindow, CodexUsageSnapshot, CodexResetCredit, CodexUsageResult } from "../../contracts/codex"
 import { fetchCodexAccount } from "./upstream"
 
 export const CODEX_USAGE_CACHE_TTL_SECONDS = 5 * 60
@@ -136,6 +136,8 @@ function objectValue(value: unknown): Record<string, unknown> | undefined {
 
 function numberValue(value: unknown) {
   if (value === null || value === undefined || value === "") return undefined
+  if (typeof value !== "number" && typeof value !== "string") return undefined
+  if (typeof value === "string" && !value.trim()) return undefined
   const parsed = typeof value === "number" ? value : Number(value)
   return Number.isFinite(parsed) ? parsed : undefined
 }
@@ -198,7 +200,7 @@ function classifyWindow(windowSeconds: number | undefined, fallback: "fiveHour" 
   return undefined
 }
 
-export function parseCodexUsagePayload(payload: unknown): CodexUsageSnapshot {
+export function parseCodexUsagePayload(payload: unknown, receivedAt?: number): CodexUsageSnapshot {
   const data = objectValue(payload)
   const rateLimits = objectValue(data?.rate_limits_by_limit_id)
   const normal = unwrapRateLimit(data?.rate_limit ?? data?.rate_limits ?? rateLimits?.codex ?? data)
@@ -211,9 +213,25 @@ export function parseCodexUsagePayload(payload: unknown): CodexUsageSnapshot {
 
   for (const [fallback, value] of windows) {
     const parsed = parseWindow(value)
-    if (!parsed) continue
-    const kind = classifyWindow(parsed.windowSeconds, fallback)
-    if (kind && !snapshot[kind]) snapshot[kind] = parsed.quota
+    if (parsed) {
+      const kind = classifyWindow(parsed.windowSeconds, fallback)
+      if (kind && !snapshot[kind]) snapshot[kind] = parsed.quota
+    }
+    const window = objectValue(value)
+    if (!window) continue
+    const duration = numberValue(window.limit_window_seconds ?? window.window_seconds)
+    const windowSeconds = duration !== undefined && duration > 0 ? duration : undefined
+    const absoluteReset = parseResetAt(window.reset_at ?? window.resets_at ?? window.resetAt)
+    const relativeReset = numberValue(window.reset_after_seconds ?? window.reset_after)
+    const estimatedDate = relativeReset !== undefined && relativeReset >= 0 && receivedAt !== undefined && Number.isFinite(receivedAt) ? new Date(receivedAt + relativeReset * 1000) : undefined
+    const estimatedReset = estimatedDate && Number.isFinite(estimatedDate.getTime()) ? estimatedDate.toISOString() : undefined
+    const display: CodexDisplayQuotaWindow = {
+      source: fallback === "fiveHour" ? "primary" : "secondary",
+      ...(windowSeconds !== undefined ? { windowSeconds } : {}),
+      ...(parsed ? { remainingPercent: parsed.quota.remainingPercent } : {}),
+      ...(absoluteReset ? { resetAt: absoluteReset } : estimatedReset ? { resetAt: estimatedReset, resetEstimated: true } : {}),
+    }
+    if (display.remainingPercent !== undefined || display.resetAt || windowSeconds !== undefined) (snapshot.displayWindows ||= []).push(display)
   }
 
   const available = parseUnusedCodexResetCredits(payload)
@@ -237,6 +255,7 @@ async function fetchCodexUsage(account: ProviderApiKey): Promise<CodexUsageSnaps
     return { status: response.status, body: await response.text() }
   }
   const response = await request(getUsageUrl())
+  const receivedAt = now()
   if (response.status < 200 || response.status >= 300) {
     throw Object.assign(new Error(`Codex usage request failed (${response.status}).`), { status: response.status })
   }
@@ -246,7 +265,7 @@ async function fetchCodexUsage(account: ProviderApiKey): Promise<CodexUsageSnaps
   } catch {
     throw new Error("Codex usage response was not valid JSON.")
   }
-  const snapshot = parseCodexUsagePayload(payload)
+  const snapshot = parseCodexUsagePayload(payload, receivedAt)
   try {
     const url = new URL(getUsageUrl())
     url.pathname = url.pathname.replace(/\/usage\/?$/, "/rate-limit-reset-credits")
@@ -275,6 +294,7 @@ function resultFromCache(cached: CachedCodexUsage, stale: boolean): CodexUsageRe
     ...(cached.snapshot?.planType ? { planType: cached.snapshot.planType } : {}),
     fiveHour: cached.snapshot?.fiveHour || null,
     weekly: cached.snapshot?.weekly || null,
+    ...(cached.snapshot?.displayWindows ? { displayWindows: cached.snapshot.displayWindows } : {}),
     resetCredits: cached.snapshot?.resetCredits,
     resetCreditsError: cached.snapshot?.resetCreditsError,
     ...(cached.snapshot?.unusedResetCredits !== undefined ? { unusedResetCredits: cached.snapshot.unusedResetCredits } : {}),

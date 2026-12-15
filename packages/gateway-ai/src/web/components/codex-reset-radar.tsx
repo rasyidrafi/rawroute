@@ -16,10 +16,15 @@ function ResetDate({ label, at, loading }: { label: string; at?: string; loading
 }
 
 function Forecast({ label, value, loading }: { label: string; value?: ResetForecast; loading: boolean }) {
+  const confidence = value?.confidence
+  const confidenceLabel = confidence === "high" ? "High confidence"
+    : confidence === "medium" ? "Medium confidence"
+      : confidence === "low" ? "Low confidence"
+        : "Confidence unknown"
   return <div className="grid gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-medium">{label}</h3>
-      {loading ? <Skeleton className="h-5 w-28" /> : value?.confidence && <Badge variant="outline">{value.confidence} confidence</Badge>}
+      {loading ? <Skeleton className="h-5 w-28" /> : confidence && <Badge variant="outline">{confidenceLabel}</Badge>}
     </div>
     {([24, 48] as const).map(hours => {
       const probability = hours === 24 ? value?.next24 : value?.next48
@@ -61,7 +66,7 @@ export function RadarCard({ data, loading = true, failed = false }: { data?: Res
         </>}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
           {loading ? <Skeleton className="h-4 w-56 max-w-full" /> : <span>{data?.updatedAt ? "Forecast updated " + formatAppDateTime(data.updatedAt) + " · " : ""}{getAppTimeZone()}</span>}
-          <a href="https://codex-reset.com/" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:underline">codex-reset.com<ArrowUpRightIcon className="size-3.5" /></a>
+          <a href="https://codex-reset.com/" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:underline">Codex Reset<ArrowUpRightIcon className="size-3.5" /></a>
         </div>
       </div>
     </CardContent>

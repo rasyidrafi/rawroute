@@ -1,20 +1,24 @@
-import { liveModel, liveProvider, realtimeModels } from "../../contracts/catalog"
+import { realtimeCatalog } from "../codex/realtime-access"
+import { liveModel, realtimeModels } from "../../contracts/catalog"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { listModels, listProviders } from "../store"
+import { listModels, listProviders, listProviderApiKeys } from "../store"
 import { createRealtimeCall, hangupRealtimeCall } from "./realtime"
 import { authenticateRealtime, issueRealtimeSecret } from "./realtime-auth"
+
+const realtimeIds = new Set<string>(realtimeModels)
 
 async function capabilities(request: Request) {
   const principal = await authenticateRealtime(request)
   if (!principal) return Response.json({ error: { message: "Invalid gateway API key." } }, { status: 401 })
   return runInWorkspace(principal.auth.workspace, async () => {
     const [providers, models] = await Promise.all([listProviders(), listModels()])
-    const data = realtimeModels.filter(model => liveProvider(providers, models, model) &&
-      (!principal.session || principal.session.model === model || principal.session.model === "codex/" + model)).map(model => {
-      const id = "codex/" + model
-      if (model === liveModel) return { id, transports: ["webrtc"], formats: ["native", "openai"], events: "sideband", tools: ["delegate_task"], voice: false, turn_control: "server" }
-      if (model === "skydive") return { id, transports: ["webrtc"], formats: ["skydive"], client_formats: ["canonical", "openai"], events: "data_channel", data_channel: 0, video: "H264", hangup: "cooperative", experimental: true }
-      return { id, events: "websocket_or_data_channel", transports: ["websocket", "webrtc"], formats: ["openai"], voice: "session.update", tools: "upstream" }
+    const provider = providers.find(p => p.prefix === "codex")
+    const rows = provider ? realtimeCatalog(provider, models, await listProviderApiKeys(provider.id)) : []
+    const data = rows.filter(({ model, status }) => realtimeIds.has(model) && status !== "unavailable" &&
+      (!principal.session || principal.session.model === model || principal.session.model === "codex/" + model)).map(({ model, id, status }) => {
+      if (model === liveModel) return { id, status, transports: ["webrtc"], formats: ["native", "openai"], events: "sideband", tools: ["delegate_task"], voice: "account", voice_catalog: "/v1/audio/voices", voice_override: "best_effort", controls: ["speech.append", "delegation.progress", "delegation.complete", "session.close"], turn_control: "server" }
+      if (model === "skydive") return { id, status, transports: ["webrtc"], formats: ["skydive"], client_formats: ["canonical", "openai"], events: "data_channel", data_channel: 0, video: "H264", hangup: "cooperative", experimental: true }
+      return { id, status, events: "websocket_or_data_channel", transports: ["websocket", "webrtc"], formats: ["openai"], voice: "session.update", tools: "upstream" }
     })
     return Response.json({ object: "list", data, requires_unlimited_key: true, entitlement: "upstream" }, { headers: { "cache-control": "no-store" } })
   })

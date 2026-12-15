@@ -27,6 +27,15 @@ export function createRealtimeSessions<T extends Session>() {
       entries.set(id, { owner, workspaceId, accountId, info, value, claimed: false })
       return true
     },
+    switchAccount(id: string, accountId: string, accountName: string) {
+      const entry = entries.get(id)
+      if (!entry || accounts.has(accountId)) return false
+      accounts.add(accountId)
+      accounts.delete(entry.accountId)
+      entry.accountId = accountId
+      entry.info.accountName = accountName
+      return true
+    },
     delete(id: string) {
       const entry = entries.get(id)
       if (!entry) return

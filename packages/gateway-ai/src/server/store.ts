@@ -6,7 +6,7 @@ import { initializeAiPersistence } from "./local-db"
 import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/storage-config"
 
 import { gatewayModelId, cleanAliasId } from "./model-identifiers"
-import { canRemoveManagedModel } from "../contracts/catalog"
+import { canRemoveManagedModel, isLiveTarget, builtInCodexModels } from "../contracts/catalog"
 import { localCacheDelete, localCacheGet, localCacheSet } from "@rawroute/platform/server/local-cache"
 import { planCatalog, type CatalogAction } from "./catalog-plan"
 import type { CanonicalModelSummary, ApiKey, AppData, Model, ModelAlias, ModelCombo, Provider, ProviderApiKey, ProviderApiKeyInput } from "../contracts/domain"
@@ -525,6 +525,20 @@ function managedModelInput(existing: Model | undefined, input: Partial<Model>, d
   return input
 }
 
+function protectedRealtimeId(id: string) {
+  return builtInCodexModels.some(model => id === `codex/${model}`)
+}
+
+function checkRealtimeMutation(prefix: string, existing: Model | undefined, input: Partial<Model> & { originalId?: string }, discover: boolean) {
+  const existingProtected = !!existing && (protectedRealtimeId(existing.gatewayModelId || existing.id) || isLiveTarget({ prefix }, existing))
+  const requestedId = normalizedGatewayId(input.gatewayModelId || (!input.originalId ? input.id : undefined) || existing?.gatewayModelId || existing?.id || "")
+  const requestedUpstream = input.upstreamModel || existing?.upstreamModel || ""
+  const requestedProtected = protectedRealtimeId(requestedId) || prefix === "codex" && builtInCodexModels.includes(requestedUpstream)
+  if (!existingProtected && !requestedProtected) return
+  if (existingProtected && !discover && existing?.enabled === false && input.enabled === true && Object.keys(input).every(key => key === "originalId" || key === "enabled")) return
+  throw new Error("Built-in realtime models cannot be changed.")
+}
+
 /** Internal catalog writer; ownership is checked again inside the transaction. */
 export async function reconcileDiscoveredModel(providerId: string, input: Pick<Model, "gatewayModelId" | "name" | "upstreamModel" | "discovery">) {
   const model = isMemoryBackend() ? memoryUpsertModel(providerId, input, true) : await sqliteUpsertModel(providerId, input, true)
@@ -988,6 +1002,7 @@ export async function upsertModel(providerId: string, input: Partial<Model> & { 
 }
 
 export async function deleteModel(providerId: string, modelId: string): Promise<void> {
+  if (protectedRealtimeId(modelId)) throw new Error("Built-in realtime models cannot be changed.")
   if (isMemoryBackend()) memorySecurityMutation("model", "config.delete", () => memoryDeleteModel(providerId, modelId))
   else await sqliteDeleteModel(providerId, modelId)
   invalidateRoutingCaches()
@@ -1712,6 +1727,8 @@ export async function sqliteUpsertModelInTransaction(transaction: Transaction, p
     const existing = existingSnapshot?.exists ? modelFromSnapshot(existingSnapshot, providerId) : undefined
     if (input.originalId && !existing) throw new Error("Model not found.")
 
+    checkRealtimeMutation(String(providerDocSnapshot.data()?.prefix || ""), existing, input, discover)
+
     input = { ...input, ...managedModelInput(existing, input, discover) }
     const rawGatewayModelId = input.gatewayModelId || (!input.originalId ? input.id : undefined) || existing?.gatewayModelId || existing?.id || ""
     const gatewayModelId = normalizedGatewayId(rawGatewayModelId)
@@ -1767,6 +1784,8 @@ async function sqliteDeleteModel(providerId: string, modelId: string): Promise<v
     const snapshot = await transaction.get(ref)
     if (!snapshot.exists) return
     const model = modelFromSnapshot(snapshot, providerId)
+    const provider = await transaction.get(providerRef(providerId))
+    if (protectedRealtimeId(model.gatewayModelId || model.id) || isLiveTarget({ prefix: String(provider.data()?.prefix || "") }, model)) throw new Error("Built-in realtime models cannot be changed.")
     if ((model.source === "linked" || model.source === "discovered") && !canRemoveManagedModel(model)) throw new Error("This model is still listed; disable it instead.")
     const reservation = await sqliteGatewayIdReservation(transaction, model.gatewayModelId || model.id, gatewayIdOwner("model", `${providerId}:${model.id}`))
     transaction.delete(ref)
@@ -2131,6 +2150,8 @@ function memoryUpsertModel(providerId: string, input: Partial<Model> & { origina
   const existing = input.originalId ? slot.get(input.originalId) : undefined
   if (input.originalId && !existing) throw new Error("Model not found.")
 
+  checkRealtimeMutation(provider.prefix, existing, input, discover)
+
   input = { ...input, ...managedModelInput(existing, input, discover) }
   const modelId = existing ? input.originalId! : crypto.randomUUID()
   const rawGatewayModelId = input.gatewayModelId || (!input.originalId ? input.id : undefined) || existing?.gatewayModelId || existing?.id || ""
@@ -2190,6 +2211,7 @@ function memoryDeleteModel(providerId: string, modelId: string): void {
   const slot = state.models.get(providerId)
   const model = slot?.get(modelId)
   if (!model || !slot) return
+  if (protectedRealtimeId(model.gatewayModelId || model.id) || isLiveTarget(provider, model)) throw new Error("Built-in realtime models cannot be changed.")
   if ((model.source === "linked" || model.source === "discovered") && !canRemoveManagedModel(model)) throw new Error("This model is still listed; disable it instead.")
   slot.delete(modelId)
   releaseMemoryGatewayId(state, normalizedGatewayId(model.gatewayModelId || model.id), gatewayIdOwner("model", `${providerId}:${model.id}`))

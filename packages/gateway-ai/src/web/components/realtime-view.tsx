@@ -1,27 +1,60 @@
 import { useState } from "react"
-import { AudioLinesIcon, RefreshCwIcon, SquareIcon } from "lucide-react"
+import { AudioLinesIcon, LogInIcon, RefreshCwIcon, SquareIcon } from "lucide-react"
+import { Link } from "react-router"
 import useSWR from "swr"
 import { toast } from "sonner"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Badge } from "@rawroute/ui/badge"
 import { Button } from "@rawroute/ui/button"
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@rawroute/ui/card"
+import { EmptyState } from "@rawroute/ui/empty-state"
 import { LoadingSpinner } from "@rawroute/ui/loading-spinner"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { ConfirmAction, EmptyTableRow, LoadError } from "@rawroute/ui/resource-feedback"
 import { Table, TableBody, TableCell, TableColumns, TableRow } from "@rawroute/ui/table"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
+import { aiPagePaths } from "../../contracts/pages"
 import { formatDuration } from "../../contracts/usage-display"
 import { AiContentSkeleton } from "../skeletons"
+import { AccountVoiceCard } from "./account-voice"
+import { CallingModels, type CallingProviderData } from "./calling-models"
+import { CallingEndpointsCard, ConnectAppCard, SessionOptionsCard } from "./calling-guide"
 
 export type RealtimeCall = { model?: string; id: string; apiKeyId: string; apiKeyName: string; accountName: string; startedAt: number; status: "connecting" | "active" | "stopping" | "stop_failed" }
 type RealtimeResponse = { calls: RealtimeCall[]; now: number }
 
 export function RealtimeView() {
+  const { data, error, isLoading, isValidating, mutate: mutateProvider } = useSWR<CallingProviderData>("/api/admin/providers/codex")
+  const [scope, setScope] = useState("all")
+  const [voiceWrites, setVoiceWrites] = useState(0)
+  const [voiceAttempted, setVoiceAttempted] = useState(false)
+  if (error && !data) return <LoadError title="Voice & Calling unavailable" error={error} retrying={isValidating} onRetry={() => void mutateProvider()} />
+  if (isLoading || !data) return <AiContentSkeleton variant="realtime" />
+  const selectedScope = scope
+  const options = [{ value: "all", label: "All accounts" }, ...data.apiKeys.map(account => ({ value: account.id, label: `${account.email || account.name || "Unnamed account"}${account.enabled ? "" : " (disabled)"}` })), ...(scope !== "all" && !data.apiKeys.some(account => account.id === scope) ? [{ value: scope, label: "Unavailable account" }] : [])]
+
+  return <DashboardPage>
+    <div className="flex flex-wrap items-center justify-between gap-4"><h1 className="text-2xl font-semibold tracking-tight">Voice &amp; Calling</h1>
+      {!!data.apiKeys.length && <div className="flex flex-wrap items-center gap-2"><span className="text-sm text-muted-foreground">Applying settings for</span><Select disabled={voiceWrites > 0} items={options} value={selectedScope} onValueChange={value => { if (value) setScope(value) }}><SelectTrigger size="sm" aria-label="Account scope"><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{options.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectGroup></SelectContent></Select></div>}
+    </div>
+    {error && <p role="alert" className="text-sm text-destructive">Unable to refresh account settings. Try again.</p>}
+    {!data.apiKeys.length && <EmptyState icon={AudioLinesIcon} title="Connect a Codex account" description="Add your first account to choose a voice, view available models and connect a calling app." action={<Button nativeButton={false} render={<Link to={aiPagePaths.codex} />}><LogInIcon />Add Codex Account</Button>} />}
+    {(!!data.apiKeys.length || voiceAttempted) && <>
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2"><AccountVoiceCard accounts={data.apiKeys} scope={selectedScope} onSavingChange={saving => { if (saving) setVoiceAttempted(true); setVoiceWrites(count => count + (saving ? 1 : -1)) }} /><ConnectAppCard /></div>
+      <CallingModels data={data} refresh={() => void mutateProvider()} />
+      <SessionOptionsCard />
+      <CallingEndpointsCard />
+    </>}
+    <RealtimeCalls />
+  </DashboardPage>
+}
+
+function RealtimeCalls() {
   const { apiDelete } = useDashboardApi()
   const { data, error, isLoading, isValidating, mutate } = useSWR<RealtimeResponse>("/api/admin/realtime", { refreshInterval: 10000 })
   const [pending, setPending] = useState<string | null>(null)
   if (error && !data) return <LoadError title="Realtime calls unavailable" error={error} retrying={isValidating} onRetry={() => void mutate()} />
-  if (isLoading || !data) return <AiContentSkeleton variant="realtime" />
+  if (isLoading || !data) return <Card><CardHeader><CardTitle variant="icon"><AudioLinesIcon className="size-5" />Active calls</CardTitle></CardHeader><CardContent><LoadingSpinner /></CardContent></Card>
 
   async function stop(call: RealtimeCall) {
     setPending(call.id)
@@ -36,10 +69,10 @@ export function RealtimeView() {
     } finally { setPending(null) }
   }
 
-  return <DashboardPage><Card><CardHeader><CardTitle variant="icon"><AudioLinesIcon className="size-5" />Realtime calls</CardTitle><CardAction><Button variant="outline" aria-busy={isValidating} disabled={isValidating} onClick={() => void mutate()}>{isValidating ? <LoadingSpinner /> : <RefreshCwIcon />}Refresh</Button></CardAction></CardHeader><CardContent>
+  return <Card><CardHeader><CardTitle variant="icon"><AudioLinesIcon className="size-5" />Active calls</CardTitle><CardAction><Button variant="outline" aria-busy={isValidating} disabled={isValidating} onClick={() => void mutate()}>{isValidating ? <LoadingSpinner /> : <RefreshCwIcon />}Refresh</Button></CardAction></CardHeader><CardContent>
     {error && <p role="alert" className="mb-3 text-sm text-destructive">Unable to refresh calls. Try again.</p>}
     <RealtimeCallsTable calls={data.calls} now={data.now} pending={pending} onStop={stop} />
-  </CardContent></Card></DashboardPage>
+  </CardContent></Card>
 }
 
 

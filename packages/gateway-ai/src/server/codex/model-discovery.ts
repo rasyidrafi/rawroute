@@ -4,6 +4,7 @@ import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 
 import type { ProviderApiKey } from "../../contracts/domain"
 import type { CodexDiscoveryStatus } from "../../contracts/codex"
+import { isLiveTarget, builtInCodexModels } from "../../contracts/catalog"
 import { listProviderModels, listProviders, reconcileDiscoveredModel, routingConfigurationRevision } from "../store"
 import { listCodexAccounts } from "./oauth"
 import { fetchCodexAccount, prepareCodexAccount, readCodexAccountRevision } from "./upstream"
@@ -205,12 +206,14 @@ async function refresh(force: boolean, workspaceId: string): Promise<CodexDiscov
     const existing = await listProviderModels(provider.id)
     const candidates = new Map(observations)
     for (const model of existing) {
-      if (model.source === "discovered" && !candidates.has(model.upstreamModel)) candidates.set(model.upstreamModel, { name: model.name, accountIds: [] })
+      if (model.source === "discovered" && !isLiveTarget(provider, model) && !candidates.has(model.upstreamModel)) candidates.set(model.upstreamModel, { name: model.name, accountIds: [] })
     }
     const existingByGatewayId = new Map(existing.map(model => [model.gatewayModelId, model]))
     await mapConcurrent([...candidates], 1, async ([id, observed]) => {
+      if (builtInCodexModels.includes(id)) { status.skipped++; return }
       const gatewayModelId = `codex/${id}`
       const model = existingByGatewayId.get(gatewayModelId)
+      if (model && isLiveTarget(provider, model)) { status.skipped++; return }
       if (model && model.source !== "discovered") { status.skipped++; return }
       const retained = model?.discovery?.accountIds.filter(accountId => failed.has(accountId)) || []
       const accountIds = [...new Set([...observed.accountIds, ...retained])].sort()

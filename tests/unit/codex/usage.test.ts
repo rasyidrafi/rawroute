@@ -164,6 +164,7 @@ describe("Codex usage", () => {
     })).toEqual({
       fiveHour: null,
       weekly: { usedPercent: 8, remainingPercent: 92 },
+      displayWindows: [{ source: "secondary", windowSeconds: 604800, remainingPercent: 92 }],
     })
   })
 
@@ -176,7 +177,41 @@ describe("Codex usage", () => {
     })).toEqual({
       fiveHour: null,
       weekly: { usedPercent: 8, remainingPercent: 92 },
+      displayWindows: [{ source: "primary", windowSeconds: 604800, remainingPercent: 92 }],
     })
+  })
+
+  test("retains partial and nonstandard windows separately from redemption quota", () => {
+    const result = parseCodexUsagePayload({ rate_limit: {
+      primary_window: { limit_window_seconds: 10800, used_percent: 0, reset_after_seconds: 120 },
+      secondary_window: { reset_at: 1_800_000_000 },
+    } }, 1_700_000_000_000)
+    expect(result.fiveHour).toBeNull()
+    expect(result.weekly).toBeNull()
+    expect(result.displayWindows).toEqual([
+      { source: "primary", windowSeconds: 10800, remainingPercent: 100, resetAt: "2023-11-14T22:15:20.000Z", resetEstimated: true },
+      { source: "secondary", resetAt: "2027-01-15T08:00:00.000Z" },
+    ])
+    expect(parseCodexUsagePayload({ rate_limit: { primary_window: { reset_after_seconds: 10 } } }).displayWindows).toBeUndefined()
+    expect(parseCodexUsagePayload({ rate_limit: { primary_window: { reset_after_seconds: -1 } } }, 1_700_000_000_000).displayWindows).toBeUndefined()
+  })
+
+  workspaceTest("retains display-only windows through cache reads", async () => {
+    setCodexUsageCacheForTests(new FakeCache())
+    setCodexUsageClockForTests(() => 1_700_000_000_000)
+    setCodexUsageApiCallForTests(async (_account, input) => input.url.endsWith("/rate-limit-reset-credits")
+      ? { status: 200, body: '{"credits":[]}' }
+      : { status: 200, body: JSON.stringify({ rate_limit: { secondary_window: { reset_after_seconds: 60 } } }) })
+    try {
+      const first = await getCodexUsageForAccount(account)
+      const cached = await getCodexUsageForAccount(account)
+      expect(first.weekly).toBeNull()
+      expect(cached.displayWindows).toEqual([{ source: "secondary", resetAt: "2023-11-14T22:14:20.000Z", resetEstimated: true }])
+    } finally {
+      setCodexUsageCacheForTests()
+      setCodexUsageClockForTests()
+      setCodexUsageApiCallForTests()
+    }
   })
 
   test("counts reset credits from supported upstream response fields", () => {
