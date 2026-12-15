@@ -37,9 +37,14 @@ export function createTranscriber(fetchAccount: typeof fetchCodexAccount = fetch
     if (!bytes) return error("Request body is missing or too large.", 413)
     let form: FormData
     try { form = await new Response(new Uint8Array(bytes), { headers: { "content-type": contentType } }).formData() } catch { return error("Invalid multipart form.") }
-    const allowed = new Set(["model", "file", "language", "response_format"])
-    for (const key of form.keys()) {
-      if (!allowed.has(key) || form.getAll(key).length !== 1) return error(`Unsupported or repeated field: ${key}.`)
+    const allowed = new Set(["model", "file", "language", "languages[]", "response_format"])
+    const seen = new Set<string>()
+    for (const [key, value] of form) {
+      // T3 sends repeated vocabulary hints. Codex accepts only audio and a single language.
+      if (key === "keywords[]" && typeof value === "string") continue
+      const field = key === "languages[]" ? "language" : key
+      if (!allowed.has(key) || seen.has(field)) return error(`Unsupported or repeated field: ${key}.`)
+      seen.add(field)
     }
     const model = form.get("model")
     if (model !== "codex-transcribe" && model !== "codex/codex-transcribe") return error("Unsupported transcription model.")
@@ -47,7 +52,7 @@ export function createTranscriber(fetchAccount: typeof fetchCodexAccount = fetch
     if (!(file instanceof File) || !file.size) return error("A non-empty audio file is required.")
     const format = audioFormat(file)
     if (!format) return error("Unsupported audio format.")
-    const language = form.get("language")
+    const language = form.get("language") ?? form.get("languages[]")
     if (language !== null && (typeof language !== "string" || language.length > 100)) return error("Invalid language.")
     const responseFormat = form.get("response_format")
     if (responseFormat !== null && responseFormat !== "json" && responseFormat !== "text") return error("Unsupported response format.")

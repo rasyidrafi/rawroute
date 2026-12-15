@@ -12,6 +12,34 @@ function formRequest(fields: Record<string, string | File> = {}) {
 }
 
 describe("Codex transcription", () => {
+  test.each([null, "id"])("accepts T3 dictation with repeated keywords and language %s", async language => {
+    const form = new FormData()
+    form.set("model", "codex/codex-transcribe")
+    if (language) form.set("languages[]", language)
+    form.append("keywords[]", "RawRoute")
+    form.append("keywords[]", "Bun")
+    form.set("file", new File(["audio"], "dictation.wav", { type: "audio/wav" }))
+    const transcribe = createTranscriber(async (_account, _url, init) => {
+      const body = init?.body as FormData
+      expect([...body.keys()]).toEqual(language ? ["file", "language"] : ["file"])
+      expect(body.get("language")).toBe(language)
+      return Response.json({ text: "halo" })
+    })
+    const result = await transcribe(new Request("https://gateway.test/v1/audio/transcriptions", { method: "POST", body: form }), account)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual({ text: "halo" })
+  })
+
+  test("rejects ambiguous language hints and file-valued keywords", async () => {
+    const transcribe = createTranscriber(async () => { throw new Error("unexpected dispatch") })
+    for (const key of ["language", "languages[]"]) {
+      const form = await formRequest({ "languages[]": "id" }).formData()
+      form.append(key, "en")
+      expect((await transcribe(new Request("https://gateway.test", { method: "POST", body: form }), account)).status).toBe(400)
+    }
+    expect((await transcribe(formRequest({ "keywords[]": new File(["x"], "x") }), account)).status).toBe(400)
+  })
+
   test("forwards only supported fields to the fixed endpoint and returns text", async () => {
     const transcribe = createTranscriber(async (selected, url, init, _version, _before, expected) => {
       expect(selected).toBe(account)
