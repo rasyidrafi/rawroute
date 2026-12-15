@@ -34,7 +34,7 @@ export function routingModelCatalog(providers: Provider[], models: Model[], alia
   const providerIndex = new Map(providers.map((provider) => [provider.id, provider]))
   const modelIndex = new Map(models.flatMap((model) => [[model.id, model], [modelGatewayId(model), model]] as const))
   const shares = new Map(sharedModels.map((share) => [share.id, share]))
-  const modelAvailable = (model: Model | undefined) => Boolean(model?.enabled && !modelUnavailable(model) && providerIndex.get(model.providerId)?.enabled)
+  const modelAvailable = (model: Model | undefined) => Boolean(model?.enabled && !modelUnavailable(model) && providerIndex.get(model.providerId)?.enabled && !isLiveTarget(providerIndex.get(model.providerId), model))
   const aliasAvailable = (alias: ModelAlias) => alias.sharedModelId
     ? shares.get(alias.sharedModelId)?.status === "active"
     : modelAvailable(modelIndex.get(alias.targetModelId))
@@ -76,10 +76,29 @@ export function routingModelCatalog(providers: Provider[], models: Model[], alia
   return entries
 }
 
+export const liveModel = "gpt-live-1.1-codex"
+export const liveGatewayId = "codex/" + liveModel
+
+export function isLiveTarget(provider: Pick<Provider, "prefix"> | undefined, model: Model) {
+  return provider?.prefix === "codex" && (model.upstreamModel === liveModel || modelGatewayId(model) === liveGatewayId)
+}
+
+// Voice is a transport capability, not a Responses discovery entry.
+export function liveProvider(providers: Provider[], models: Model[]) {
+  const provider = providers.find(p => p.prefix === "codex" && p.enabled && p.enabledApiKeyCount > 0)
+  if (!provider) return
+  const configured = models.find(m => m.providerId === provider.id && modelGatewayId(m) === liveGatewayId)
+  if (configured && (!configured.enabled || modelUnavailable(configured))) return
+  return { provider, configured }
+}
+
 export function catalogModels(providers: Provider[], models: Model[], aliases: ModelAlias[] = [], combos: ModelCombo[] = [], sharedModels: SharedModelView[] = []) {
-  return routingModelCatalog(providers, models, aliases, combos, sharedModels)
-    .filter((entry) => entry.available)
+  const entries = routingModelCatalog(providers, models, aliases, combos, sharedModels)
+    .filter((entry) => entry.available && entry.id !== liveGatewayId)
     .map(({ id, created, owned_by, protocol }) => ({ id, object: "model" as const, created, owned_by, protocol }))
+  const live = liveProvider(providers, models)
+  if (live) entries.push({ id: liveGatewayId, object: "model", created: Math.floor(Date.parse(live.provider.createdAt) / 1000), owned_by: "codex", protocol: "openai-realtime" })
+  return entries
 }
 
 export function catalogLiteLlmModelInfo(providers: Provider[], models: Model[], aliases: ModelAlias[] = []) {
@@ -94,7 +113,7 @@ export function catalogLiteLlmModelInfo(providers: Provider[], models: Model[], 
   for (const model of models) {
     if (!model.enabled || modelUnavailable(model)) continue
     const provider = enabledProviders.get(model.providerId)
-    if (!provider) continue
+    if (!provider || isLiveTarget(provider, model)) continue
     const gatewayModelId = modelGatewayId(model)
     if (!enabledModels.has(gatewayModelId)) enabledModels.set(gatewayModelId, { model, provider })
     if (provider.protocol !== "openai-chat") continue

@@ -29,9 +29,11 @@ const server = serve({
   development: process.env.NODE_ENV === "production" ? false : { hmr: true, console: true },
   idleTimeout: 60,
   maxRequestBodySize: 128 * 1024 * 1024,
+  websocket: aiServer.realtime.websocket,
   routes: {
     ...Object.fromEntries(Object.values(pagePaths).map((path) => [path, { GET: index, HEAD: index }])),
     ...apiRoutes,
+    "/v1/realtime": { GET: aiServer.realtime.upgrade },
     "/not-found.css": { GET: notFoundStylesResponse, HEAD: notFoundStylesResponse },
   },
   fetch(request) {
@@ -52,7 +54,8 @@ function stop() {
     recordLog("system.stopping")
     const force = setTimeout(() => { void server.stop(true) }, 30_000)
     try {
-      await Promise.all([server.stop(false), storageServer.stop()])
+      // A WebSocket can otherwise keep server.stop(false) waiting for its own drain.
+      await Promise.all([server.stop(false), storageServer.stop(), aiServer.drain()])
       // Stream monitoring must settle budgets before storage and cache close.
       await drainBackgroundTasks()
       await drainWorkspaceDeletions()

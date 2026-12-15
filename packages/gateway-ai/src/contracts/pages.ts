@@ -16,6 +16,7 @@ export const aiPages = {
   integrationOpencode: { path: "/dashboard/ai/integrations/opencode", skeleton: "integration-opencode", title: "OpenCode integration", scope: "workspace", owner: "ai", app: "ai-gateway" },
   integrationCodex: { path: "/dashboard/ai/integrations/codex", skeleton: "integration-codex", title: "Codex integration", scope: "workspace", owner: "ai", app: "ai-gateway" },
   usageLimits: { path: "/dashboard/ai/usage-limits", skeleton: "usage-limits", title: "Usage & Limits", scope: "workspace", owner: "ai", app: "ai-gateway" },
+  realtime: { path: "/dashboard/ai/realtime", skeleton: "realtime", title: "Realtime", scope: "workspace", owner: "ai", app: "ai-gateway" },
   budgets: { path: "/dashboard/ai/budgets", skeleton: "budgets", title: "Budgets", scope: "workspace", owner: "ai", app: "ai-gateway" },
 } as const satisfies Record<string, DashboardPageMeta>
 

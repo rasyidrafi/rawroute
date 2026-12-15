@@ -12,6 +12,8 @@ import * as ApiAdminCombosByCombo from "./routes/api/admin/combos/by-combo/index
 import * as ApiAdminCombos from "./routes/api/admin/combos/index"
 import * as ApiAdminCombosTest from "./routes/api/admin/combos/test/index"
 import * as ApiAdminEndpointKey from "./routes/api/admin/endpoint-key/index"
+import * as ApiAdminRealtime from "./routes/api/admin/realtime/index"
+import * as ApiAdminRealtimeByCall from "./routes/api/admin/realtime/by-call/index"
 import * as ApiAdminLimits from "./routes/api/admin/limits/index"
 import * as ApiAdminModelPricingJobsByJob from "./routes/api/admin/model-pricing/jobs/by-job/index"
 import * as ApiAdminModelPricingJobs from "./routes/api/admin/model-pricing/jobs/index"
@@ -68,6 +70,8 @@ export const aiServerRoutes = { id: "ai", routes: [
   apiRoute(ApiAdminCombos, "workspace", "/api/admin/combos"),
   apiRoute(ApiAdminCombosTest, "workspace", "/api/admin/combos/test"),
   apiRoute(ApiAdminEndpointKey, "workspace", "/api/admin/endpoint-key"),
+  apiRoute(ApiAdminRealtime, "workspace", "/api/admin/realtime"),
+  apiRoute(ApiAdminRealtimeByCall, "workspace", "/api/admin/realtime/:callId"),
   apiRoute(ApiAdminLimits, "workspace", "/api/admin/limits"),
   apiRoute(ApiAdminModelPricingJobsByJob, "workspace", "/api/admin/model-pricing/jobs/:jobId"),
   apiRoute(ApiAdminModelPricingJobs, "workspace", "/api/admin/model-pricing/jobs"),

@@ -41,6 +41,7 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
     "codex-detail": <ProviderDetailSkeleton codex />,
     "provider-key-detail": <ProviderApiKeyDetailSkeleton />,
     "budgets": <BudgetsSkeleton />,
+    "realtime": <LoadingCard title="Realtime calls" action={<Button variant="outline" disabled><RefreshCwIcon />Refresh</Button>}><LoadingTable columns={["API key", "Account", "Status", "Duration", ""]} /></LoadingCard>,
   }
   const normal = ["budgets"].includes(variant)
   return <DashboardPage spacing={normal ? "normal" : "wide"} width="default" aria-busy="true" aria-label="Loading dashboard" data-slot="dashboard-content-skeleton" data-variant={variant}>

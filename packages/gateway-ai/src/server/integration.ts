@@ -1,3 +1,4 @@
+import { realtimeRelay } from "./realtime-relay"
 import { initializeGatewayIdentity, identitySigningChanged } from "./store"
 import { aiDocumentIntegration, initializeAiPersistence } from "./local-db"
 import { cleanupAiWorkspaceResources } from "./workspace-cleanup"
@@ -56,6 +57,8 @@ async function stopAiServer() {
 
 /** Explicit integration surface: no mutable repository or transport secrets escape. */
 export const aiServer = {
+  realtime: realtimeRelay(),
+  drain: drainGatewayExecutions,
   documentIntegration: aiDocumentIntegration,
   initializePersistence: initializeAiPersistence,
   identity: { initialize: initializeGatewayIdentity, changed: identitySigningChanged },

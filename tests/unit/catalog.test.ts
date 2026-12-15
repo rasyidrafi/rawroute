@@ -125,3 +125,13 @@ test("LiteLLM catalog excludes models Junie cannot call through Chat Completions
 
   expect(catalogLiteLlmModelInfo(incompatibleProviders, incompatibleModels)).toEqual([])
 })
+
+test("live sessions require an enabled Codex account and stay out of the text model list", () => {
+  const codex = { ...provider, prefix: "codex", enabledApiKeyCount: 1, createdAt: model.createdAt }
+  expect(catalogModels([codex], [])).toMatchObject([{ id: "codex/gpt-live-1.1-codex", protocol: "openai-realtime" }])
+  expect(catalogModels([{ ...codex, enabledApiKeyCount: 0 }], [])).toEqual([])
+  expect(catalogModels([codex], [{ ...model, gatewayModelId: "codex/gpt-live-1.1-codex", enabled: false }])).toEqual([])
+  const mapped = { ...model, upstreamModel: "gpt-live-1.1-codex" }
+  expect(catalogModels([codex], [mapped], [alias], [combo]).map(m => m.id)).toEqual(["codex/gpt-live-1.1-codex"])
+  expect(catalogLiteLlmModelInfo([codex], [mapped], [alias])).toEqual([])
+})

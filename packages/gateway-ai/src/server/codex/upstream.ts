@@ -14,9 +14,10 @@ export interface PreparedCodexAccount {
   sessionVersion: number
 }
 
-function unavailable(): Error {
-  return new Error("Codex account is no longer available.")
+export class CodexAccountUnavailableError extends Error {
+  constructor() { super("Codex account is no longer available.") }
 }
+function unavailable(): Error { return new CodexAccountUnavailableError() }
 
 function tokenExpired(expiresAt: string | undefined) {
   if (!expiresAt) return false
@@ -26,22 +27,51 @@ function tokenExpired(expiresAt: string | undefined) {
 
 async function currentAccount(account: ProviderApiKey) {
   const current = await getCodexCredential(account.providerId, account.id)
-  if (!current || !current.enabled || !current.accountId) throw unavailable()
+  if (!current || !current.enabled) throw unavailable()
+  if (!current.accountId) throw new Error("Codex account identity is unavailable.")
   return current
 }
 
-async function currentSession(account: ProviderApiKey, expectedVersion?: number) {
+async function currentSession(account: ProviderApiKey, expectedVersion?: number, expectedAccountId?: string) {
   let current = await currentAccount(account)
+  if (expectedAccountId && current.accountId !== expectedAccountId) throw new Error("Codex account identity changed.")
   let secrets = await readCodexCredentialSecrets(current.id)
   if (!secrets) throw unavailable()
   if (tokenExpired(secrets.expiresAt)) {
     secrets = await refreshCodexCredentialSession(current.providerId, current.id)
     current = await currentAccount(account)
+    if (expectedAccountId && current.accountId !== expectedAccountId) throw new Error("Codex account identity changed.")
   }
   if (expectedVersion !== undefined && secrets.version !== expectedVersion) {
     throw new Error("Codex account changed during model discovery.")
   }
   return { account: current, secrets }
+}
+
+/** Obtain fresh credentials for an existing live call without changing accounts. */
+export async function codexLiveHeaders(account: ProviderApiKey, expectedAccountId: string, forceRefresh = false) {
+  if (forceRefresh) {
+    const current = await currentAccount(account)
+    if (current.accountId !== expectedAccountId) throw new Error("Codex account identity changed.")
+    await refreshCodexCredentialSession(current.providerId, current.id)
+  }
+  const { account: current, secrets } = await currentSession(account, undefined, expectedAccountId)
+  if (current.accountId !== expectedAccountId) throw new Error("Codex account identity changed.")
+  return { authorization: `Bearer ${secrets.accessToken}`, "chatgpt-account-id": expectedAccountId }
+}
+
+export class CodexLiveHangupError extends Error {
+  constructor(readonly status: number) { super("Codex live hangup failed.") }
+}
+
+/** CLIProxyAPI's live client forwards hangup to the standard realtime API. */
+export async function hangupCodexLiveCall(callId: string, headers: Record<string, string>) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(callId)) throw new Error("Invalid live call ID.")
+  const response = await (fetchOverride || globalThis.fetch)(`https://api.openai.com/v1/realtime/calls/${callId}/hangup`, {
+    method: "POST", headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: "no-store",
+  })
+  await response.body?.cancel().catch(() => undefined)
+  if (!response.ok) throw new CodexLiveHangupError(response.status)
 }
 
 function codexUrl(value: string | URL) {
@@ -57,8 +87,9 @@ function codexUrl(value: string | URL) {
   return url
 }
 
-async function send(account: ProviderApiKey, url: URL, init: RequestInit, expectedVersion?: number, beforeDispatch?: () => void) {
-  const { account: current, secrets } = await currentSession(account, expectedVersion)
+async function send(account: ProviderApiKey, url: URL, init: RequestInit, expectedVersion?: number, beforeDispatch?: () => void, expectedAccountId?: string, onDispatchHeaders?: (headers: Record<string, string>) => void) {
+  const { account: current, secrets } = await currentSession(account, expectedVersion, expectedAccountId)
+  if (expectedAccountId && current.accountId !== expectedAccountId) throw unavailable()
   const headers = new Headers(init.headers)
   headers.set("authorization", `Bearer ${secrets.accessToken}`)
   headers.set("accept", headers.get("accept") || "application/json")
@@ -67,6 +98,7 @@ async function send(account: ProviderApiKey, url: URL, init: RequestInit, expect
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   try {
     beforeDispatch?.()
+    onDispatchHeaders?.({ authorization: headers.get("authorization")!, "chatgpt-account-id": current.accountId! })
     return await (fetchOverride || globalThis.fetch)(url, { ...init, headers, signal, cache: "no-store" })
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
@@ -88,10 +120,12 @@ export async function fetchCodexAccount(
   init: RequestInit = {},
   expectedVersion?: number,
   beforeDispatch?: () => void,
+  expectedAccountId?: string,
+  onDispatchHeaders?: (headers: Record<string, string>) => void,
 ) {
   const url = codexUrl(input)
   const method = (init.method || "GET").toUpperCase()
-  const response = await send(account, url, init, expectedVersion, beforeDispatch)
+  const response = await send(account, url, init, expectedVersion, beforeDispatch, expectedAccountId, onDispatchHeaders)
   if (response.status !== 401 || method !== "GET") return response
 
   await refreshCodexCredentialSession(account.providerId, account.id)
@@ -102,7 +136,7 @@ export async function fetchCodexAccount(
   if (expectedVersion !== undefined && secrets.version === expectedVersion) {
     throw new Error("Codex account changed during model discovery.")
   }
-  return send(account, url, init, expectedVersion === undefined ? undefined : secrets.version, beforeDispatch)
+  return send(account, url, init, expectedVersion === undefined ? undefined : secrets.version, beforeDispatch, expectedAccountId, onDispatchHeaders)
 }
 
 /** Refresh expired credentials before taking a discovery snapshot. */

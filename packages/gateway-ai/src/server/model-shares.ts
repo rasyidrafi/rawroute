@@ -9,7 +9,7 @@ import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/wo
 import { getWorkspace, listWorkspaces } from "@rawroute/platform/server/runtime"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
 import { attachWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
-import { modelUnavailable } from "../contracts/catalog"
+import { isLiveTarget, modelUnavailable } from "../contracts/catalog"
 import { getBudgetWindow } from "./analytics"
 
 let localDatabase: SqliteDatabase | undefined
@@ -105,7 +105,7 @@ async function activeSource(share: ModelShare, includeTiers=true) {
     const [models, providers] = await Promise.all([listModels(), listProviders()])
     const model = models.find((entry) => entry.id === share.sourceModelId)
     const provider = model ? providers.find((entry) => entry.id === model.providerId) : undefined
-    if (!model || !provider || !model.enabled || modelUnavailable(model) || provider.enabled === false) return undefined
+    if (!model || !provider || !model.enabled || modelUnavailable(model) || isLiveTarget(provider, model) || provider.enabled === false) return undefined
     const paused = share.onlyDuringUnlimited && !(await getBudgetWindow()).bypassLimits
     return { owner, model, provider, paused, configuredTiers:includeTiers ? await configuredModelTiers(model.id) : undefined }
   })
@@ -167,7 +167,7 @@ export async function setModelShareTargets(sourceModelId: string, recipientWorks
   if ([...conditional].some(id => typeof id !== "string" || !selected.has(id))) throw new Error("Unlimited Mode conditions must refer to selected workspaces.")
   const now = new Date().toISOString()
   const currentByRecipient = new Map(current.map((share) => [share.recipientWorkspaceId, share]))
-  if ((!model.enabled || modelUnavailable(model) || !provider.enabled) && recipients.some(id => {
+  if ((!model.enabled || modelUnavailable(model) || isLiveTarget(provider, model) || !provider.enabled) && recipients.some(id => {
     const existing = currentByRecipient.get(id)
     return existing?.status !== "active" || Boolean(existing.onlyDuringUnlimited) !== conditional.has(id)
   })) throw new Error("Only available enabled models on enabled providers can be shared.")
