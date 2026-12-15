@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client"
 GlobalRegistrator.register()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const { DashboardApiProvider } = await import("@rawroute/platform/web/api-context")
+const { Toaster, toast } = await import("sonner")
 const { AccountVoiceCard } = await import("../../src/web/components/account-voice")
 
 const accounts = [
@@ -26,6 +27,7 @@ afterEach(async () => {
   if (root) await act(async () => root!.unmount())
   root = undefined
   container?.remove()
+  toast.dismiss()
   globalThis.fetch = originalFetch
 })
 afterAll(async () => { await GlobalRegistrator.unregister() })
@@ -49,7 +51,7 @@ async function mount(scope: string) {
   container = document.createElement("div")
   document.body.append(container)
   root = createRoot(container)
-  await act(async () => { root!.render(<DashboardApiProvider workspaceId="test"><AccountVoiceCard accounts={accounts} scope={scope} /></DashboardApiProvider>) })
+  await act(async () => { root!.render(<DashboardApiProvider workspaceId="test"><AccountVoiceCard accounts={accounts} scope={scope} /><Toaster /></DashboardApiProvider>) })
 }
 async function click(element: Element | null | undefined) {
   if (!element) throw new Error("Expected an element to click")
@@ -80,7 +82,8 @@ test("all scope intersects enabled accounts' voices and applies only to those ac
     { method: "PATCH", url: "/api/admin/oauth-providers/a%20%2F1/voice", body: { voice: "breeze" } },
     { method: "PATCH", url: "/api/admin/oauth-providers/b/voice", body: { voice: "breeze" } },
   ])
-  expect(container.textContent).toContain("Voice updated.")
+  expect(container.querySelector('[data-slot="card"]')?.textContent).not.toContain("Voice updated")
+  expect(document.querySelector('[data-sonner-toast]')?.textContent).toContain("Voice updated")
 })
 
 test("single scope targets only the selected account and permits HTTPS previews", async () => {
@@ -112,6 +115,7 @@ test("partial save failure identifies the account and retries only that account"
   await choose("Breeze")
   await click(button("Apply to 2 accounts"))
   expect(container.textContent).toContain("Could not save voice for: Second. Try again.")
+  expect(document.querySelector('[data-sonner-toast][data-type="success"]')).toBeNull()
   expect(calls.filter(call => call.method === "GET")).toHaveLength(4)
   expect(button("Retry account")?.disabled).toBe(false)
   await click(button("Retry account"))
@@ -132,6 +136,10 @@ test("account changes during a save retain failures and retry only still enabled
   await mount("all")
   await choose("Breeze")
   await act(async () => { button("Apply to 2 accounts")!.click() })
+  const pendingButton = button("Apply to 2 accounts")!
+  expect(pendingButton.disabled).toBe(true)
+  expect(pendingButton.getAttribute("aria-busy")).toBe("true")
+  expect(pendingButton.querySelector(".animate-spin")).not.toBeNull()
   const changed = [{ ...accounts[0], enabled: false }, accounts[1], { id: "new", name: "New", enabled: true }]
   await act(async () => { root!.render(<DashboardApiProvider workspaceId="test"><AccountVoiceCard accounts={changed} scope="all" /></DashboardApiProvider>) })
   await act(async () => { release(); await pending })
@@ -141,4 +149,18 @@ test("account changes during a save retain failures and retry only still enabled
   expect(calls.filter(call => call.method === "PATCH").map(call => call.url)).toEqual([
     "/api/admin/oauth-providers/a%20%2F1/voice", "/api/admin/oauth-providers/b/voice", "/api/admin/oauth-providers/b/voice",
   ])
+})
+
+
+test("all scope uses the singular action and icon for one enabled account", async () => {
+  api()
+  await mount("all")
+  await act(async () => { root!.render(<DashboardApiProvider workspaceId="test"><AccountVoiceCard accounts={[accounts[0], accounts[2]]} scope="all" /><Toaster /></DashboardApiProvider>) })
+  const apply = button("Apply to account")
+  expect(apply).toBeDefined()
+  expect(apply?.querySelector(".lucide-user-round-check, .lucide-user-check")).not.toBeNull()
+  await choose("Breeze")
+  await click(apply)
+  expect(document.querySelector('[data-sonner-toast]')?.textContent).toContain("Voice updated")
+  expect(container.querySelector('[data-slot="card"]')?.textContent).not.toContain("Voice updated")
 })

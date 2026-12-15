@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { CheckIcon, ChevronsUpDownIcon, Mic, Play, Square, UserCheck, Users } from "lucide-react"
+import { toast } from "sonner"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { Badge } from "@rawroute/ui/badge"
 import { Button } from "@rawroute/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@rawroute/ui/command"
+import { LoadingSpinner } from "@rawroute/ui/loading-spinner"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 
 type Account = { id: string; name: string; enabled: boolean }
@@ -104,8 +106,8 @@ function useAccountVoice(accounts: Account[], onSavingChange?: (saving: boolean)
       if (!active.current) return
       const failed = outcomes.filter((account): account is Account => account !== null)
       setFailedIds(failed.length ? failed.map(account => account.id) : null)
-      setMessage(failed.length ? `Could not save voice for: ${failed.map(account => account.name).join(", ")}. Try again.` : "Voice updated.")
-      if (!failed.length) setDraft("")
+      if (failed.length) setMessage(`Could not save voice for: ${failed.map(account => account.name).join(", ")}. Try again.`)
+      else { setDraft(""); toast.success("Voice updated") }
       await refresh()
     } finally {
       if (active.current) setSaving(false)
@@ -134,12 +136,19 @@ function AccountVoiceContent({ accounts, all, onSavingChange }: { accounts: Acco
 }
 
 function VoiceControls({ state, all, count }: { state: ReturnType<typeof useAccountVoice>; all: boolean; count: number }) {
-  const { saving, draft, setDraft, setMessage, failedIds, setFailedIds, complete, options, chosen, option, apply, retryCount, loading } = state
+  const { saving, setDraft, setMessage, setFailedIds, complete, options, chosen, option, loading } = state
   return <><div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2">
     <VoicePicker options={options} value={chosen} disabled={loading || saving || !complete || !options.length} onChange={value => { setDraft(value); setFailedIds(null); setMessage("") }} />
     <Preview key={`${chosen}:${option?.previewUrl || ""}`} option={option} />
-  </div><Button disabled={!draft || saving || (failedIds ? !retryCount : !complete)} onClick={() => void apply()}>{all ? <Users /> : <UserCheck />}{saving ? "Applying…" : failedIds ? `Retry ${retryCount === 1 ? "account" : `${retryCount} accounts`}` : all ? `Apply to ${count} accounts` : "Apply to account"}</Button></div>
+  </div><ApplyVoiceButton state={state} all={all} count={count} /></div>
   {detail(option) && <div className="mt-1 text-xs text-muted-foreground">{detail(option)}</div>}</>
+}
+
+function ApplyVoiceButton({ state, all, count }: { state: ReturnType<typeof useAccountVoice>; all: boolean; count: number }) {
+  const { saving, draft, failedIds, complete, apply, retryCount } = state
+  const plural = all && count > 1 && (!failedIds || retryCount > 1)
+  const label = failedIds ? `Retry ${retryCount === 1 ? "account" : `${retryCount} accounts`}` : all && count > 1 ? `Apply to ${count} accounts` : "Apply to account"
+  return <Button aria-busy={saving} disabled={!draft || saving || (failedIds ? !retryCount : !complete)} onClick={() => void apply()}>{saving ? <LoadingSpinner /> : plural ? <Users /> : <UserCheck />}{label}</Button>
 }
 
 function VoiceResults({ results, all }: { results: Result[]; all: boolean }) {
