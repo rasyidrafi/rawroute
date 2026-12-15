@@ -10,6 +10,7 @@ describe("Codex live upstream", () => {
     let upgradeHeaders: Headers | undefined
     const messages: string[] = []
     const hangups: string[] = []
+    const serverClosed = Promise.withResolvers<void>()
     const server = Bun.serve({
       port: 0,
       fetch(request, server) {
@@ -17,7 +18,10 @@ describe("Codex live upstream", () => {
         if (server.upgrade(request)) return
         return new Response(null, { status: 400 })
       },
-      websocket: { message(ws, message) { messages.push(String(message)); ws.send(message) } },
+      websocket: {
+        message(ws, message) { messages.push(String(message)); ws.send(message) },
+        close() { serverClosed.resolve() },
+      },
     })
     let sent: { url: string; init: RequestInit; expected?: string } | undefined
     let connects = 0
@@ -56,7 +60,7 @@ describe("Codex live upstream", () => {
       await expect(call.connect()).rejects.toThrow("already been claimed")
       const closed = new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }))
       controller.abort()
-      await closed
+      await Promise.all([closed, serverClosed.promise])
       expect(await call.terminate()).toBe(true)
       expect(messages).toEqual(['{"type":"session.update"}', '{"type":"session.close"}'])
       expect(hangups).toEqual(["call-123:account"])

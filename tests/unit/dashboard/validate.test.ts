@@ -10,7 +10,8 @@ const page: DashboardPageMeta = { ...aiPages.overview }
 
 test("production contributions preserve separate owner, navigation placement and access scope", () => {
   expect(() => validatePageContributions(pageContributions)).not.toThrow()
-  expect(Object.keys(dashboardPages)).toHaveLength(29)
+  expect(Object.keys(dashboardPages)).toHaveLength(30)
+  expect(dashboardPages.realtime).toMatchObject({ owner: "ai", app: "ai-gateway", scope: "workspace", path: "/dashboard/ai/realtime" })
   expect(observabilityPages.logs).toMatchObject({ owner: "observability", app: "shared", scope: "workspace" })
   expect(observabilityPages.systemLogs).toMatchObject({ owner: "observability", app: "shared", scope: "global" })
   expect(Object.values(toolPages).every(value => value.scope === "global")).toBe(true)
