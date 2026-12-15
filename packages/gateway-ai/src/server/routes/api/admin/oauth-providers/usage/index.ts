@@ -1,3 +1,4 @@
+import { getCodexSubscription } from "../../../../../codex/subscription"
 import { getCodexUsageForAccount } from "../../../../../codex/usage"
 import { listCodexAccounts } from "../../../../../codex/oauth"
 import { jsonError } from "@rawroute/observability/contracts/http"
@@ -8,7 +9,7 @@ export async function GET() {
     const { accounts } = await listCodexAccounts()
     const entries = await Promise.all(accounts.filter(account => account.enabled).map(async (account) => [
       account.id,
-      await getCodexUsageForAccount(account),
+      { ...await getCodexUsageForAccount(account), subscription: await getCodexSubscription(account) ?? undefined },
     ] as const))
     return Response.json({ accounts: Object.fromEntries(entries) })
   } catch (error) {

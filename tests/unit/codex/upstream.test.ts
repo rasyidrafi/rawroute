@@ -103,6 +103,9 @@ workspaceTest("usage route refreshes only enabled OAuth accounts", async () => {
   await updateCodexCredential(provider.id, disabled.id, { enabled: false })
   const calls = mock(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.pathname === "/backend-api/subscriptions" && url.searchParams.get("account_id") === active.accountId) {
+      return Response.json({ is_active: true, active_until: "2026-12-30T00:00:00Z", private_field: "ignored" })
+    }
     return url.pathname.endsWith("/usage")
       ? Response.json({ rate_limit: { secondary_window: { used_percent: 50 } } })
       : Response.json({ credits: [] })
@@ -114,7 +117,10 @@ workspaceTest("usage route refreshes only enabled OAuth accounts", async () => {
 
   expect(response.status).toBe(200)
   expect(Object.keys(result.accounts)).toEqual([active.id])
-  expect(calls).toHaveBeenCalledTimes(2)
+  expect(result.accounts[active.id]).toMatchObject({ subscription: { active: true, periodEnd: "2026-12-30T00:00:00.000Z" } })
+  expect(JSON.stringify(result)).not.toContain("ignored")
+  await getCodexUsage()
+  expect(calls).toHaveBeenCalledTimes(3)
 })
 
 test("does not retry a reset-credit POST after an authorization response", async () => {
@@ -150,4 +156,18 @@ workspaceTest("rejects disabled, deleted and foreign-workspace accounts before u
   await deleteCodexCredential(account.providerId, account.id)
   await expect(fetchCodexAccount(account, "https://chatgpt.com/backend-api/wham/usage")).rejects.toThrow("no longer available")
   expect(fetch).not.toHaveBeenCalled()
+})
+
+workspaceTest("unavailable subscription details do not hide usage or reset credits", async () => {
+  const active = await createAccount()
+  setCodexUpstreamFetchForTests((async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.pathname === "/backend-api/subscriptions") return new Response(null, { status: 503 })
+    return url.pathname.endsWith("/usage")
+      ? Response.json({ plan_type: "pro", rate_limit: { secondary_window: { used_percent: 50 } } })
+      : Response.json({ credits: [{ id: "credit", status: "available" }] })
+  }) as typeof fetch)
+  const result = await (await getCodexUsage()).json()
+  expect(result.accounts[active.id]).toMatchObject({ planType: "pro", weekly: { remainingPercent: 50 }, unusedResetCredits: 1 })
+  expect(result.accounts[active.id].subscription).toBeUndefined()
 })

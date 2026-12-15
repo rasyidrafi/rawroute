@@ -84,6 +84,9 @@ test("Codex Providers menu connects and manages a Codex account", async ({ page 
   const connected = await (await page.request.get("/api/admin/oauth-providers", { headers: { "x-rawroute-workspace-id": "default" } })).json() as { accounts: Array<{ id: string }> }
   let expiryUnavailable = false
   await page.route("**/api/admin/oauth-providers/usage", route => route.fulfill({ json: { accounts: Object.fromEntries(connected.accounts.map(account => [account.id, { planType: "free", fiveHour: null, weekly: { usedPercent: 100, remainingPercent: 0 }, fetchedAt: new Date().toISOString(), stale: expiryUnavailable, unusedResetCredits: 2,
+    subscription: expiryUnavailable
+      ? { plan: "pro", active: true, delinquent: true, periodEnd: "2027-01-07T07:43:42Z", inferredDue: true, dueAt: "2026-12-07T07:43:42Z" }
+      : { plan: "plus", active: false, graceEnd: "2026-11-28T09:37:37Z" },
     ...(expiryUnavailable ? { resetCreditsError: "Expiry unavailable" } : { resetCredits: [
       { id: "later", status: "available", expiresAt: "2099-11-06T22:59:00Z" },
       { id: "earlier", status: "available", expiresAt: "2099-10-22T20:28:00Z" },
@@ -91,11 +94,18 @@ test("Codex Providers menu connects and manages a Codex account", async ({ page 
     ] }), }])) } }))
   await page.reload()
   const accountRow = page.getByRole("row").filter({ has: page.getByRole("cell", { name: "Work Codex", exact: true }) })
-  await expect(accountRow.getByRole("cell", { name: "Free", exact: true })).toBeVisible()
-  await expect(accountRow.getByRole("cell", { name: "Plus", exact: true })).toHaveCount(0)
+  await expect(accountRow.getByText("Free", { exact: true })).toBeVisible()
+  await expect(accountRow.getByText("Plus", { exact: true })).toHaveCount(0)
   await expect(accountRow.getByText("Weekly", { exact: true })).toBeVisible()
   await expect(accountRow.getByText("0%", { exact: true })).toBeVisible()
 
+  const subscription = accountRow.getByRole("button", { name: "View subscription for Work Codex" })
+  const billing = page.getByRole("dialog", { name: "Subscription", exact: true })
+  await subscription.hover()
+  await expect(billing).toContainText("Ended")
+  await expect(billing.locator("time")).toHaveText("28 Nov 2026, 16:37")
+  await expect(billing).not.toContainText("Estimated")
+  await page.keyboard.press("Escape")
   const redeem = accountRow.getByRole("button", { name: "Redeem", exact: true })
   const statusInfo = page.getByRole("button", { name: / status for / }).first()
   await statusInfo.hover()
@@ -134,6 +144,10 @@ test("Codex Providers menu connects and manages a Codex account", async ({ page 
   await page.keyboard.press("Escape")
   expiryUnavailable = true
   await page.reload()
+  await subscription.tap()
+  await expect(billing).toContainText("Estimated")
+  await expect(billing.locator("time")).toHaveText(["7 Jan 2027, 14:43", "7 Dec 2026, 14:43", "21 Dec 2026, 14:43", "22 Dec 2026, 14:43", "4 Jan 2027, 14:43"])
+  await page.keyboard.press("Escape")
   await info.tap()
   await expect(details.getByText("Expiry unavailable", { exact: true })).toBeVisible()
   await expect(details.getByText("Usage is from an earlier check.", { exact: true })).toBeVisible()

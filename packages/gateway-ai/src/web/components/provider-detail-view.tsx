@@ -19,6 +19,7 @@ import { toast } from "sonner"
 import { ConfirmAction, EmptyTableRow, NotFoundState } from "@rawroute/ui/resource-feedback"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { withPendingAction } from "@rawroute/ui/pending-action"
+import { CodexSubscriptionInfo } from "./codex-subscription"
 import { codexUsageError, CodexPlanBadge, CodexQuotaTableCell, type UsageResponse } from "./codex-quota"
 import { ProviderRepricingHistory, providerHistoryKey } from "./provider-repricing-history"
 import { ModelEditor } from "./model-editor"
@@ -628,7 +629,7 @@ function ProviderKeyRow({ canOpenAccount, apiKey, index, apiKeyCount, provider, 
   const orderCell = <AccountOrderCell apiKey={apiKey} index={index} apiKeyCount={apiKeyCount} isPending={isPending} moveProviderApiKey={moveProviderApiKey} />
   const codexActionCell = <CodexAccountActions apiKey={apiKey} isPending={isPending} setToggleAccount={setToggleAccount} deleteCodexAccount={deleteCodexAccount} />
   if (provider.prefix === "codex" && rowError) return <TableRow key={apiKey.id} variant="error">{orderCell}<TableCell colSpan={6} density="comfortable"
-            className="whitespace-normal"><div className="flex min-w-0 flex-col gap-1"><span className="font-medium text-destructive">{apiKey.name}</span><span className="break-words text-sm text-destructive">{rowError}</span></div></TableCell>{codexActionCell}</TableRow>
+            className="whitespace-normal"><div className="flex min-w-0 flex-col gap-1"><span className="font-medium text-destructive">{apiKey.name}</span><CodexSubscriptionInfo data={accountUsage?.subscription} name={apiKey.name} enabled={apiKey.enabled} /><span className="break-words text-sm text-destructive">{rowError}</span></div></TableCell>{codexActionCell}</TableRow>
   return <TableRow key={apiKey.id} variant={apiKey.enabled ? "default" : "disabled"} {...accountPath && { className: "cursor-pointer", onClick: () => navigate(accountPath) }}>
       {orderCell}
       <TableCell text="label">{accountPath ? <Link to={accountPath} className="hover:underline" onClick={(event) => event.stopPropagation()}>{apiKey.name}</Link> : apiKey.name}</TableCell>
@@ -784,7 +785,7 @@ function ProviderCredentialsHeader({ provider, isOAuthProvider, login, onAdd }: 
 }
 
 function ProviderKeyMetadata({ apiKey, isOAuthProvider, accountUsage, usageLoading }: Pick<ProviderKeyRowProps, "apiKey" | "isOAuthProvider" | "usageLoading"> & { accountUsage?: UsageResponse["accounts"][string] }) {
-  return <><TableCell>{isOAuthProvider ? <CodexPlanBadge accountUsage={accountUsage} loading={usageLoading} /> : <span className="text-sm text-muted-foreground">{apiKey.rpmLimit !== undefined ? `${apiKey.rpmLimit} rpm` : "—"}<span className="mx-2 text-border">·</span>{apiKey.maxConcurrency !== undefined ? `${apiKey.maxConcurrency} concurrent` : "—"}</span>}</TableCell>
+  return <><TableCell>{isOAuthProvider ? <div className="flex items-center gap-2"><CodexPlanBadge accountUsage={accountUsage} loading={usageLoading} />{apiKey.credentialKind === "codex-oauth" && !usageLoading && <CodexSubscriptionInfo data={accountUsage?.subscription} name={apiKey.name} enabled={apiKey.enabled} />}</div> : <span className="text-sm text-muted-foreground">{apiKey.rpmLimit !== undefined ? `${apiKey.rpmLimit} rpm` : "—"}<span className="mx-2 text-border">·</span>{apiKey.maxConcurrency !== undefined ? `${apiKey.maxConcurrency} concurrent` : "—"}</span>}</TableCell>
                     <TableCell><Badge variant={apiKey.enabled ? "secondary" : "outline"}>{apiKey.enabled ? "Enabled" : "Disabled"}</Badge></TableCell></>
 }
 

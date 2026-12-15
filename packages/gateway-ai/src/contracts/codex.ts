@@ -9,6 +9,7 @@ export interface CodexUsageSnapshot {
   unusedResetCredits?: number
 }
 export interface CodexUsageResult extends CodexUsageSnapshot {
+  subscription?: CodexSubscription
   fetchedAt: string | null
   stale: boolean
   refreshPending?: boolean
@@ -33,3 +34,14 @@ export type CodexAutoRedeemResponse = {
   accounts: Record<string, CodexAutoRedeemAccountStatus>
 }
 export type CodexDiscoveryStatus = { attemptedAt: string; succeededAt?: string; error?: string; added: number; skipped: number }
+
+export interface CodexSubscription {
+  plan?: string
+  active?: boolean
+  renews?: boolean
+  delinquent?: boolean
+  periodEnd?: string
+  graceEnd?: string
+  dueAt?: string
+  inferredDue?: boolean
+}

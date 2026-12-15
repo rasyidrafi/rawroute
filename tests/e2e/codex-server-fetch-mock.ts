@@ -30,6 +30,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
 
   if (url.origin === "https://chatgpt.com") {
+    if (url.pathname === "/backend-api/subscriptions") return Response.json({ is_active: true, is_delinquent: false, active_until: "2099-12-30T00:00:00Z" })
     if (url.pathname === "/backend-api/codex/models" && method === "GET") {
       return Response.json({ models: [{ slug: "gpt-5.4", display_name: "GPT 5.4", visibility: "list", supported_in_api: true }] })
     }
