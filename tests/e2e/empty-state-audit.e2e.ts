@@ -251,7 +251,7 @@ test("provider credential, model, and sharing empties preserve their meanings an
   await page.goto("/dashboard/ai/providers/e2e-empty-provider")
   await expect(page.getByRole("heading", { name: "No API keys required" })).toBeVisible()
   await expect(page.getByText("This provider does not require API keys.")).toBeVisible()
-  await expect(page.getByRole("heading", { name: "No models yet" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "No configured models" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Add model" })).toBeVisible()
 
   models = [{ id: "e2e-empty-model", providerId: provider.id, gatewayModelId: "e2e/model", name: "Shareable model", upstreamModel: "upstream/model", enabled: true, createdAt: "2026-10-11T12:00:00.000Z" }]
