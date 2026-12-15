@@ -1,3 +1,4 @@
+import { CodexResetRadar } from "./codex-reset-radar"
 import { useAccountAdapters } from "./use-account-adapters"
 import { CatalogDiscount, SubscriberAllowance } from "./catalog-discount"
 import { ModelPagination, modelsPerPage } from "./routing-table-layout"
@@ -166,6 +167,7 @@ function ProviderDetailContent({ providerId, data, mutate, refreshing }: { provi
   return <DashboardPage>
       <ProviderHeading provider={provider} credentialCount={apiKeys.length} isOAuthProvider={isOAuthProvider} />
       <ProviderDetailsCard data={data} isOAuthProvider={isOAuthProvider} mutate={mutate} refreshing={refreshing} />
+      {provider.prefix === "codex" && <CodexResetRadar />}
       {provider.prefix === "codex" && <CodexAutoRedeemCard accounts={apiKeys} />}
       <ProviderCredentialsCard provider={provider} apiKeys={apiKeys} isOAuthProvider={isOAuthProvider} usageData={usageData} usageError={usageError} usageLoading={usageLoading} isPending={isPending} actions={actions} login={login} providerKeyOpen={providerKeyOpen} setProviderKeyOpen={setProviderKeyOpen} editingProviderApiKey={editingProviderApiKey} setEditingProviderApiKey={setEditingProviderApiKey} setToggleAccount={setToggleAccount} setResetAccount={setResetAccount} refreshing={refreshing} />
       <CodexResetDialog resetAccount={resetAccount} setResetAccount={setResetAccount} resetConfirmation={resetConfirmation} setResetConfirmation={setResetConfirmation} isPending={isPending} redeemReset={actions.redeemReset} />

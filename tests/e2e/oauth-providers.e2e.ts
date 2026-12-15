@@ -12,7 +12,24 @@ test("Codex Providers menu connects and manages a Codex account", async ({ page 
     expect((await page.request.delete(`/api/admin/oauth-providers/${account.id}`, { headers: { "x-rawroute-workspace-id": "default" } })).ok()).toBe(true)
   }
   await page.request.post("http://127.0.0.1:3211/reset")
+  const ready = Promise.withResolvers<void>()
+  await page.route("**/api/admin/oauth-providers/reset-radar", async route => {
+    await ready.promise
+    await route.fulfill({ json: {
+      lastGlobal: "2026-12-12T04:00:02Z", lastBanked: "2026-11-26T06:01:43Z", stale: false,
+      global: { next24: 0, next48: 22, confidence: "medium" },
+      combined: { next24: 13, next48: 25, confidence: "low" }, signal: "No active signal",
+    } })
+  })
   await page.goto("/dashboard/ai/codex-providers")
+  const radar = page.getByLabel("Codex reset radar", { exact: true })
+  await expect(radar.locator('[data-slot="skeleton"]')).toHaveCount(14)
+  ready.resolve()
+  await expect(radar.getByText("No active signal")).toBeVisible()
+  await expect(radar.locator("time")).toHaveText(["12 Dec 2026, 11:00", "26 Nov 2026, 13:01"])
+  await expect(radar.getByText("0%", { exact: true })).toBeVisible()
+  await expect(radar.getByText("25%", { exact: true })).toBeVisible()
+  await expect(radar.locator('[data-slot="skeleton"]')).toHaveCount(0)
 
   await expect(page.getByRole("link", { name: "Codex Providers" })).toBeVisible()
   await expect(page.getByRole("columnheader", { name: "Gateway ID" })).toBeVisible()

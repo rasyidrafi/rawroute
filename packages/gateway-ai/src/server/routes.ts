@@ -29,6 +29,7 @@ import * as ApiAdminOauthProvidersCodexDeviceCancel from "./routes/api/admin/oau
 import * as ApiAdminOauthProvidersCodexDevicePoll from "./routes/api/admin/oauth-providers/codex/device/poll/index"
 import * as ApiAdminOauthProvidersCodexDeviceStart from "./routes/api/admin/oauth-providers/codex/device/start/index"
 import * as ApiAdminOauthProviders from "./routes/api/admin/oauth-providers/index"
+import * as ApiAdminOauthProvidersResetRadar from "./routes/api/admin/oauth-providers/reset-radar/index"
 import * as ApiAdminOauthProvidersUsage from "./routes/api/admin/oauth-providers/usage/index"
 import * as ApiAdminProvidersByProviderCatalog from "./routes/api/admin/providers/by-provider/catalog/index"
 import * as ApiAdminProvidersByProviderApiKeysByApikeyAccount from "./routes/api/admin/providers/by-provider/api-keys/by-apikey/account/index"
@@ -87,6 +88,7 @@ export const aiServerRoutes = { id: "ai", routes: [
   apiRoute(ApiAdminOauthProvidersCodexDevicePoll, "workspace", "/api/admin/oauth-providers/codex/device/poll"),
   apiRoute(ApiAdminOauthProvidersCodexDeviceStart, "workspace", "/api/admin/oauth-providers/codex/device/start"),
   apiRoute(ApiAdminOauthProviders, "workspace", "/api/admin/oauth-providers"),
+  apiRoute(ApiAdminOauthProvidersResetRadar, "workspace", "/api/admin/oauth-providers/reset-radar"),
   apiRoute(ApiAdminOauthProvidersUsage, "workspace", "/api/admin/oauth-providers/usage"),
   apiRoute(ApiAdminProvidersByProviderCatalog, "workspace", "/api/admin/providers/:providerId/catalog"),
   apiRoute(ApiAdminProvidersByProviderApiKeysByApikeyAccount, "workspace", "/api/admin/providers/:providerId/api-keys/:apiKeyId/account"),

@@ -1,3 +1,4 @@
+import { RadarCard } from "./components/codex-reset-radar"
 import { ProviderModelLoadingActions, ProviderModelsSkeleton } from "./components/provider-model-layout"
 import { HistoryCard } from "./components/provider-repricing-history"
 import { CombosTableSkeleton, modelsDescription, ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
@@ -84,6 +85,7 @@ function ProviderDetailSkeleton({ codex }: { codex: boolean }) {
     <LoadingCard title="Provider details" action={!codex} description={<Skeleton className="h-5 w-64 max-w-full" />}>
       <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">{["Gateway prefix", "Protocol", "Authentication", "Prompt cache key", ...(codex ? ["Reasoning summaries"] : []), codex ? "Configured accounts" : "Configured keys", "Configured models"].map(label => <div key={label}><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><Skeleton className="mt-1 h-5 w-24 max-w-full" /></div>)}</div>
     </LoadingCard>
+    {codex && <RadarCard />}
     {codex && <LoadingCard title="Auto redeem" description="Automatically use reset credits for your Codex accounts."><div className="@container space-y-4">
       <div className="grid gap-4 @xl:grid-cols-2">{["Before credits expire", "When weekly quota runs out"].map(label => <div key={label} className="flex items-start gap-3 text-sm"><Skeleton className="size-4 shrink-0" /><div className="grid flex-1 gap-1"><span className="font-medium">{label}</span><Skeleton className="h-5 w-full" /></div></div>)}</div>
       <div className="border-t pt-3"><h3 className="text-sm font-medium">Account status</h3><div className="flex items-center justify-between gap-3 py-2"><Skeleton className="h-5 w-32" /><Skeleton className="h-5 w-20" /></div></div>

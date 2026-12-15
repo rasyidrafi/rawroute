@@ -13,6 +13,7 @@ function fakeIdToken() {
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input))
   const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase()
+  if (url.origin === "https://codex-reset.com") return Response.json(url.pathname === "/api/feed" ? { banked_observations: [] } : { last_reset_at: "2026-12-12T04:00:02Z", probabilities: { rounded_24h: 11, rounded_48h: 22 } })
 
   if (url.href === "https://models.dev/experimental/v2.0/api.json") {
     return Response.json({ vendor: { name: "Vendor", models: {
