@@ -79,8 +79,9 @@ export function routingModelCatalog(providers: Provider[], models: Model[], alia
 export const liveModel = "gpt-live-1.1-codex"
 export const standardRealtimeModels: readonly string[] = ["gpt-realtime", "gpt-realtime-mini", "gpt-realtime-1.5", "gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini"]
 export const realtimeModels: readonly string[] = [liveModel, ...standardRealtimeModels, "skydive"]
+export const liveTranscriptionModel = "gpt-live-transcribe"
 export const audioModels: readonly string[] = ["codex-transcribe", "codex-speech"]
-export const builtInCodexModels = [...realtimeModels, ...audioModels]
+export const builtInCodexModels = [...realtimeModels, liveTranscriptionModel, ...audioModels]
 export const liveGatewayId = "codex/" + liveModel
 
 export function isLiveTarget(provider: Pick<Provider, "prefix"> | undefined, model: Model) {

@@ -99,3 +99,8 @@ test("rejects excessive nesting in a bounded secret request", async () => {
   const response = await issueRealtimeSecret(new Request("http://local", { method: "POST", headers: { authorization: "Bearer permanent-token" }, body }))
   expect(response.status).toBe(400)
 })
+
+test("bounds nested transcription settings before cloning the secret", async () => {
+  const session = { type: "transcription", audio: { input: { transcription: { model: "gpt-live-transcribe", keywords: ["😀".repeat(9000)] } } } }
+  expect((await issue({ session })).status).toBe(400)
+})

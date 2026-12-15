@@ -5,7 +5,7 @@ import { liveModel, realtimeModels, standardRealtimeModels } from "../../contrac
 export type RealtimeSession = Record<string, unknown> & { type: "realtime"; model: string; instructions?: string }
 // Provider schemas may be nested, but deeply recursive input must fail before
 // serialization, structured cloning or comparison with an issued session.
-function safeDepth(value: unknown, remaining = 32): boolean {
+export function safeDepth(value: unknown, remaining = 32): boolean {
   if (!value || typeof value !== "object") return true
   return remaining > 0 && Object.values(value).every(child => safeDepth(child, remaining - 1))
 }

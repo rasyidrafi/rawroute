@@ -34,3 +34,19 @@ describe("standard realtime", () => {
     expect(socket.closed).toBe(true)
   })
 })
+
+test("opens a transcription-only socket with Codex OAuth", async () => {
+  const socket = new Socket()
+  const open = createStandardRealtimeAdapter({ headers, socket: (address, values) => {
+    expect(address).toBe("wss://api.openai.com/v1/realtime?intent=transcription")
+    expect(values.authorization).toBe("Bearer secret")
+    return socket as unknown as WebSocket
+  } })
+  const controller = new AbortController()
+  const connected = open(account, "gpt-live-transcribe", controller.signal)
+  await Promise.resolve()
+  socket.dispatchEvent(new Event("open"))
+  await connected
+  controller.abort()
+  expect(socket.closed).toBe(true)
+})

@@ -265,7 +265,7 @@ async function secret(session: Record<string, unknown>) {
 
 test("temporary WebRTC credentials bind the model, owner, session and one call, with CORS", async () => {
   const capabilities = await gateway("/v1/realtime/capabilities")
-  expect((await capabilities.json() as { data: { id: string }[] }).data.map(x => x.id)).toEqual(["codex/gpt-live-1.1-codex", "codex/gpt-realtime", "codex/gpt-realtime-mini", "codex/gpt-realtime-1.5", "codex/gpt-realtime-2", "codex/gpt-realtime-2.1", "codex/gpt-realtime-2.1-mini", "codex/skydive"])
+  expect((await capabilities.json() as { data: { id: string }[] }).data.map(x => x.id)).toEqual(["codex/gpt-live-1.1-codex", "codex/gpt-realtime", "codex/gpt-realtime-mini", "codex/gpt-realtime-1.5", "codex/gpt-realtime-2", "codex/gpt-realtime-2.1", "codex/gpt-realtime-2.1-mini", "codex/skydive", "codex/gpt-live-transcribe"])
   const preflight = await gateway("/v1/realtime/calls", "", { method: "OPTIONS" })
   expect(preflight.status).toBe(204)
   expect(preflight.headers.get("access-control-allow-headers")).toContain("Authorization")
@@ -501,4 +501,88 @@ test("audio routes authenticate and expose the voice catalog and MP3 without acc
     const result = await audio("speech", { headers, method: "POST", body: JSON.stringify({ model: "codex/codex-speech", input: "Hello", language: "en" }) })
     expect(await result.text()).toBe("ID3mp3")
   } finally { setCodexUpstreamFetchForTests() }
+})
+
+const transcriptionSession = {
+  type: "transcription",
+  audio: { input: {
+    format: { type: "audio/pcm", rate: 24000 },
+    transcription: { model: "gpt-live-transcribe", languages: ["id"], keywords: ["RawRoute"] },
+    turn_detection: null,
+  } },
+}
+
+test("transcription secrets are single-use and isolated from conversation sessions", async () => {
+  const connect = (token: string, query = "intent=transcription") =>
+    claimRealtimeCall(new Request("http://local/v1/realtime?" + query, { headers: { authorization: "Bearer " + token } }))
+  for (const query of ["intent=other", "intent=transcription&call_id=a", "intent=transcription&model=gpt-realtime", "intent=transcription&intent=other"]) {
+    expect((await connect("voice-token", query) as Response).status).toBe(400)
+  }
+  const conversation = await secret({ type: "realtime", model: "gpt-realtime" })
+  expect((await connect(conversation) as Response).status).toBe(400)
+  const token = await secret(transcriptionSession)
+  expect((await connect(token, "model=gpt-realtime") as Response).status).toBe(400)
+  const session = await connect(token)
+  if (session instanceof Response) throw new Error("Expected a transcription lease")
+  expect(session.initial).toEqual(transcriptionSession)
+  expect((await connect(token) as Response).status).toBe(401)
+  session.close()
+})
+
+test("live dictation relays partial text before commit and final text after commit", async () => {
+  const frames: unknown[] = []
+  const transcript = "conversation.item.input_audio_transcription"
+  const upstream = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch(req, server) { if (!server.upgrade(req)) return new Response(null, { status: 400 }) },
+    websocket: {
+      message(ws, data) {
+        const frame = JSON.parse(data.toString())
+        frames.push(frame)
+        if (frame.type === "session.update") ws.send(JSON.stringify({ type: "session.updated", session: frame.session }))
+        if (frame.type === "input_audio_buffer.append") ws.send(JSON.stringify({ type: transcript + ".delta", item_id: "speech", content_index: 0, delta: "Halo" }))
+        if (frame.type === "input_audio_buffer.commit") ws.send(JSON.stringify({ type: transcript + ".completed", item_id: "speech", content_index: 0, transcript: "Halo!" }))
+      },
+    },
+  })
+  setAdditionalTransportsForTests(undefined, async (_account, model, signal) => {
+    expect(model).toBe("gpt-live-transcribe")
+    const socket = new WebSocket("ws://127.0.0.1:" + upstream.port)
+    signal.addEventListener("abort", () => socket.close())
+    await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject })
+    return socket
+  })
+  const relay = realtimeRelay()
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", websocket: relay.websocket, routes: { "/v1/realtime": { GET: relay.upgrade } } })
+  try {
+    const Client = WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket
+    const ws = new Client(`ws://127.0.0.1:${server.port}/v1/realtime?intent=transcription`, { headers: { authorization: "Bearer voice-token" } })
+    const session = structuredClone(transcriptionSession)
+    session.audio.input.transcription.model = "codex/gpt-live-transcribe"
+    const received: unknown[] = []
+    await new Promise<void>((resolve, reject) => {
+      ws.onerror = reject
+      ws.onclose = () => resolve()
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: "session.update", session: { type: "realtime" } }))
+        ws.send(JSON.stringify({ type: "session.update", session }))
+      }
+      ws.onmessage = ({ data }) => {
+        const event = JSON.parse(data)
+        received.push(event)
+        if (event.type === "session.updated") ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: "AAAAAA==" }))
+        if (event.type === transcript + ".delta") ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }))
+        if (event.type === transcript + ".completed") ws.close()
+      }
+    })
+    expect(frames).toEqual([
+      { type: "session.update", session: transcriptionSession },
+      { type: "input_audio_buffer.append", audio: "AAAAAA==" },
+      { type: "input_audio_buffer.commit" },
+    ])
+    expect(received).toMatchObject([
+      { type: "error" }, { type: "session.updated", session },
+      { type: transcript + ".delta", delta: "Halo" }, { type: transcript + ".completed", transcript: "Halo!" },
+    ])
+  } finally { await Promise.all([server.stop(true), upstream.stop(true)]) }
 })

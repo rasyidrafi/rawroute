@@ -1,11 +1,12 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun"
 import { createLiveTranslator, type Frame } from "@zenmux/rosetta-ai/realtime"
+import { createTranscriptionRelay } from "./gateway/live-transcription"
 import { claimRealtimeCall } from "./gateway/realtime"
 
 type Claim = Exclude<Awaited<ReturnType<typeof claimRealtimeCall>>, Response>
 type Relay = {
   upstream?: WebSocket
-  translator?: ReturnType<typeof createLiveTranslator>
+  translator?: ReturnType<typeof createLiveTranslator | typeof createTranscriptionRelay>
   close: () => void
   pending: string[]
   peer?: ServerWebSocket<Relay>
@@ -79,7 +80,7 @@ export function realtimeRelay(claim = claimRealtimeCall) {
       const upstream = await connect()
       if (signal.aborted || (upstream && upstream.readyState !== WebSocket.OPEN)) throw new Error("Call ended")
       // WebRTC bootstrap already configured V3. Do not send another session.update.
-      const translator = call.translate ? createLiveTranslator(call.translate) : undefined
+      const translator = call.transcription ? createTranscriptionRelay() : call.translate ? createLiveTranslator(call.translate) : undefined
       const relay: Relay = { upstream, close, signal, translator, pending: [] }
       signal.addEventListener("abort", () => relay.peer?.close(1000, "Call ended"), { once: true })
       upstream?.addEventListener("close", close, { once: true })
@@ -94,7 +95,11 @@ export function realtimeRelay(claim = claimRealtimeCall) {
           }
         } catch { close() }
       })
-      if (call.initial) send(relay, JSON.stringify({ type: "session.update", session: call.initial }))
+      if (call.initial) {
+        const update = { type: "session.update", session: call.initial }
+        const frames = translator ? translator.fromClient(update).upstream : [update]
+        for (const frame of frames) send(relay, JSON.stringify(frame))
+      }
       // Never echo the credential offered as a browser subprotocol.
       const headers = protocols ? { "Sec-WebSocket-Protocol": "realtime" } : undefined
       if (server.upgrade(request, { data: relay, headers })) return

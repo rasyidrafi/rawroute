@@ -3,6 +3,8 @@ import { getWorkspace } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import type { AuthenticatedGatewayKey } from "../../contracts/domain"
 import { boundedBody } from "../realtime-body"
+import { liveTranscriptionModel } from "../../contracts/catalog"
+import { validTranscriptionSession } from "./live-transcription"
 import { validRealtimeSession } from "./realtime-input"
 import { authenticateProxyKey } from "../auth"
 import { apiKeyValueHash, listApiKeys } from "../store"
@@ -64,7 +66,7 @@ export async function issueRealtimeSecret(request: Request): Promise<Response> {
   } catch {
     return Response.json({ error: "Invalid JSON" }, { status: 400 })
   }
-  if (!object(body) || !validRealtimeSession(body.session)) {
+  if (!object(body) || (!validRealtimeSession(body.session) && !validTranscriptionSession(body.session))) {
     return Response.json({ error: "Invalid realtime session" }, { status: 400 })
   }
   let seconds = 60
@@ -83,9 +85,10 @@ export async function issueRealtimeSecret(request: Request): Promise<Response> {
   const value = secretPrefix + randomBytes(32).toString("base64url")
   const expiresAt = Math.floor(now / 1000) + seconds
   const session = structuredClone(body.session)
+  const scoped = session.type === "transcription" ? { ...session, model: liveTranscriptionModel } : session
   secrets.set(apiKeyValueHash(value), {
     workspaceId: auth.workspace.id, apiKeyId: auth.apiKey.id, issuerHash: apiKeyValueHash(token),
-    owner: `realtime:${randomBytes(32).toString("base64url")}`, session, expiresAt: expiresAt * 1000, consumed: false,
+    owner: `realtime:${randomBytes(32).toString("base64url")}`, session: scoped, expiresAt: expiresAt * 1000, consumed: false,
   })
   return Response.json({ value, expires_at: expiresAt, session }, { headers: { "Cache-Control": "no-store" } })
 }

@@ -1,11 +1,11 @@
 import { realtimeCatalog } from "../codex/realtime-access"
-import { liveModel, realtimeModels } from "../../contracts/catalog"
+import { liveModel, liveTranscriptionModel, realtimeModels } from "../../contracts/catalog"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { listModels, listProviders, listProviderApiKeys } from "../store"
 import { createRealtimeCall, hangupRealtimeCall } from "./realtime"
 import { authenticateRealtime, issueRealtimeSecret } from "./realtime-auth"
 
-const realtimeIds = new Set<string>(realtimeModels)
+const realtimeIds = new Set<string>([...realtimeModels, liveTranscriptionModel])
 
 async function capabilities(request: Request) {
   const principal = await authenticateRealtime(request)
@@ -16,6 +16,7 @@ async function capabilities(request: Request) {
     const rows = provider ? realtimeCatalog(provider, models, await listProviderApiKeys(provider.id)) : []
     const data = rows.filter(({ model, status }) => realtimeIds.has(model) && status !== "unavailable" &&
       (!principal.session || principal.session.model === model || principal.session.model === "codex/" + model)).map(({ model, id, status }) => {
+      if (model === liveTranscriptionModel) return { id, status, transports: ["websocket"], formats: ["openai"], intent: "transcription", events: "websocket" }
       if (model === liveModel) return { id, status, transports: ["webrtc"], formats: ["native", "openai"], events: "sideband", tools: ["delegate_task"], voice: "account", voice_catalog: "/v1/audio/voices", voice_override: "best_effort", controls: ["speech.append", "delegation.progress", "delegation.complete", "session.close"], turn_control: "server" }
       if (model === "skydive") return { id, status, transports: ["webrtc"], formats: ["skydive"], client_formats: ["canonical", "openai"], events: "data_channel", data_channel: 0, video: "H264", hangup: "cooperative", experimental: true }
       return { id, status, events: "websocket_or_data_channel", transports: ["websocket", "webrtc"], formats: ["openai"], voice: "session.update", tools: "upstream" }

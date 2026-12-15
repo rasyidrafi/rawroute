@@ -1,5 +1,5 @@
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
-import { liveModel, liveProvider, builtInCodexModels } from "../../contracts/catalog"
+import { liveModel, liveTranscriptionModel, liveProvider, builtInCodexModels } from "../../contracts/catalog"
 import type { Model, Provider, ProviderApiKey } from "../../contracts/domain"
 import { boundedBody } from "../realtime-body"
 
@@ -55,8 +55,8 @@ export function realtimeCandidates(accounts: ProviderApiKey[], model: string) {
 
 export function realtimeCatalog(provider: Provider, models: Model[], accounts: ProviderApiKey[]) {
   return builtInCodexModels.map(model => {
-    const kind = model === "codex-speech" ? "speech" : model === "codex-transcribe" ? "transcription" : model === liveModel ? "live" : model === "skydive" ? "screen" : "realtime"
-    const name = kind === "speech" ? "Codex Speech" : kind === "transcription" ? "Codex Dictation" : kind === "live" ? "GPT Live 1.1 Codex" : kind === "screen" ? "Skydive (experimental)" : model.replace("gpt-realtime", "GPT Realtime").replaceAll("-", " ").replace("mini", "Mini")
+    const kind = model === "codex-speech" ? "speech" : model === "codex-transcribe" || model === liveTranscriptionModel ? "transcription" : model === liveModel ? "live" : model === "skydive" ? "screen" : "realtime"
+    const name = model === liveTranscriptionModel ? "Live transcription" : kind === "speech" ? "Codex Speech" : kind === "transcription" ? "Codex Dictation" : kind === "live" ? "GPT Live 1.1 Codex" : kind === "screen" ? "Skydive (experimental)" : model.replace("gpt-realtime", "GPT Realtime").replaceAll("-", " ").replace("mini", "Mini")
     const candidates = realtimeCandidates(accounts, model)
     const reason = !provider.enabled ? "Codex is disabled."
       : !accounts.some(a => a.enabled && a.credentialKind === "codex-oauth" && a.accountId) ? "Enable a Codex account."

@@ -128,7 +128,7 @@ test("LiteLLM catalog excludes models Junie cannot call through Chat Completions
 
 test("live sessions require an enabled Codex account and stay out of the text model list", () => {
   const codex = { ...provider, prefix: "codex", enabledApiKeyCount: 1, createdAt: model.createdAt }
-  const direct = [...standardRealtimeModels, "skydive", "codex-transcribe", "codex-speech"].map(model => "codex/" + model)
+  const direct = [...standardRealtimeModels, "skydive", "gpt-live-transcribe", "codex-transcribe", "codex-speech"].map(model => "codex/" + model)
   const all = ["codex/gpt-live-1.1-codex", ...direct]
   expect(catalogModels([codex], [])).toMatchObject(all.map(id => ({ id, protocol: id.startsWith("codex/codex-") ? "openai-audio" : "openai-realtime" })))
   expect(catalogModels([{ ...codex, enabledApiKeyCount: 0 }], [])).toEqual([])

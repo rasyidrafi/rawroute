@@ -75,7 +75,7 @@ test("overview offers five service guides in an equal-height chooser", async ({ 
     ["Codex Live", "Talk to a coding agent", "/dashboard/ai/realtime/live"],
     ["Realtime", "Build a voice bot with tools", "/dashboard/ai/realtime/realtime"],
     ["Skydive", "Share a screen for guidance", "/dashboard/ai/realtime/skydive"],
-    ["Dictation", "Turn a recording into text", "/dashboard/ai/realtime/dictation"],
+    ["Dictation", "Transcribe live audio or a recording", "/dashboard/ai/realtime/dictation"],
     ["Speech", "Read a message aloud", "/dashboard/ai/realtime/speech"],
   ] as const
   const rowHeights: number[] = []
@@ -116,6 +116,13 @@ test("each service guide opens from the overview, links back, and only calling s
     await expect(page).toHaveURL(guide.path)
     await expect(page.getByRole("heading", { name: guide.heading })).toBeVisible()
     await expect(page.getByText(guide.endpoint, { exact: false }).first()).toBeVisible()
+    if (guide.name === "Dictation") {
+      await expect(page.getByText("WS /realtime?intent=transcription", { exact: true })).toBeVisible()
+      await page.getByText("View streaming example · Node.js").click()
+      const example = page.getByLabel("dictate.mjs example")
+      await expect(example).toContainText("gpt-live-transcribe")
+      await expect(example).toContainText("conversation.item.input_audio_transcription.delta")
+    }
     if (guide.secret) await expect(page.getByText(/client_secrets|client secret/i).first()).toBeVisible()
     else await expect(page.getByText(/client_secrets|client secret/i)).toHaveCount(0)
     await page.getByRole("link", { name: /Back to Voice & Calling/ }).click()

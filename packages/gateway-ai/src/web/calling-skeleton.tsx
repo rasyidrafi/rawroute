@@ -76,6 +76,11 @@ export function CallingGuideSkeleton({ variant }: { variant: CallingGuideVariant
           <Skeleton className="h-4 w-xl max-w-full" />
           <Skeleton className="h-8 w-44 max-w-full" />
         </li>
+        {variant === "calling-dictation" && <li className="min-w-0 space-y-2">
+          <h2 className="font-medium">Transcribe live audio</h2>
+          <Skeleton className="h-4 w-xl max-w-full" />
+          <div className="text-sm font-medium">View streaming example · Node.js</div>
+        </li>}
         {"connection" in guide ? <>
           <li className="min-w-0 space-y-2">
             <h2 className="font-medium">Issue a temporary client secret</h2>
@@ -102,7 +107,8 @@ export function CallingGuideSkeleton({ variant }: { variant: CallingGuideVariant
     </LoadingCard>
     <LoadingCard title={<><Settings2Icon className="size-5" />{"connection" in guide ? "Session settings" : "Request options"}</>} description={<Skeleton className="h-4 w-xl max-w-full" />}>
       {variant === "calling-realtime" && <div className="space-y-1"><div className="text-sm font-medium">Model</div><Skeleton className="h-9 w-52 max-w-full" /></div>}
-      <GuideField label="Gateway model ID" />
+      {variant === "calling-dictation" && <GuideField label="Live model ID" />}
+      <GuideField label={variant === "calling-dictation" ? "File model ID" : "Gateway model ID"} />
       <GuideField label="Base URL" />
     </LoadingCard>
     <LoadingCard title={<><Code2Icon className="size-5" />API endpoints</>}>

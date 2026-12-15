@@ -6,7 +6,7 @@ import { Button } from "@rawroute/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
-import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
+import { liveModel, liveTranscriptionModel, standardRealtimeModels } from "../../contracts/catalog"
 import { aiPagePaths } from "../../contracts/pages"
 import { IntegrationHeader, IntegrationCopyButton, IntegrationKeyLink, IntegrationSnippet, useIntegrationBaseUrl } from "./integrations/shared"
 
@@ -32,8 +32,8 @@ const services = {
   },
   dictation: {
     icon: MicIcon, name: "Dictation", model: "codex-transcribe", path: "/audio/transcriptions",
-    description: "Upload a recording to fill a chat composer. The user can edit the transcript before sending.",
-    settings: "Send an audio file, an optional language and your choice of JSON or plain text output.",
+    description: "Show text as someone speaks or upload a finished recording.",
+    settings: "Use the live model for streaming and the file model for uploads.",
   },
   speech: {
     icon: Volume2Icon, name: "Speech", model: "codex-speech", path: "/audio/speech",
@@ -142,6 +142,50 @@ function CallSteps({ service, model, base }: { service: CallService; model: stri
   </>
 }
 
+function LiveDictation({ base }: { base: string }) {
+  const example = `import WebSocket from "ws"
+
+const socket = new WebSocket("${base.replace(/^http/, "ws")}/realtime?intent=transcription", {
+  headers: { Authorization: "Bearer " + process.env.RAWROUTE_API_KEY }
+})
+const send = event => socket.send(JSON.stringify(event))
+socket.on("open", () => send({
+  type: "session.update",
+  session: {
+    type: "transcription",
+    audio: { input: {
+      format: { type: "audio/pcm", rate: 24000 },
+      transcription: { model: "${liveTranscriptionModel}" },
+      turn_detection: null
+    } }
+  }
+}))
+socket.on("message", data => {
+  const event = JSON.parse(data)
+  if (event.type === "session.updated") {
+    process.stdin.on("data", chunk =>
+      send({ type: "input_audio_buffer.append", audio: chunk.toString("base64") }))
+    process.stdin.on("end", () => send({ type: "input_audio_buffer.commit" }))
+  } else if (event.type === "conversation.item.input_audio_transcription.delta") {
+    process.stdout.write(event.delta)
+  } else if (event.type === "conversation.item.input_audio_transcription.completed") {
+    console.log("\\nFinal", event.transcript)
+    socket.close()
+  } else if (event.type === "error" || event.type.endsWith(".failed")) {
+    console.error(event.error)
+    socket.close()
+  }
+})
+socket.on("close", () => process.stdin.destroy())`
+  return <Step title="Transcribe live audio" description={<>Choose Live in your OpenAI-compatible client. Use the base URL below and <code>{liveTranscriptionModel}</code>. Append each delta to the preview, then replace it with the completed transcript.</>}>
+    <details>
+      <summary className="cursor-pointer text-sm font-medium">View streaming example · Node.js</summary>
+      <p className="my-2 text-sm text-muted-foreground">Install <code>ws</code> and pipe raw mono PCM16 little-endian audio at 24 kHz into this script. End the stream to commit the recording.</p>
+      <IntegrationSnippet filename="dictate.mjs" language="JavaScript" code={example} />
+    </details>
+  </Step>
+}
+
 function AudioSteps({ service, base, model }: { service: "dictation" | "speech"; base: string; model: string }) {
   const dictation = service === "dictation"
   const body = dictation
@@ -155,6 +199,7 @@ function AudioSteps({ service, base, model }: { service: "dictation" | "speech";
     ...body,
   ].join(" \\\n  ")
   return <>
+    {dictation && <LiveDictation base={base} />}
     <Step title={dictation ? "Upload a recording" : "Generate an MP3"} description={dictation
       ? <>Replace <code>recording.wav</code> with your audio file. Add <code>-F &quot;language=en&quot;</code> to specify a language, or leave it out for automatic detection.</>
       : "Replace the sample text and set its language. Speech uses the default speech voice."}>
@@ -212,7 +257,8 @@ export function CallingGuide({ service }: { service: Service }) {
             <SelectContent><SelectGroup>{modelChoices.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
           </Select>
         </div>}
-        <CopyField label="Gateway model ID" value={model} />
+        {service === "dictation" && <CopyField label="Live model ID" value={liveTranscriptionModel} />}
+        <CopyField label={service === "dictation" ? "File model ID" : "Gateway model ID"} value={model} />
         <CopyField label="Base URL" value={base} />
       </CardContent>
     </Card>

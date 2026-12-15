@@ -2,7 +2,7 @@ import { observeRealtime, realtimeCandidates, watchRealtimeHandshake } from "../
 import { authenticateRealtime, type RealtimePrincipal } from "./realtime-auth"
 import { createSkydiveCall, SkydiveError } from "../codex/skydive"
 import { openStandardRealtime } from "../codex/standard-realtime"
-import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
+import { liveModel, liveTranscriptionModel, standardRealtimeModels } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { BudgetDeniedError, BudgetModelExcludedError, BudgetPricingUnavailableError, getBudgetRequestState } from "../analytics"
 import { CodexLiveError, createCodexLiveCall } from "../codex/realtime"
@@ -15,9 +15,10 @@ import { readRealtimeInput, type RealtimeSession } from "./realtime-input"
 
 const SESSION_TTL_MS = 60_000
 const encoder = new TextEncoder()
+type TranscriptionSession = Record<string, unknown> & { type: "transcription"; model: typeof liveTranscriptionModel; instructions?: never }
 type Connect = () => Promise<WebSocket | undefined>
 type Transport = { sdp: string; connect: Connect; terminate: () => Promise<boolean> }
-type LiveConnection = { translate?: { model: string; sessionId: string; instructions: string }; initial?: Record<string, unknown>; connect: Connect; close: () => void; signal: AbortSignal }
+type LiveConnection = { transcription?: boolean; translate?: { model: string; sessionId: string; instructions: string }; initial?: Record<string, unknown>; connect: Connect; close: () => void; signal: AbortSignal }
 type Entry = LiveConnection & { model: string; instructions: string; timer?: ReturnType<typeof setTimeout>; cleanup: () => Promise<boolean> }
 const calls = createRealtimeSessions<Entry>()
 let createLiveCall = createCodexLiveCall
@@ -25,7 +26,7 @@ let skydive = createSkydiveCall
 let standard = openStandardRealtime
 export function setAdditionalTransportsForTests(screen = createSkydiveCall, ws = openStandardRealtime) { skydive = screen; standard = ws }
 
-async function prepareTransport(account: ProviderApiKey, input: RealtimeSession, sdp: string, signal: AbortSignal): Promise<Transport> {
+async function prepareTransport(account: ProviderApiKey, input: RealtimeSession | TranscriptionSession, sdp: string, signal: AbortSignal): Promise<Transport> {
   const model = input.model.replace(/^codex\//, "")
   const instructions = input.instructions ?? ""
   if (model !== "skydive" && sdp) {
@@ -76,7 +77,7 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
   return new Response(result.sdp, { status: 201, headers: { "content-type": "application/sdp", location: `/v1/realtime/calls/${result.id}`, "cache-control": "no-store" } })
 }
 
-async function reserve(request: Request, principal: RealtimePrincipal, input: RealtimeSession, sdp: string) {
+async function reserve(request: Request, principal: RealtimePrincipal, input: RealtimeSession | TranscriptionSession, sdp: string) {
   const { auth } = principal
   const model = input.model.replace(/^codex\//, "")
   return runWorkspaceActivity(auth.workspace.id, () => runInWorkspace(auth.workspace, async () => {
@@ -215,7 +216,19 @@ export async function claimRealtimeCall(request: Request): Promise<Response | Li
   const format = query.get("format")
   let id = query.get("call_id")
   let initial: Record<string, unknown> | undefined
-  if (query.has("model")) {
+  if (query.has("intent")) {
+    if (query.get("intent") !== "transcription" || query.getAll("intent").length !== 1 ||
+      query.has("call_id") || query.has("model") || format !== null || (principal.session && principal.session.type !== "transcription")) {
+      return failure(400, "Invalid transcription session.")
+    }
+    const result = await reserve(request, principal, { type: "transcription", model: liveTranscriptionModel }, "")
+    if (result instanceof Response) return result
+    id = result.id
+    if (principal.session) {
+      initial = { ...principal.session }
+      delete initial.model
+    }
+  } else if (query.has("model")) {
     const model = query.get("model")!.replace(/^codex\//, "")
     const issued = principal.session?.model
     if (query.has("call_id") || (format !== null && format !== "openai") || !standardRealtimeModels.includes(model) ||
@@ -236,7 +249,7 @@ export async function claimRealtimeCall(request: Request): Promise<Response | Li
   if (!entry) return failure(404, "Realtime call not found.")
   clearTimeout(entry.timer)
   const translate = format === "openai" && entry.model === liveModel ? { model: entry.model, sessionId: id, instructions: entry.instructions } : undefined
-  return { connect: entry.connect, close: entry.close, signal: entry.signal, translate, initial }
+  return { connect: entry.connect, close: entry.close, signal: entry.signal, transcription: entry.model === liveTranscriptionModel, translate, initial }
 }
 
 export async function hangupRealtimeCall(request: Request, id: string) {

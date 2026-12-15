@@ -5,6 +5,7 @@ export async function GET() {
       voices: "GET /v1/audio/voices",
       speech: "POST /v1/audio/speech",
       transcriptions: "POST /v1/audio/transcriptions",
+      liveTranscription: "WS /v1/realtime?intent=transcription",
       realtimeCalls: "POST /v1/realtime/calls",
       realtimeCapabilities: "GET /v1/realtime/capabilities",
       realtimeSecrets: "POST /v1/realtime/client_secrets",
