@@ -1,4 +1,4 @@
-export type RealtimeCallInfo = { id: string; accountName: string; apiKeyName: string; apiKeyId: string; startedAt: number; status: "connecting" | "active" | "stopping" | "stop_failed" }
+export type RealtimeCallInfo = { model?: string; id: string; accountName: string; apiKeyName: string; apiKeyId: string; startedAt: number; status: "connecting" | "active" | "stopping" | "stop_failed" }
 type Session = { close: () => void; signal: AbortSignal }
 type Entry<T> = { owner: string; workspaceId: string; accountId: string; info: RealtimeCallInfo; value: T; claimed: boolean }
 
@@ -41,6 +41,10 @@ export function createRealtimeSessions<T extends Session>() {
       if (!entry || entry.workspaceId !== workspaceId) return false
       entry.value.close()
       return true
+    },
+    owned(id: string, owner: string) {
+      const entry = entries.get(id)
+      return entry?.owner === owner ? entry.value : undefined
     },
     claim(id: string, owner: string): T | undefined {
       const entry = entries.get(id)

@@ -158,3 +158,68 @@ checks on pull requests and main code pushes; only main builds publish images.
 Build/start independently with `bun run build` and `bun run start`.
 
 Third-party attributions are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+
+## Realtime for external apps
+
+Connect a Codex OAuth account in the workspace. Authenticate your backend with
+`Authorization: Bearer <workspace key>`. Use a key without a spend cap. Live audio
+cannot yet be settled in the budget ledger. `GET /v1/realtime/capabilities` lists
+configured routes and event transports. Provider entitlement is checked on use.
+
+| Model (optional `codex/` prefix) | Transport | Events |
+| --- | --- | --- |
+| `gpt-realtime`, `gpt-realtime-mini`, `gpt-realtime-1.5`, `gpt-realtime-2`, `gpt-realtime-2.1`, `gpt-realtime-2.1-mini` | WebSocket or WebRTC | OpenAI Realtime GA. For WebRTC use the `oai-events` data channel. Set `audio.output.voice` before audio output starts. |
+| `gpt-live-1.1-codex` | WebRTC and a WebSocket sideband | Codex V3 by default. Add `&format=openai` for Rosetta transcript and `delegate_task` function events. Set instructions at startup. The provider controls turns and voice. |
+| `skydive` (experimental) | WebRTC with H.264 video | Ordered negotiated data channel 0. Rosetta converts text, drawings and commands into application events or `computer_action` function calls. |
+
+For server-side OpenAI SDK clients, point the client at your HTTPS gateway.
+The standard socket supports native Realtime audio, transcription and tool events
+subject to the selected model. This example uses the Node SDK and its `ws` peer.
+
+```js
+import OpenAI from "openai"
+import { OpenAIRealtimeWS } from "openai/realtime/ws"
+
+const api = new OpenAI({ baseURL: "https://gateway.example/v1", apiKey: process.env.RAWROUTE_KEY })
+const rt = new OpenAIRealtimeWS({ model: "gpt-realtime-2.1" }, api)
+rt.on("error", error => console.error(error.message))
+rt.on("session.created", () => rt.send({
+  type: "session.update",
+  session: { type: "realtime", audio: { output: { voice: "cedar" } } },
+}))
+// After session.updated send audio or conversation items. Call rt.close() when done.
+```
+
+For a browser, your authenticated backend should issue one short-lived secret per
+call with `POST /v1/realtime/client_secrets`. Example JSON body:
+
+```json
+{"session":{"type":"realtime","model":"gpt-realtime-2.1","audio":{"output":{"voice":"cedar"}}},"expires_after":{"anchor":"created_at","seconds":60}}
+```
+
+Return only the resulting `value`, `expires_at` and `session` to that client.
+Never put the workspace key or Codex credentials in frontend code. The temporary
+secret authorizes one session start, defaults to 60 seconds and lasts at most
+600 seconds. Connect the control socket before expiry. The [Rosetta browser
+helper](vendor/rosetta-ai/README.md#realtime) handles the WebRTC flow.
+
+- **Direct socket** — Open `wss://gateway.example/v1/realtime?model=gpt-realtime-2.1`.
+  Servers use bearer auth. Browsers offer subprotocols `["realtime", "openai-insecure-api-key." + value]`.
+- **WebRTC** — Send a bearer-authenticated multipart `POST /v1/realtime/calls`
+  containing the SDP offer in `sdp` and the JSON configuration in `session`.
+  A temporary secret also supports a raw `application/sdp` offer using the issued
+  configuration. The 201 answer is SDP. Use the last segment of `Location` as
+  `call_id` and open `wss://gateway.example/v1/realtime?call_id=<id>` with the
+  same credential within 60 seconds. Keep that socket open throughout the call.
+  For standard WebRTC and Skydive it carries lifecycle control only.
+- **Stop** — Close the peer and socket together, or request
+  `POST /v1/realtime/calls/{id}/hangup` with the same credential while valid.
+  A 202 accepts the request. After secret expiry the HTTP route returns 401.
+  Browsers can still stop the call by closing the socket and peer. Skydive has no verified remote hangup API. Clients must close
+  the peer on socket closure and explicitly stop their own capture tracks.
+
+Each enabled OAuth identity can hold one reservation in this gateway process.
+RawRoute rotates idle accounts in the key's workspace and returns 409 when busy.
+Admins can inspect calls, force stop or retry failed hangups in **Gateway → Realtime**.
+Failed remote hangups keep the account reserved. Separate processes and calls
+outside this gateway do not share its in-memory reservations.

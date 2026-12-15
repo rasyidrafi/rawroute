@@ -43,10 +43,12 @@ describe("Codex live upstream", () => {
       expect(connects).toBe(0)
       expect(sent?.url).toBe("https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas")
       expect(sent?.expected).toBe("account")
+      expect(new Headers(sent?.init.headers).get("openai-alpha")).toBe("quicksilver=v2")
       expect(JSON.parse(String(sent?.init.body))).toEqual({ sdp: "v=0\r\noffer", session: { model: "gpt-live-1.1-codex", instructions: "hello", delegation: { type: "client" } } })
       const ws = await call.connect()
       expect(ws.readyState).toBe(WebSocket.OPEN)
       expect(upgradeHeaders?.get("authorization")).toBe("Bearer mock-token")
+      expect(upgradeHeaders?.get("openai-alpha")).toBe("quicksilver=v2")
       expect(upgradeHeaders?.get("chatgpt-account-id")).toBe("account")
       const received = new Promise<string>(resolve => ws.addEventListener("message", event => resolve(String(event.data)), { once: true }))
       ws.send('{"type":"session.update"}')
@@ -246,4 +248,53 @@ describe("Codex live upstream", () => {
     expect(await replaced.terminate()).toBe(true)
     expect(used).toEqual([{ authorization: "Bearer original", "chatgpt-account-id": "account" }])
   })
+})
+
+test("session absent is terminal, but an ambiguous upstream 404 retains the lock", async () => {
+  let message = "Not found"
+  setCodexUpstreamFetchForTests(Object.assign(async () => Response.json({ error: { message } }, { status: 404 }), { preconnect: fetch.preconnect }))
+  try {
+    await expect(hangupCodexLiveCall("call", {})).rejects.toBeInstanceOf(CodexLiveHangupError)
+    message = "No session found for the provided call_id"
+    await hangupCodexLiveCall("call", {})
+  } finally { setCodexUpstreamFetchForTests(undefined) }
+})
+
+test("standard WebRTC posts the scoped GA session to the fixed endpoint and pins hangup", async () => {
+  const calls: string[] = []
+  const session = { type: "realtime", model: "codex/gpt-realtime-2.1", audio: { output: { voice: "cedar" } } }
+  const create = createCodexLiveAdapter({
+    prepare: async () => ({ account, sessionVersion: 1 }),
+    headers: async () => ({ authorization: "Bearer mock", "chatgpt-account-id": "account" }),
+    fetch: async () => { throw new Error("Unexpected AVAS call") },
+    standardFetch: Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(url))
+      expect(init?.redirect).toBe("error")
+      expect((init?.body as FormData).get("sdp")).toBe("offer")
+      expect(JSON.parse(String((init?.body as FormData).get("session")))).toEqual({ ...session, model: "gpt-realtime-2.1" })
+      return new Response("answer", { status: 201, headers: { location: "/v1/realtime/calls/rtc_1" } })
+    }, { preconnect: fetch.preconnect }),
+    hangup: async (id, headers) => { calls.push(id, headers["chatgpt-account-id"]!) },
+    socket: () => { throw new Error("Unexpected sideband") },
+  })
+  const result = await create(account, "offer", "", new AbortController().signal, session)
+  expect(result.sdp).toBe("answer")
+  expect(await result.terminate()).toBe(true)
+  expect(calls).toEqual(["https://api.openai.com/v1/realtime/calls", "rtc_1", "account"])
+})
+
+test("oversized SDP is cancelled and the termination handle survives", async () => {
+  let cancelled = false
+  const stream = new ReadableStream({ pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024 + 1)) }, cancel() { cancelled = true } })
+  const create = createCodexLiveAdapter({
+    prepare: async () => ({ account, sessionVersion: 1 }),
+    fetch: async () => new Response(stream, { headers: { location: "/v1/live/call" } }),
+    headers: async () => ({ authorization: "Bearer test", "chatgpt-account-id": "account" }),
+    hangup: async () => {},
+    socket: () => { throw new Error("unused") },
+  })
+  const failure = await create(account, "offer", "", new AbortController().signal).catch(error => error)
+  expect(cancelled).toBe(true)
+  expect(failure).toBeInstanceOf(CodexLiveError)
+  expect(await failure.terminate()).toBe(true)
 })

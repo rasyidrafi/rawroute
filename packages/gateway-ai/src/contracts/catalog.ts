@@ -77,27 +77,32 @@ export function routingModelCatalog(providers: Provider[], models: Model[], alia
 }
 
 export const liveModel = "gpt-live-1.1-codex"
+export const standardRealtimeModels: readonly string[] = ["gpt-realtime", "gpt-realtime-mini", "gpt-realtime-1.5", "gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini"]
+export const realtimeModels: readonly string[] = [liveModel, ...standardRealtimeModels, "skydive"]
 export const liveGatewayId = "codex/" + liveModel
 
 export function isLiveTarget(provider: Pick<Provider, "prefix"> | undefined, model: Model) {
-  return provider?.prefix === "codex" && (model.upstreamModel === liveModel || modelGatewayId(model) === liveGatewayId)
+  return provider?.prefix === "codex" && realtimeModels.some(id => model.upstreamModel === id || modelGatewayId(model) === "codex/" + id)
 }
 
 // Voice is a transport capability, not a Responses discovery entry.
-export function liveProvider(providers: Provider[], models: Model[]) {
+export function liveProvider(providers: Provider[], models: Model[], model: string = liveModel) {
+  if (!realtimeModels.includes(model)) return
   const provider = providers.find(p => p.prefix === "codex" && p.enabled && p.enabledApiKeyCount > 0)
   if (!provider) return
-  const configured = models.find(m => m.providerId === provider.id && modelGatewayId(m) === liveGatewayId)
+  const configured = models.find(m => m.providerId === provider.id && modelGatewayId(m) === "codex/" + model)
   if (configured && (!configured.enabled || modelUnavailable(configured))) return
   return { provider, configured }
 }
 
 export function catalogModels(providers: Provider[], models: Model[], aliases: ModelAlias[] = [], combos: ModelCombo[] = [], sharedModels: SharedModelView[] = []) {
   const entries = routingModelCatalog(providers, models, aliases, combos, sharedModels)
-    .filter((entry) => entry.available && entry.id !== liveGatewayId)
+    .filter((entry) => entry.available && !realtimeModels.some(id => entry.id === "codex/" + id))
     .map(({ id, created, owned_by, protocol }) => ({ id, object: "model" as const, created, owned_by, protocol }))
-  const live = liveProvider(providers, models)
-  if (live) entries.push({ id: liveGatewayId, object: "model", created: Math.floor(Date.parse(live.provider.createdAt) / 1000), owned_by: "codex", protocol: "openai-realtime" })
+  for (const id of [liveModel, ...standardRealtimeModels]) {
+    const live = liveProvider(providers, models, id)
+    if (live) entries.push({ id: "codex/" + id, object: "model", created: Math.floor(Date.parse(live.provider.createdAt) / 1000), owned_by: "codex", protocol: "openai-realtime" })
+  }
   return entries
 }
 

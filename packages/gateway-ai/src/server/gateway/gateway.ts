@@ -1,4 +1,4 @@
-import { createRealtimeCall } from "./realtime"
+import { realtimeHttp } from "./realtime-http"
 import {
   comboMemberRequest, confirmedLimitError, decodePayload, forwardedReasoningEffort, memberProbe,
   probeFailureMessage, requestItemCount, requestToolCount, routingErrorCode, routingErrorMessage,
@@ -117,7 +117,7 @@ async function canonicalModelsResponse() {
 }
 
 export async function proxyGatewayRequest(request: Request, path = new URL(request.url).pathname) {
-  if (request.method === "POST" && path.toLowerCase() === "/v1/realtime/calls") return createRealtimeCall(request)
+  if (path.startsWith("/v1/realtime/")) return realtimeHttp(request, path)
   const authenticated = await authenticateProxyKey(request)
   if (!authenticated) {
     recordLog("gateway.authentication.rejected", { protocol: protocolForLogPath(path) }, { level: "warn" })

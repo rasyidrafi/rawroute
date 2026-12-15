@@ -4,7 +4,7 @@ import type { AuthType, Model, Protocol, ProviderApiKey } from "../../contracts/
 import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { attachWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
 import { getWorkspace } from "@rawroute/platform/server/runtime"
-import { isLiveTarget, liveGatewayId, liveModel, liveProvider, modelUnavailable } from "../../contracts/catalog"
+import { isLiveTarget, liveModel, liveProvider, modelUnavailable } from "../../contracts/catalog"
 
 export interface ResolvedGatewayModel {
   upstreamModel: string
@@ -58,13 +58,13 @@ function modelNotFound(model: string): never {
   throw new GatewayModelResolutionError(`Model ${model} is not configured or is unavailable.`, 400, "model_not_found")
 }
 
-export async function resolveRealtimeModel(): Promise<ResolvedGatewayModel> {
-  const live = liveProvider(await listProviders(), await listModels())
-  if (!live) return modelNotFound(liveGatewayId)
+export async function resolveRealtimeModel(model: string = liveModel): Promise<ResolvedGatewayModel> {
+  const live = liveProvider(await listProviders(), await listModels(), model)
+  if (!live) return modelNotFound(model)
   const { provider, configured } = live
   return {
-    upstreamModel: liveModel, upstreamProtocol: provider.protocol, pricingGatewayModelId: liveGatewayId,
-    modelName: liveModel, providerModelId: configured?.id, providerId: provider.id, providerName: provider.name,
+    upstreamModel: model, upstreamProtocol: provider.protocol, pricingGatewayModelId: "codex/" + model,
+    modelName: model, providerModelId: configured?.id, providerId: provider.id, providerName: provider.name,
     providerPrefix: provider.prefix, promptCacheKey: false, reasoningSummaries: false,
     upstream: { baseUrl: provider.baseUrl, protocol: provider.protocol, authType: provider.authType,
       headers: provider.headers || {}, apiKeys: await listProviderApiKeys(provider.id), codex: true },
@@ -72,7 +72,7 @@ export async function resolveRealtimeModel(): Promise<ResolvedGatewayModel> {
 }
 
 async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders>>[number], target: Awaited<ReturnType<typeof listModels>>[number]) {
-  if (isLiveTarget(provider, target)) return modelNotFound(liveGatewayId)
+  if (isLiveTarget(provider, target)) return modelNotFound(modelGatewayId(target))
   const protocol = provider.prefix === "codex" ? provider.protocol : target.protocolOverride ?? provider.protocol
   return {
     upstreamModel: target.upstreamModel || modelGatewayId(target),

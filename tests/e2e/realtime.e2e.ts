@@ -12,13 +12,15 @@ test("Realtime shows the active key and only stops after confirmation", async ({
     }
     const now = Date.now()
     return route.fulfill({ json: { now, calls: active ? [{
-      id: "call-1", apiKeyId: "key-1", apiKeyName: "My T3", accountName: "Account A", startedAt: now - 125000, status: "active",
+      id: "call-1", model: "skydive", apiKeyId: "key-1", apiKeyName: "My T3", accountName: "Account A", startedAt: now - 125000, status: "active",
     }] : [] } })
   })
   await page.goto("/dashboard/ai/realtime")
   await expect(page.getByRole("row").filter({ hasText: "My T3" })).toContainText("Account A")
+  await expect(page.getByText("skydive")).toBeVisible()
   const stop = page.getByRole("button", { name: "Stop call for My T3?" })
   await stop.click()
+  await expect(page.getByText(/The app must stop sharing/)).toBeVisible()
   await page.getByRole("button", { name: "Cancel" }).click()
   expect(stops).toBe(0)
   await stop.click()

@@ -1,3 +1,4 @@
+import { boundedBody } from "../realtime-body"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { getCodexCredential, readCodexCredentialSecrets } from "../codex-credentials"
 import { refreshCodexCredentialSession } from "./login"
@@ -68,8 +69,14 @@ export class CodexLiveHangupError extends Error {
 export async function hangupCodexLiveCall(callId: string, headers: Record<string, string>) {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(callId)) throw new Error("Invalid live call ID.")
   const response = await (fetchOverride || globalThis.fetch)(`https://api.openai.com/v1/realtime/calls/${callId}/hangup`, {
-    method: "POST", headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: "no-store",
+    method: "POST", headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: "no-store", redirect: "error",
   })
+  // The upstream explicitly reports a session already gone after peer closure.
+  // Do not treat generic 404s (e.g. a missing route) as successful termination.
+  if (response.status === 404 && response.headers.get("content-type")?.startsWith("application/json")) {
+    const body = JSON.parse((await boundedBody(response, 16_384))?.toString() ?? "null") as { error?: { message?: string }; detail?: string } | null
+    if ((body?.error?.message ?? body?.detail) === "No session found for the provided call_id") return
+  }
   await response.body?.cancel().catch(() => undefined)
   if (!response.ok) throw new CodexLiveHangupError(response.status)
 }

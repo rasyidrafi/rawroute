@@ -1,4 +1,8 @@
-import { authenticateProxyKey } from "../auth"
+import { authenticateRealtime, type RealtimePrincipal } from "./realtime-auth"
+import { createSkydiveCall } from "../codex/skydive"
+import { openStandardRealtime } from "../codex/standard-realtime"
+import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
+import type { ProviderApiKey } from "../../contracts/domain"
 import { BudgetDeniedError, BudgetModelExcludedError, BudgetPricingUnavailableError, getBudgetRequestState } from "../analytics"
 import { CodexLiveError, createCodexLiveCall } from "../codex/realtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
@@ -6,14 +10,49 @@ import { runWorkspaceActivity, runWithoutWorkspaceActivity } from "@rawroute/pla
 import { admitGatewayExecution, gatewayDrainSignal } from "./admission"
 import { resolveRealtimeModel } from "./model-resolution"
 import { createRealtimeSessions } from "./realtime-sessions"
-import { parseRealtimeInput } from "./realtime-input"
+import { readRealtimeInput, type RealtimeSession } from "./realtime-input"
 
 const SESSION_TTL_MS = 60_000
 const encoder = new TextEncoder()
-type LiveConnection = { connect: () => Promise<WebSocket>; close: () => void; signal: AbortSignal }
-type Entry = LiveConnection & { timer?: ReturnType<typeof setTimeout>; cleanup: () => Promise<boolean> }
+type Connect = () => Promise<WebSocket | undefined>
+type Transport = { sdp: string; connect: Connect; terminate: () => Promise<boolean> }
+type LiveConnection = { translate?: { model: string; sessionId: string; instructions: string }; initial?: Record<string, unknown>; connect: Connect; close: () => void; signal: AbortSignal }
+type Entry = LiveConnection & { model: string; instructions: string; timer?: ReturnType<typeof setTimeout>; cleanup: () => Promise<boolean> }
 const calls = createRealtimeSessions<Entry>()
 let createLiveCall = createCodexLiveCall
+let skydive = createSkydiveCall
+let standard = openStandardRealtime
+export function setAdditionalTransportsForTests(screen = createSkydiveCall, ws = openStandardRealtime) { skydive = screen; standard = ws }
+
+async function prepareTransport(account: ProviderApiKey, input: RealtimeSession, sdp: string, signal: AbortSignal): Promise<Transport> {
+  const model = input.model.replace(/^codex\//, "")
+  const instructions = input.instructions ?? ""
+  if (model !== "skydive" && sdp) {
+    const call = await createLiveCall(account, sdp, instructions, signal, input)
+    if (model === liveModel) return call
+    return { ...call, connect: async () => undefined }
+  }
+  if (model === "skydive") {
+    const options = { instructions, prompt: input.prompt, platform: input.platform, reasoning_effort: input.reasoning_effort, drawing: input.drawing }
+    const answer = await skydive(account, sdp, options, signal)
+    // The browser owns the data channel. Closing its control socket ends the local lease.
+    return { sdp: answer.sdp, connect: async () => undefined, terminate: async () => true }
+  }
+  let socket: WebSocket | undefined
+  return { sdp: "", connect: async () => {
+    socket = await standard(account, model, signal, connecting => { socket = connecting })
+    return socket
+  }, terminate: async () => {
+    if (!socket || socket.readyState === WebSocket.CLOSED) return true
+    const ws = socket
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve(ws.readyState === WebSocket.CLOSED), 5000)
+      ws.addEventListener("close", () => { clearTimeout(timer); resolve(true) }, { once: true })
+      ws.close()
+    })
+  } }
+}
+
 export function setRealtimeCreateCallForTests(override?: typeof createCodexLiveCall) { createLiveCall = override || createCodexLiveCall }
 const failure = (status: number, message: string) => Response.json({ error: { message } }, { status })
 
@@ -26,14 +65,19 @@ export async function cleanupRealtimeCalls(workspaceId: string) {
 }
 
 export async function createRealtimeCall(request: Request): Promise<Response> {
-  const auth = await authenticateProxyKey(request)
-  if (!auth) return failure(401, "Invalid gateway API key.")
+  const principal = await authenticateRealtime(request)
+  if (!principal) return failure(401, "Invalid gateway API key.")
+  const parsed = await readRealtimeInput(request, principal.session).catch(() => undefined)
+  if (!parsed) return failure(400, "Invalid SDP or realtime session.")
+  const result = await reserve(request, principal, parsed.session, parsed.sdp)
+  if (result instanceof Response) return result
+  return new Response(result.sdp, { status: 201, headers: { "content-type": "application/sdp", location: `/v1/realtime/calls/${result.id}`, "cache-control": "no-store" } })
+}
+
+async function reserve(request: Request, principal: RealtimePrincipal, input: RealtimeSession, sdp: string) {
+  const { auth } = principal
+  const model = input.model.replace(/^codex\//, "")
   return runWorkspaceActivity(auth.workspace.id, () => runInWorkspace(auth.workspace, async () => {
-    let form: FormData
-    try { form = await request.formData() } catch { return failure(400, "Expected multipart SDP and session.") }
-    const parsed = parseRealtimeInput(form)
-    if (!parsed) return failure(400, "Invalid SDP or realtime session.")
-    const { sdp, session: input, instructions } = parsed
     let release: () => void
     try { release = admitGatewayExecution() } catch { return failure(503, "Gateway is draining requests for maintenance.") }
     const controller = new AbortController()
@@ -41,7 +85,7 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
     let onDrain: (() => void) | undefined
     const drainSignal = gatewayDrainSignal()
     try {
-      const resolved = await resolveRealtimeModel()
+      const resolved = await resolveRealtimeModel(model)
       if (!resolved.upstream?.codex || !resolved.providerId || resolved.shared) return failure(503, "Realtime model is unavailable.")
       // Live audio usage is not currently reported to the budget ledger. Fail closed
       // for limited keys until the session can be metered and settled correctly.
@@ -53,8 +97,9 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
       const id = crypto.randomUUID()
       let pending = true
       let closed = false
-      let live: Awaited<ReturnType<typeof createCodexLiveCall>> | undefined
+      let live: Transport | undefined
       let stopping: Promise<void> | undefined
+      let connecting: Promise<WebSocket | undefined> | undefined
       let admissionHeld = true
       const releaseAdmission = () => { if (admissionHeld) { admissionHeld = false; release() } }
       const finish = () => {
@@ -78,6 +123,9 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
         }
         calls.setStatus(id, "stopping")
         stopping = Promise.resolve().then(async () => {
+          // Credential refresh can still be using workspace storage before a
+          // socket exists. Keep admission until that work has also settled.
+          if (connecting) await connecting.catch(() => undefined)
           let terminated = false
           try {
             terminated = cleanup
@@ -93,9 +141,10 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
           }
         })
       }
-      const entry: Entry = { signal: controller.signal, connect: () => {
+      const entry: Entry = { model, instructions: input.instructions ?? "", signal: controller.signal, connect: () => {
         if (!live || controller.signal.aborted) throw new Error("Realtime call is closed.")
-        return runWithoutWorkspaceActivity(() => runWorkspaceActivity(owner.id, () => runInWorkspace(owner, live!.connect)))
+        connecting ??= runWithoutWorkspaceActivity(() => runWorkspaceActivity(owner.id, () => runInWorkspace(owner, live!.connect)))
+        return connecting
       }, close: () => close(), cleanup: async () => {
         if (stopping) await stopping
         if (closed) return true
@@ -103,9 +152,14 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
         if (stopping) await stopping
         return closed
       } }
+      // Body streaming and policy resolution may outlive the issuing key.
+      const current = await authenticateRealtime(request)
+      if (current?.owner !== principal.owner) return failure(401, "Realtime credential revoked.")
       const account = calls.selectAccount(auth.workspace.id, candidates)
-      if (!account || !calls.reserve(id, JSON.stringify([auth.workspace.id, auth.apiKey.id]), auth.workspace.id, account.accountId!, {
-        id, accountName: account.name, apiKeyName: auth.apiKey.name, apiKeyId: auth.apiKey.id, startedAt: Date.now(), status: "connecting",
+      if (!account) return failure(409, "All Codex accounts are busy with realtime calls.")
+      if (!principal.consume()) return failure(401, "Expired or consumed realtime secret.")
+      if (!calls.reserve(id, principal.owner, auth.workspace.id, account.accountId!, {
+        id, model, accountName: account.name, apiKeyName: auth.apiKey.name, apiKeyId: auth.apiKey.id, startedAt: Date.now(), status: "connecting",
       }, entry)) return failure(409, "All Codex accounts are busy with realtime calls.")
       retained = true
       onDrain = () => close()
@@ -114,19 +168,20 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
       const onRequestAbort = () => close()
       request.signal.addEventListener("abort", onRequestAbort, { once: true })
       if (request.signal.aborted) close()
-      try { live = await runInWorkspace(owner, () => createLiveCall(account, sdp, instructions, controller.signal)) }
+      const timeout = setTimeout(() => close(), 30_000)
+      try { live = await runInWorkspace(owner, () => prepareTransport(account, input, sdp, controller.signal)) }
       catch (error) {
         if (error instanceof CodexLiveError && error.terminate) {
           live = { sdp: "", terminate: error.terminate, connect: async () => { throw error } }
           controller.abort()
         }
         throw error
-      } finally { request.signal.removeEventListener("abort", onRequestAbort); pending = false; if (!live) finish(); else if (controller.signal.aborted) close() }
+      } finally { clearTimeout(timeout); request.signal.removeEventListener("abort", onRequestAbort); pending = false; if (!live) finish(); else if (controller.signal.aborted) close() }
       if (controller.signal.aborted || request.signal.aborted) { close(); return failure(503, "Realtime call was interrupted.") }
       calls.setStatus(id, "active")
       entry.timer = setTimeout(() => close(), SESSION_TTL_MS)
       entry.timer.unref()
-      return new Response(live.sdp, { status: 201, headers: { "content-type": "application/sdp", location: `/v1/realtime/calls/${id}`, "cache-control": "no-store" } })
+      return { id, sdp: live.sdp }
     } catch (error) {
       if (error instanceof BudgetDeniedError) return failure(error.status, error.message)
       if (error instanceof BudgetModelExcludedError || error instanceof BudgetPricingUnavailableError) return failure(error.status, error.message)
@@ -136,11 +191,41 @@ export async function createRealtimeCall(request: Request): Promise<Response> {
 }
 
 export async function claimRealtimeCall(request: Request): Promise<Response | LiveConnection> {
-  const auth = await authenticateProxyKey(request)
-  if (!auth) return failure(401, "Invalid gateway API key.")
-  const id = new URL(request.url).searchParams.get("call_id")
-  const entry = id ? calls.claim(id, JSON.stringify([auth.workspace.id, auth.apiKey.id])) : undefined
+  const principal = await authenticateRealtime(request)
+  if (!principal) return failure(401, "Invalid gateway API key.")
+  const query = new URL(request.url).searchParams
+  const format = query.get("format")
+  let id = query.get("call_id")
+  let initial: Record<string, unknown> | undefined
+  if (query.has("model")) {
+    const model = query.get("model")!.replace(/^codex\//, "")
+    const issued = principal.session?.model
+    if (query.has("call_id") || (format !== null && format !== "openai") || !standardRealtimeModels.includes(model) ||
+      (issued !== undefined && (typeof issued !== "string" || issued.replace(/^codex\//, "") !== model))) return failure(400, "Invalid WebSocket model or session.")
+    const config = { ...principal.session, type: "realtime" as const, model }
+    if (Object.keys(config).length > 2) {
+      initial = { ...config }
+      delete initial.model
+    }
+    const result = await reserve(request, principal, config, "")
+    if (result instanceof Response) return result
+    id = result.id
+  }
+  const owned = id && calls.owned(id, principal.owner)
+  if (!id || !owned) return failure(404, "Realtime call not found.")
+  if (format !== null && (format !== "openai" || owned.model === "skydive")) return failure(400, "Unsupported event format.")
+  const entry = calls.claim(id, principal.owner)
   if (!entry) return failure(404, "Realtime call not found.")
   clearTimeout(entry.timer)
-  return { connect: entry.connect, close: entry.close, signal: entry.signal }
+  const translate = format === "openai" && entry.model === liveModel ? { model: entry.model, sessionId: id, instructions: entry.instructions } : undefined
+  return { connect: entry.connect, close: entry.close, signal: entry.signal, translate, initial }
+}
+
+export async function hangupRealtimeCall(request: Request, id: string) {
+  const principal = await authenticateRealtime(request)
+  if (!principal) return failure(401, "Invalid gateway API key.")
+  const entry = calls.owned(id, principal.owner)
+  if (!entry) return failure(404, "Realtime call not found.")
+  entry.close()
+  return new Response(null, { status: 202 })
 }

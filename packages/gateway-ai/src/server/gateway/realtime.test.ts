@@ -1,10 +1,13 @@
+import { realtimeHttp } from "./realtime-http"
+import { realtimeRelay } from "../realtime-relay"
+import { setAdditionalTransportsForTests } from "./realtime"
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { DEFAULT_WORKSPACE_ID } from "@rawroute/platform/contracts/workspace"
 import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { configurePlatformServer, createWorkspace, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { closeWorkspaceAdmission, drainWorkspaceActivity, reopenWorkspaceAdmission } from "@rawroute/platform/server/workspace-activity"
-import { _resetMemoryBackend, createApiKey, upsertProvider } from "../store"
+import { _resetMemoryBackend, createApiKey, rotateApiKey, upsertProvider } from "../store"
 import { registerCodexCredential } from "../codex-credentials"
 import { resetAnalyticsForTests, upsertBudget } from "../analytics"
 import { claimRealtimeCall, createRealtimeCall, listRealtimeCalls, setRealtimeCreateCallForTests, stopRealtimeCall } from "./realtime"
@@ -43,7 +46,7 @@ afterEach(async () => {
   for (const call of listRealtimeCalls(workspace.id)) stopRealtimeCall(workspace.id, call.id)
   await tick()
   await drainGatewayExecutions(1000)
-  resumeGatewayExecutions(); setRealtimeCreateCallForTests()
+  resumeGatewayExecutions(); setRealtimeCreateCallForTests(); setAdditionalTransportsForTests()
   await closeLocalDatabase(); await resetWorkspacesForTests(); _resetMemoryBackend()
 })
 
@@ -200,4 +203,215 @@ test("workspace cleanup retries failed call teardown before removing credentials
   await cleanupAiWorkspaceResources(target.id)
   expect(listRealtimeCalls(target.id)).toEqual([])
   reopenWorkspaceAdmission(target.id)
+})
+
+async function gateway(path: string, token = "voice-token", init: RequestInit = {}) {
+  return realtimeHttp(new Request("http://local" + path, { ...init, headers: { authorization: "Bearer " + token, ...init.headers } }), path)
+}
+
+async function secret(session: Record<string, unknown>) {
+  const issued = await gateway("/v1/realtime/client_secrets", "voice-token", { method: "POST", body: JSON.stringify({ session }) })
+  expect(issued.status).toBe(200)
+  return (await issued.json() as { value: string }).value
+}
+
+test("temporary WebRTC credentials bind the model, owner, session and one call, with CORS", async () => {
+  const capabilities = await gateway("/v1/realtime/capabilities")
+  expect((await capabilities.json() as { data: { id: string }[] }).data.map(x => x.id)).toEqual(["codex/gpt-live-1.1-codex", "codex/gpt-realtime", "codex/gpt-realtime-mini", "codex/gpt-realtime-1.5", "codex/gpt-realtime-2", "codex/gpt-realtime-2.1", "codex/gpt-realtime-2.1-mini", "codex/skydive"])
+  const preflight = await gateway("/v1/realtime/calls", "", { method: "OPTIONS" })
+  expect(preflight.status).toBe(204)
+  expect(preflight.headers.get("access-control-allow-headers")).toContain("Authorization")
+  const session = { type: "realtime", model: "gpt-live-1.1-codex", instructions: "hello" }
+  const token = await secret(session)
+  const other = await secret(session)
+  expect((await createRealtimeCall(request(token))).status).toBe(400)
+  const start = () => gateway("/v1/realtime/calls", token, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
+  const response = await start()
+  expect(response.status).toBe(201)
+  expect(response.headers.get("access-control-expose-headers")).toBe("Location")
+  expect((await start()).status).toBe(401)
+  const path = response.headers.get("location")!
+  const id = path.split("/").pop()!
+  expect((await claim(id, other) as Response).status).toBe(404)
+  expect((await gateway(path + "/hangup", "voice-token", { method: "POST" })).status).toBe(404)
+  expect((await gateway(path + "/hangup", token, { method: "POST" })).status).toBe(202)
+  await tick()
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
+test("browser protocol selects only realtime and maps Live delegation through Rosetta", async () => {
+  const upstream = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch(req, server) { if (!server.upgrade(req)) return new Response(null, { status: 400 }) },
+    websocket: {
+      open(ws) {
+        ws.send(JSON.stringify({ type: "session.started", session: { id: "private" } }))
+        ws.send(JSON.stringify({ type: "delegation.created", item: { type: "delegation", target: "client", id: "d", content: [{ type: "input_text", text: "hello" }] } }))
+      },
+      message(ws, data) {
+        const event = JSON.parse(String(data))
+        if (event.type === "delegation.context.append" && event.delegation_item_id === "d" && event.channel === "speakable") {
+          ws.send(JSON.stringify({ type: "turn.done", turn: { role: "assistant", transcript: event.content[0].text } }))
+          ws.send(JSON.stringify({ type: "session.closed" }))
+        }
+      },
+    },
+  })
+  const relay = realtimeRelay()
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", websocket: relay.websocket, routes: { "/v1/realtime": { GET: relay.upgrade } } })
+  try {
+    setRealtimeCreateCallForTests(async () => ({
+      sdp: "answer",
+      async connect() {
+        const ws = new WebSocket("ws://127.0.0.1:" + upstream.port)
+        await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = reject })
+        return ws
+      },
+      terminate: async () => true,
+    }))
+    const token = await secret({ type: "realtime", model: "gpt-live-1.1-codex" })
+    const response = await gateway("/v1/realtime/calls", token, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
+    const id = response.headers.get("location")!.split("/").pop()!
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/v1/realtime?call_id=${id}&format=openai`, ["realtime", "openai-insecure-api-key." + token])
+    const received: string[] = []
+    await new Promise<void>((resolve, reject) => {
+      ws.onerror = reject
+      ws.onclose = () => resolve()
+      ws.onmessage = ({ data }) => {
+        const event = JSON.parse(data)
+        received.push(event.type)
+        if (event.type === "response.function_call_arguments.done") ws.send(JSON.stringify({ type: "conversation.item.create", item: { type: "function_call_output", call_id: event.call_id, output: "done" } }))
+        if (event.type === "response.output_audio_transcript.done" && event.transcript !== "done") reject(new Error("unexpected transcript"))
+      }
+    })
+    expect(ws.protocol).toBe("realtime")
+    expect(received[0]).toBe("session.created")
+    expect(received).toContain("response.output_audio_transcript.done")
+    expect(received.at(-1)).toBe("session.closed")
+    await tick()
+    expect(listRealtimeCalls(workspace.id)).toEqual([])
+  } finally { await Promise.all([server.stop(true), upstream.stop(true)]) }
+})
+
+test("Skydive and standard WS share account locks, scoped config and force stop", async () => {
+  const screen = { type: "realtime", model: "codex/skydive", drawing: true, instructions: "view only" }
+  const auth = await secret(screen)
+  let options: Record<string, unknown> | undefined
+  setAdditionalTransportsForTests(async (_account, _offer, input) => { options = input; return { sdp: "answer" } })
+  const created = await gateway("/v1/realtime/calls", auth, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
+  expect(created.status).toBe(201)
+  expect(options).toMatchObject({ drawing: true, instructions: "view only" })
+  const id = created.headers.get("location")!.split("/").pop()!
+  const lease = await claim(id, auth)
+  if (lease instanceof Response) throw new Error("missing lease")
+  expect(await lease.connect()).toBeUndefined()
+  const token = await secret({ type: "realtime", model: "gpt-realtime-2.1", instructions: "hello" })
+  const direct = (model: string) => claimRealtimeCall(new Request("http://local/v1/realtime?model=" + model, { headers: { authorization: "Bearer " + token } }))
+  expect((await direct("gpt-realtime") as Response).status).toBe(400)
+  const call = await direct("codex/gpt-realtime-2.1")
+  if (call instanceof Response) throw new Error("missing direct connection")
+  expect(call.initial).toEqual({ type: "realtime", instructions: "hello" })
+  expect((await createRealtimeCall(request())).status).toBe(409)
+  expect(stopRealtimeCall(workspace.id, id)).toBe(true)
+  expect(lease.signal.aborted).toBe(true)
+  await tick()
+  expect((await direct("gpt-realtime-2.1") as Response).status).toBe(401)
+  call.close()
+  await tick()
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
+test("standard WS delivers session settings, model selection, initial events and closure", async () => {
+  const upstream = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    fetch(req, server) { if (!server.upgrade(req)) return new Response(null, { status: 400 }) },
+    websocket: {
+      open(ws) { ws.send(JSON.stringify({ type: "session.created" })) },
+      message(ws, data) { ws.send(data) },
+    },
+  })
+  let selectedModel = ""
+  setAdditionalTransportsForTests(undefined, async (_account, model, signal) => {
+    selectedModel = model
+    const socket = new WebSocket("ws://127.0.0.1:" + upstream.port)
+    signal.addEventListener("abort", () => socket.close())
+    await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject })
+    return socket
+  })
+  const relay = realtimeRelay()
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", websocket: relay.websocket, routes: { "/v1/realtime": { GET: relay.upgrade } } })
+  try {
+    const token = await secret({ type: "realtime", model: "codex/gpt-realtime-2.1", audio: { output: { voice: "cedar" } } })
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/v1/realtime?model=gpt-realtime-2.1`, ["realtime", "openai-insecure-api-key." + token])
+    const received: unknown[] = []
+    await new Promise<void>((resolve, reject) => {
+      ws.onerror = reject
+      ws.onclose = () => resolve()
+      ws.onmessage = ({ data }) => {
+        received.push(JSON.parse(data))
+        if (received.length === 2) stopRealtimeCall(workspace.id, listRealtimeCalls(workspace.id)[0]!.id)
+      }
+    })
+    expect(selectedModel).toBe("gpt-realtime-2.1")
+    expect(received).toEqual([{ type: "session.created" }, { type: "session.update", session: { type: "realtime", audio: { output: { voice: "cedar" } } } }])
+  } finally { await Promise.all([server.stop(true), upstream.stop(true)]) }
+})
+
+test("revoking an issuer during SDP upload blocks admission", async () => {
+  const token = await secret({ type: "realtime", model: "gpt-live-1.1-codex" })
+  let finishUpload!: () => void
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      finishUpload = () => { controller.enqueue(new TextEncoder().encode("offer")); controller.close() }
+    },
+  })
+  const starting = gateway("/v1/realtime/calls", token, { method: "POST", headers: { "content-type": "application/sdp" }, body: stream })
+  await tick()
+  await runInWorkspace(workspace, () => rotateApiKey(keyId, "changed-while-uploading"))
+  finishUpload()
+  expect((await starting).status).toBe(401)
+  expect(selected).toEqual([])
+})
+
+test("cancelled connecting standard socket retains its account until close", async () => {
+  const socket = Object.assign(new EventTarget(), { readyState: 0, close() { this.readyState = 2 } })
+  setAdditionalTransportsForTests(undefined, async (_account, _model, signal, onSocket) => {
+    onSocket!(socket as unknown as WebSocket)
+    return new Promise<WebSocket>((_, reject) => signal.addEventListener("abort", () => reject(new Error("cancelled"))))
+  })
+  const claim = await claimRealtimeCall(new Request("http://local/v1/realtime?model=gpt-realtime", { headers: { authorization: "Bearer voice-token" } }))
+  if (claim instanceof Response) throw new Error("missing claim")
+  const pending = claim.connect().catch(() => undefined)
+  await tick()
+  claim.close()
+  await pending
+  await tick()
+  expect(listRealtimeCalls(workspace.id)[0]?.status).toBe("stopping")
+  expect((await createRealtimeCall(request())).status).toBe(201)
+  expect((await createRealtimeCall(request())).status).toBe(409)
+  socket.readyState = WebSocket.CLOSED
+  socket.dispatchEvent(new Event("close"))
+  await tick()
+  expect((await createRealtimeCall(request())).status).toBe(201)
+})
+
+test("drain holds admission during pre-socket credential preparation", async () => {
+  let finish!: () => void
+  setAdditionalTransportsForTests(undefined, async () => {
+    await new Promise<void>(resolve => { finish = resolve })
+    throw new Error("cancelled")
+  })
+  const claim = await claimRealtimeCall(new Request("http://local/v1/realtime?model=gpt-realtime", { headers: { authorization: "Bearer voice-token" } }))
+  if (claim instanceof Response) throw new Error("missing claim")
+  const pending = claim.connect().catch(() => undefined)
+  await tick()
+  let drained = false
+  const drain = drainGatewayExecutions(1000).then(() => { drained = true })
+  await tick()
+  expect(drained).toBe(false)
+  expect(listRealtimeCalls(workspace.id)[0]?.status).toBe("stopping")
+  finish()
+  await Promise.all([pending, drain])
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+  resumeGatewayExecutions()
 })

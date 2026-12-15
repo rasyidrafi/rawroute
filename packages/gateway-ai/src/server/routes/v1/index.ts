@@ -3,6 +3,10 @@ export async function GET() {
     service: "rawroute",
     endpoints: {
       realtimeCalls: "POST /v1/realtime/calls",
+      realtimeCapabilities: "GET /v1/realtime/capabilities",
+      realtimeSecrets: "POST /v1/realtime/client_secrets",
+      realtimeHangup: "POST /v1/realtime/calls/{call_id}/hangup",
+      realtimeWebSocket: "WS /v1/realtime?model=gpt-realtime",
       realtimeSideband: "WS /v1/realtime?call_id=...",
       models: "GET /v1/models",
       chatCompletions: "POST /v1/chat/completions",

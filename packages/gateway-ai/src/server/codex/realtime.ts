@@ -1,3 +1,5 @@
+import { boundedBody } from "../realtime-body"
+import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { CodexAccountUnavailableError, CodexLiveHangupError, codexLiveHeaders, fetchCodexAccount, hangupCodexLiveCall, prepareCodexAccount } from "./upstream"
 
@@ -14,6 +16,7 @@ type LiveDependencies = {
   fetch: typeof fetchCodexAccount
   headers: typeof codexLiveHeaders
   hangup: typeof hangupCodexLiveCall
+  standardFetch?: typeof fetch
   socket: (url: string, headers: Record<string, string>) => WebSocket
 }
 
@@ -27,7 +30,7 @@ const defaults: LiveDependencies = {
 
 /** The dependency argument supports isolated transport tests; production uses fixed upstreams. */
 export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults) {
-  return async function createCodexLiveCall(account: ProviderApiKey, offer: string, instructions: string, signal: AbortSignal): Promise<{ sdp: string; connect: () => Promise<WebSocket>; terminate: () => Promise<boolean> }> {
+  return async function createCodexLiveCall(account: ProviderApiKey, offer: string, instructions: string, signal: AbortSignal, session: Record<string, unknown> = {}): Promise<{ sdp: string; connect: () => Promise<WebSocket>; terminate: () => Promise<boolean> }> {
     if (signal.aborted) throw new CodexLiveError("Live call was cancelled.", 503)
     if (!offer.trim() || Buffer.byteLength(offer) > MAX_SDP_BYTES) throw new CodexLiveError("Invalid SDP offer.", 400)
     const prepared = await dependencies.prepare(account)
@@ -39,10 +42,22 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
       pinnedHeaders = { ...headers }
       return headers
     }
-    const response = await dependencies.fetch(prepared.account, CALL_URL, {
-      method: "POST", signal,
-      headers: { "content-type": "application/json", accept: "application/sdp" },
-      body: JSON.stringify({ sdp: offer, session: { model: "gpt-live-1.1-codex", instructions, delegation: { type: "client" } } }),
+    const model = typeof session.model === "string" ? session.model.replace(/^codex\//, "") : liveModel
+    const standard = standardRealtimeModels.includes(model)
+    if (!standard && model !== liveModel) throw new CodexLiveError("Invalid realtime model.", 400)
+    const createStandard = async () => {
+      const headers = rememberHeaders(await dependencies.headers(prepared.account, accountId))
+      const body = new FormData()
+      body.set("sdp", offer)
+      body.set("session", JSON.stringify({ ...session, type: "realtime", model }))
+      return (dependencies.standardFetch ?? fetch)("https://api.openai.com/v1/realtime/calls", {
+        method: "POST", headers, body, signal, redirect: "error", cache: "no-store",
+      })
+    }
+    const response = standard ? await createStandard() : await dependencies.fetch(prepared.account, CALL_URL, {
+      method: "POST", signal, redirect: "error",
+      headers: { "content-type": "application/json", accept: "application/sdp", "openai-alpha": "quicksilver=v2" },
+      body: JSON.stringify({ sdp: offer, session: { model, instructions, delegation: session.delegation ?? { type: "client" }, initial_items: session.initial_items } }),
     }, undefined, undefined, accountId, rememberHeaders)
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
@@ -63,7 +78,7 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
       if (socketClosed) return
       socketClosed = true
       signal.removeEventListener("abort", closeSocket)
-      if (socket?.readyState === WebSocket.OPEN) {
+      if (!standard && socket?.readyState === WebSocket.OPEN) {
         try { socket.send(JSON.stringify({ type: "session.close" })) } catch { /* hangup remains available */ }
       }
       try { socket?.close() } catch { /* socket may already be closed */ }
@@ -106,7 +121,7 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
     if (signal.aborted) closeSocket()
     let sdp: string
     try {
-      sdp = await response.text()
+      sdp = (await boundedBody(response, MAX_SDP_BYTES))?.toString() ?? ""
       if (signal.aborted) throw new CodexLiveError("Live call was cancelled.", 503)
       if (!sdp.trim() || Buffer.byteLength(sdp) > MAX_SDP_BYTES) throw new CodexLiveError("Codex live call returned invalid SDP.")
     } catch (error) {
@@ -120,9 +135,10 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
       if (claimed) throw new CodexLiveError("Live sideband has already been claimed.", 409)
       claimed = true
       if (signal.aborted || socketClosed) throw new CodexLiveError("Live call was cancelled.", 503)
+      if (standard) throw new CodexLiveError("Use the WebRTC data channel for standard Realtime events.", 400)
       const headers = rememberHeaders(await dependencies.headers(prepared.account, accountId))
       if (signal.aborted || socketClosed) throw new CodexLiveError("Live call was cancelled.", 503)
-      const ws = dependencies.socket(`${SIDEBAND_URL}${callId}`, headers)
+      const ws = dependencies.socket(`${SIDEBAND_URL}${callId}`, { ...headers, "openai-alpha": "quicksilver=v2" })
       socket = ws
       return await new Promise<WebSocket>((resolve, reject) => {
         let opened = false

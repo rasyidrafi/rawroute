@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { catalogLiteLlmModelInfo, catalogModels } from "../../packages/gateway-ai/src/contracts/catalog"
+import { catalogLiteLlmModelInfo, catalogModels, standardRealtimeModels } from "../../packages/gateway-ai/src/contracts/catalog"
 import type { Model, ModelAlias, ModelCombo, Provider } from "../../packages/gateway-ai/src/contracts/domain"
 
 const provider = { id: "p", prefix: "p", protocol: "openai-chat", enabled: true } as Provider
@@ -128,10 +128,12 @@ test("LiteLLM catalog excludes models Junie cannot call through Chat Completions
 
 test("live sessions require an enabled Codex account and stay out of the text model list", () => {
   const codex = { ...provider, prefix: "codex", enabledApiKeyCount: 1, createdAt: model.createdAt }
-  expect(catalogModels([codex], [])).toMatchObject([{ id: "codex/gpt-live-1.1-codex", protocol: "openai-realtime" }])
+  const direct = standardRealtimeModels.map(model => "codex/" + model)
+  const all = ["codex/gpt-live-1.1-codex", ...direct]
+  expect(catalogModels([codex], [])).toMatchObject(all.map(id => ({ id, protocol: "openai-realtime" })))
   expect(catalogModels([{ ...codex, enabledApiKeyCount: 0 }], [])).toEqual([])
-  expect(catalogModels([codex], [{ ...model, gatewayModelId: "codex/gpt-live-1.1-codex", enabled: false }])).toEqual([])
+  expect(catalogModels([codex], [{ ...model, gatewayModelId: "codex/gpt-live-1.1-codex", enabled: false }]).map(m => m.id)).toEqual(direct)
   const mapped = { ...model, upstreamModel: "gpt-live-1.1-codex" }
-  expect(catalogModels([codex], [mapped], [alias], [combo]).map(m => m.id)).toEqual(["codex/gpt-live-1.1-codex"])
+  expect(catalogModels([codex], [mapped], [alias], [combo]).map(m => m.id)).toEqual(all)
   expect(catalogLiteLlmModelInfo([codex], [mapped], [alias])).toEqual([])
 })
