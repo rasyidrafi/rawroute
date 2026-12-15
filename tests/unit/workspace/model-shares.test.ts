@@ -19,20 +19,18 @@ beforeEach(async () => {
 })
 
 describe("model shares", () => {
-  test("changing a shared Codex model to Live removes it from recipient routing", async () => {
+  test("rejecting conversion of a shared Codex model to Live preserves recipient routing", async () => {
     const owner = (await listWorkspaces())[0]
     const recipient = await createWorkspace("Recipient")
-    const other = await createWorkspace("Other")
     await runInWorkspace(owner, async () => {
       const provider = await upsertProvider({ name: "Codex", prefix: "codex", baseUrl: "https://example.test", protocol: "openai-responses", authType: "none", enabled: true })
       const model = await upsertModel(provider.id, { gatewayModelId: "codex/shared", name: "Shared", upstreamModel: "gpt-5", enabled: true })
       await setModelShareTargets(model.id, [recipient.id])
-      await upsertModel(provider.id, { originalId: model.id, upstreamModel: "gpt-live-1.1-codex" })
-      await expect(setModelShareTargets(model.id, [other.id])).rejects.toThrow("Only available")
+      await expect(upsertModel(provider.id, { originalId: model.id, upstreamModel: "gpt-live-1.1-codex" })).rejects.toThrow("Built-in realtime models cannot be changed.")
     })
     const [share] = await runInWorkspace(recipient, listSharedModelsForRecipient)
-    expect(share.status).toBe("unavailable")
-    expect(await runInWorkspace(recipient, () => resolveSharedModelForRecipient(share.id))).toBeUndefined()
+    expect(share.status).toBe("active")
+    expect(await runInWorkspace(recipient, () => resolveSharedModelForRecipient(share.id))).toMatchObject({ model: { upstreamModel: "gpt-5" } })
   })
 
   test("shares only enabled source models and resolves them in the recipient workspace", async () => {
