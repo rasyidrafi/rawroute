@@ -5,6 +5,7 @@ import type { ProviderApiKey } from "../../contracts/domain"
 import { CodexAccountUnavailableError, CodexLiveHangupError, codexLiveHeaders, fetchCodexAccount, hangupCodexLiveCall, prepareCodexAccount } from "./upstream"
 
 const CALL_URL = "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas"
+const STANDARD_SIDEBAND_URL = "wss://api.openai.com/v1/realtime?call_id="
 const SIDEBAND_URL = "wss://api.openai.com/v1/live/"
 const MAX_SDP_BYTES = 1024 * 1024
 
@@ -55,10 +56,11 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
         method: "POST", headers, body, signal, redirect: "error", cache: "no-store",
       })
     }
+    const output = (session.audio as { output?: { voice?: string } } | undefined)?.output
     const response = standard ? await createStandard() : await dependencies.fetch(prepared.account, CALL_URL, {
       method: "POST", signal, redirect: "error",
       headers: { "content-type": "application/json", accept: "application/sdp", "openai-alpha": "quicksilver=v2" },
-      body: JSON.stringify({ sdp: offer, session: { model, instructions, audio: session.audio, delegation: session.delegation ?? { type: "client" }, initial_items: session.initial_items } }),
+      body: JSON.stringify({ sdp: offer, session: { model, instructions, audio: output ? { output } : undefined, delegation: { type: "client" } } }),
     }, undefined, undefined, accountId, rememberHeaders)
     if (!response.ok) {
       await observeRealtimeFailure(response, account, model)
@@ -136,10 +138,11 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
       if (claimed) throw new CodexLiveError("Live sideband has already been claimed.", 409)
       claimed = true
       if (signal.aborted || socketClosed) throw new CodexLiveError("Live call was cancelled.", 503)
-      if (standard) throw new CodexLiveError("Use the WebRTC data channel for standard Realtime events.", 400)
       const headers = rememberHeaders(await dependencies.headers(prepared.account, accountId))
       if (signal.aborted || socketClosed) throw new CodexLiveError("Live call was cancelled.", 503)
-      const ws = dependencies.socket(`${SIDEBAND_URL}${callId}`, { ...headers, "openai-alpha": "quicksilver=v2" })
+      const ws = standard
+        ? dependencies.socket(`${STANDARD_SIDEBAND_URL}${encodeURIComponent(callId)}`, { ...headers, originator: "Codex Desktop" })
+        : dependencies.socket(`${SIDEBAND_URL}${callId}`, { ...headers, "openai-alpha": "quicksilver=v2" })
       socket = ws
       return await new Promise<WebSocket>((resolve, reject) => {
         let opened = false

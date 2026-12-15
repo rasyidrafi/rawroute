@@ -100,13 +100,13 @@ test("overview offers five service guides in an equal-height chooser", async ({ 
   for (const height of rowHeights) expect(height).toBeGreaterThan(0)
 })
 
-test("each service guide opens from the overview, links back, and only calling services mention client secrets", async ({ page }) => {
+test("each service guide opens from the overview, links back, and shows the appropriate call setup", async ({ page }) => {
   await mockPage(page)
   await page.route("**/api/admin/oauth-providers/*/voice", route => route.fulfill({ json: { voice: "arbor", voices: [{ id: "arbor", name: "Arbor" }] } }))
   await page.goto("/dashboard/ai/realtime")
   const guides = [
-    { name: "Codex Live", path: "/dashboard/ai/realtime/live", heading: "Set up Codex Live", secret: true, endpoint: "/realtime/calls" },
-    { name: "Realtime", path: "/dashboard/ai/realtime/realtime", heading: "Set up Realtime", secret: true, endpoint: "/realtime/calls" },
+    { name: "Codex Live", path: "/dashboard/ai/realtime/live", heading: "Set up Codex Live", secret: false, endpoint: "/realtime/calls" },
+    { name: "Realtime", path: "/dashboard/ai/realtime/realtime", heading: "Set up Realtime", secret: false, endpoint: "/realtime/calls" },
     { name: "Skydive", path: "/dashboard/ai/realtime/skydive", heading: "Set up Skydive", secret: true, endpoint: "/realtime/calls" },
     { name: "Dictation", path: "/dashboard/ai/realtime/dictation", heading: "Set up Dictation", secret: false, endpoint: "/audio/transcriptions" },
     { name: "Speech", path: "/dashboard/ai/realtime/speech", heading: "Set up Speech", secret: false, endpoint: "/audio/speech" },
@@ -122,6 +122,24 @@ test("each service guide opens from the overview, links back, and only calling s
       const example = page.getByLabel("dictate.mjs example")
       await expect(example).toContainText("gpt-live-transcribe")
       await expect(example).toContainText("conversation.item.input_audio_transcription.delta")
+    }
+    if (guide.name === "Codex Live" || guide.name === "Realtime") {
+      await expect(page.getByText("WS /realtime?call_id={call_id}", { exact: true })).toBeVisible()
+      const server = page.getByLabel("call.mjs example")
+      await expect(server).toContainText('body.set("sdp", sdp)')
+      await expect(server).toContainText('body.set("session", JSON.stringify(session))')
+      if (guide.name === "Codex Live") {
+        await expect(server).toContainText("delegate_task")
+        await expect(server).toContainText("gpt-4o-mini-transcribe")
+        await page.getByText("View delegation example · JavaScript").click()
+        const delegate = page.getByLabel("delegate.mjs example")
+        await expect(delegate).toContainText("response.done")
+        await expect(delegate).not.toContainText("response.function_call_arguments.done")
+        await expect(delegate).toContainText("function_call_output")
+        await expect(delegate).toContainText("response.create")
+        await expect(delegate).toContainText("input_text")
+        await expect(page.getByText(/format=openai|delegation\.(progress|complete)/)).toHaveCount(0)
+      }
     }
     if (guide.secret) await expect(page.getByText(/client_secrets|client secret/i).first()).toBeVisible()
     else await expect(page.getByText(/client_secrets|client secret/i)).toHaveCount(0)

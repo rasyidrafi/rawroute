@@ -11,7 +11,7 @@ import { runWorkspaceActivity, runWithoutWorkspaceActivity } from "@rawroute/pla
 import { admitGatewayExecution, gatewayDrainSignal } from "./admission"
 import { resolveRealtimeModel } from "./model-resolution"
 import { createRealtimeSessions } from "./realtime-sessions"
-import { readRealtimeInput, type RealtimeSession } from "./realtime-input"
+import { LiveToolsError, liveToolsFailure, offersDataChannel, readRealtimeInput, type RealtimeSession } from "./realtime-input"
 
 const SESSION_TTL_MS = 60_000
 const encoder = new TextEncoder()
@@ -31,8 +31,10 @@ async function prepareTransport(account: ProviderApiKey, input: RealtimeSession 
   const instructions = input.instructions ?? ""
   if (model !== "skydive" && sdp) {
     const call = await createLiveCall(account, sdp, instructions, signal, input)
-    if (model === liveModel) return call
-    return { ...call, connect: async () => undefined }
+    if (standardRealtimeModels.includes(model) && offersDataChannel(sdp)) {
+      return { ...call, connect: async () => undefined }
+    }
+    return call
   }
   if (model === "skydive") {
     const options = { instructions, prompt: input.prompt, platform: input.platform, reasoning_effort: input.reasoning_effort, drawing: input.drawing }
@@ -70,7 +72,9 @@ export async function cleanupRealtimeCalls(workspaceId: string) {
 export async function createRealtimeCall(request: Request): Promise<Response> {
   const principal = await authenticateRealtime(request)
   if (!principal) return failure(401, "Invalid gateway API key.")
-  const parsed = await readRealtimeInput(request, principal.session).catch(() => undefined)
+  const parsed = await readRealtimeInput(request, principal.session).catch((error: unknown) =>
+    error instanceof LiveToolsError ? liveToolsFailure() : undefined)
+  if (parsed instanceof Response) return parsed
   if (!parsed) return failure(400, "Invalid SDP or realtime session.")
   const result = await reserve(request, principal, parsed.session, parsed.sdp)
   if (result instanceof Response) return result
@@ -248,7 +252,7 @@ export async function claimRealtimeCall(request: Request): Promise<Response | Li
   const entry = calls.claim(id, principal.owner)
   if (!entry) return failure(404, "Realtime call not found.")
   clearTimeout(entry.timer)
-  const translate = format === "openai" && entry.model === liveModel ? { model: entry.model, sessionId: id, instructions: entry.instructions } : undefined
+  const translate = entry.model === liveModel ? { model: entry.model, sessionId: id, instructions: entry.instructions } : undefined
   return { connect: entry.connect, close: entry.close, signal: entry.signal, transcription: entry.model === liveTranscriptionModel, translate, initial }
 }
 

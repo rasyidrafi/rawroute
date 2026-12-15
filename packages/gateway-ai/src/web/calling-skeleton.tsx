@@ -50,15 +50,43 @@ function GuideField({ label }: { label?: string }) {
   </div>
 }
 
-function GuideSnippet({ title, rows }: { title: string; rows: number }) {
+function GuideSnippet({ title, rows, language = "cURL" }: { title: string; rows: number; language?: string }) {
   return <div className="min-w-0 overflow-hidden rounded-lg border">
     <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
-      <span className="min-w-0 flex-1">{title}</span><span className="text-xs text-muted-foreground">cURL</span><Skeleton className="size-7 shrink-0" />
+      <span className="min-w-0 flex-1">{title}</span><span className="text-xs text-muted-foreground">{language}</span><Skeleton className="size-7 shrink-0" />
     </div>
     <div className="space-y-2 bg-muted/30 p-4 sm:space-y-3" aria-hidden="true">
       {Array.from({ length: rows }, (_, index) => <Skeleton key={index} className={index % 2 ? "h-2.5 w-48 max-w-full" : "h-2.5 w-72 max-w-full"} />)}
     </div>
   </div>
+}
+
+type CallGuide = Extract<(typeof callingGuides)[CallingGuideVariant], { connection: string }>
+
+function CallSetupSkeleton({ guide }: { guide: CallGuide }) {
+  return <>
+    <li className="min-w-0 space-y-2">
+      <h2 className="font-medium">{guide.service === "skydive" ? "Issue a temporary client secret" : "Create a WebRTC call"}</h2>
+      <Skeleton className="h-4 w-xl max-w-full" />
+      {guide.service === "skydive" ? <>
+        <GuideSnippet title="Create a client secret" rows={14} />
+        <Skeleton className="h-4 w-xl max-w-full" />
+      </> : <GuideSnippet title="call.mjs" language="JavaScript" rows={guide.service === "live" ? 65 : 43} />}
+    </li>
+    <li className="min-w-0 space-y-2">
+      <h2 className="font-medium">{guide.connection}</h2>
+      <Skeleton className="h-4 w-xl max-w-full" />
+      <div className="text-sm font-medium">View client example · TypeScript</div>
+    </li>
+    <li className="min-w-0 space-y-2">
+      <h2 className="font-medium">{guide.optional} {guide.service !== "live" && <span className="ml-1 text-xs font-normal text-muted-foreground">Optional</span>}</h2>
+      <Skeleton className="h-4 w-xl max-w-full" />
+      {guide.service === "live" && <>
+        <div className="text-sm font-medium">View delegation example · JavaScript</div>
+        <Skeleton className="h-4 w-xl max-w-full" />
+      </>}
+    </li>
+  </>
 }
 
 export function CallingGuideSkeleton({ variant }: { variant: CallingGuideVariant }) {
@@ -81,23 +109,7 @@ export function CallingGuideSkeleton({ variant }: { variant: CallingGuideVariant
           <Skeleton className="h-4 w-xl max-w-full" />
           <div className="text-sm font-medium">View streaming example · Node.js</div>
         </li>}
-        {"connection" in guide ? <>
-          <li className="min-w-0 space-y-2">
-            <h2 className="font-medium">Issue a temporary client secret</h2>
-            <Skeleton className="h-4 w-xl max-w-full" />
-            <GuideSnippet title="Create a client secret" rows={variant === "calling-live" ? 17 : variant === "calling-realtime" ? 18 : 14} />
-            <Skeleton className="h-4 w-xl max-w-full" />
-          </li>
-          <li className="min-w-0 space-y-2">
-            <h2 className="font-medium">{guide.connection}</h2>
-            <Skeleton className="h-4 w-xl max-w-full" />
-            <div className="text-sm font-medium">View client example · TypeScript</div>
-          </li>
-          <li className="min-w-0 space-y-2">
-            <h2 className="font-medium">{guide.optional} <span className="ml-1 text-xs font-normal text-muted-foreground">Optional</span></h2>
-            <Skeleton className="h-4 w-xl max-w-full" />
-          </li>
-        </> : <li className="min-w-0 space-y-2">
+        {"connection" in guide ? <CallSetupSkeleton guide={guide} /> : <li className="min-w-0 space-y-2">
           <h2 className="font-medium">{guide.request}</h2>
           <Skeleton className="h-4 w-xl max-w-full" />
           <GuideSnippet title={guide.snippet} rows={variant === "calling-dictation" ? 6 : 10} />

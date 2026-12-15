@@ -5,7 +5,7 @@ import type { AuthenticatedGatewayKey } from "../../contracts/domain"
 import { boundedBody } from "../realtime-body"
 import { liveTranscriptionModel } from "../../contracts/catalog"
 import { validTranscriptionSession } from "./live-transcription"
-import { validRealtimeSession } from "./realtime-input"
+import { invalidLiveTools, liveToolsFailure, safeDepth, validRealtimeSession } from "./realtime-input"
 import { authenticateProxyKey } from "../auth"
 import { apiKeyValueHash, listApiKeys } from "../store"
 
@@ -66,6 +66,7 @@ export async function issueRealtimeSecret(request: Request): Promise<Response> {
   } catch {
     return Response.json({ error: "Invalid JSON" }, { status: 400 })
   }
+  if (object(body) && safeDepth(body.session) && invalidLiveTools(body.session)) return liveToolsFailure()
   if (!object(body) || (!validRealtimeSession(body.session) && !validTranscriptionSession(body.session))) {
     return Response.json({ error: "Invalid realtime session" }, { status: 400 })
   }

@@ -168,8 +168,8 @@ configured routes and event transports. Provider entitlement is checked on use.
 
 | Model (optional `codex/` prefix) | Transport | Events |
 | --- | --- | --- |
-| `gpt-realtime`, `gpt-realtime-mini`, `gpt-realtime-1.5`, `gpt-realtime-2`, `gpt-realtime-2.1`, `gpt-realtime-2.1-mini` | WebSocket or WebRTC | OpenAI Realtime GA. For WebRTC use the `oai-events` data channel. Set `audio.output.voice` before audio output starts. |
-| `gpt-live-1.1-codex` | WebRTC and a WebSocket sideband | Codex V3 by default. Add `&format=openai` for Rosetta transcript and `delegate_task` function events. Set instructions at startup. The provider controls turns and voice. |
+| `gpt-realtime`, `gpt-realtime-mini`, `gpt-realtime-1.5`, `gpt-realtime-2`, `gpt-realtime-2.1`, `gpt-realtime-2.1-mini` | WebSocket or WebRTC | OpenAI Realtime GA. Use the server sideband for audio-only offers or the browser’s `oai-events` data channel. Set `audio.output.voice` before audio output starts. |
+| `gpt-live-1.1-codex` | WebRTC and a WebSocket sideband | OpenAI Realtime transcript and function events. Register exactly one `delegate_task` tool. The provider controls turns and voice. |
 | `skydive` (experimental) | WebRTC with H.264 video | Ordered negotiated data channel 0. Rosetta converts text, drawings and commands into application events or `computer_action` function calls. |
 
 For server-side OpenAI SDK clients, point the client at your HTTPS gateway.
@@ -211,12 +211,27 @@ helper](vendor/rosetta-ai/README.md#realtime) handles the WebRTC flow.
   configuration. The 201 answer is SDP. Use the last segment of `Location` as
   `call_id` and open `wss://gateway.example/v1/realtime?call_id=<id>` with the
   same credential within 60 seconds. Keep that socket open throughout the call.
-  For standard WebRTC and Skydive it carries lifecycle control only.
+  For offers with a browser data channel the socket carries lifecycle control only.
+  For server-side control, send an audio-only offer without a data channel.
+  Codex Live requires this server-side flow.
 - **Stop** — Close the peer and socket together, or request
   `POST /v1/realtime/calls/{id}/hangup` with the same credential while valid.
   A 202 accepts the request. After secret expiry the HTTP route returns 401.
   Browsers can still stop the call by closing the socket and peer. Skydive has no verified remote hangup API. Clients must close
   the peer on socket closure and explicitly stop their own capture tracks.
+
+For Codex Live, send this session at call creation. Descriptions are optional.
+
+```json
+{"type":"realtime","model":"gpt-live-1.1-codex","tool_choice":"auto","tools":[{"type":"function","name":"delegate_task","parameters":{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false}}]}
+```
+
+Read completed function calls from a completed `response.done`. Parse the JSON arguments
+and dispatch each `call_id` once. Return a `conversation.item.create` event with a
+`function_call_output` item using the same `call_id` and a string `output`, followed by
+`response.create`. The provider controls speech. To close a superseded call silently,
+use the exact output string `{"status":"superseded"}`. The Codex Live guide in the
+dashboard includes working server and browser examples.
 
 Each enabled OAuth identity can hold one reservation in this gateway process.
 RawRoute rotates idle accounts in the key's workspace and returns 409 when busy.

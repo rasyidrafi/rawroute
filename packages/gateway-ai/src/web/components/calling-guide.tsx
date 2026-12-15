@@ -1,3 +1,4 @@
+import { liveDelegationExample, voiceBrowserExample, voiceServerExample } from "../calling-examples"
 import { callingEndpoints } from "../calling-endpoints"
 import { useState, type ReactNode } from "react"
 import { Link } from "react-router"
@@ -18,7 +19,7 @@ const services = {
   live: {
     icon: PhoneIcon, name: "Codex Live", model: liveModel, path: "/realtime/calls",
     description: "Your app receives a task in plain language and chooses which agent or tools to run.",
-    settings: "Instructions, starting context, client delegation and spoken acknowledgements. Use the voice saved on the Codex account.",
+    settings: "Put starting context in the instructions. Register exactly one function, delegate_task, with a single required string argument named task. Codex Live uses the voice saved on the Codex account.",
   },
   realtime: {
     icon: AudioLinesIcon, name: "Realtime", model: "gpt-realtime", path: "/realtime/calls",
@@ -45,14 +46,7 @@ const services = {
 type Service = keyof typeof services
 type CallService = "live" | "realtime" | "skydive"
 
-const sessionOptions = {
-  live: { instructions: "Delegate coding tasks to my app.", delegation: { type: "client" } },
-  realtime: { audio: { output: { voice: "cedar" } } },
-  skydive: { drawing: true },
-}
-
 const optionalSteps = {
-  live: ["Handle delegated tasks", "Handle delegate_task function calls in your app. Send delegation.progress or delegation.complete with the matching call_id and text. The completion text is available for the model to speak."],
   realtime: ["Add function tools", "Declare function schemas in the session. Validate incoming arguments, run approved tools and send a conversation.item.create event containing a function_call_output item with the matching call_id. Send response.create to continue the conversation."],
   skydive: ["Handle annotations and actions", "Render drawings over the shared screen. Keep input control off for view-only sessions. Ask the user before executing any requested computer action."],
 }
@@ -75,7 +69,7 @@ function Step({ title, description, children }: { title: ReactNode; description:
   </li>
 }
 
-function browserExample(base: string, screen: boolean) {
+function screenBrowserExample(base: string) {
   return `import { connectRealtime, type RealtimeBrowserOptions } from "@zenmux/rosetta-ai/realtime/browser"
 
 type ClientSecret = { value: string; session: RealtimeBrowserOptions["session"] }
@@ -85,9 +79,9 @@ async function start(
   issueSecret: () => Promise<ClientSecret>,
   onEvent: RealtimeBrowserOptions["onEvent"],
 ) {
-  const media = await navigator.mediaDevices.${screen ? "getDisplayMedia({ video: true })" : "getUserMedia({ audio: true })"}${screen ? "" : "\n  const player = new Audio()"}
+  const media = await navigator.mediaDevices.getDisplayMedia({ video: true })
   const stop = () => {
-    media.getTracks().forEach(track => track.stop())${screen ? "" : "\n    player.srcObject = null"}
+    media.getTracks().forEach(track => track.stop())
   }
 
   try {
@@ -96,11 +90,7 @@ async function start(
       baseURL: ${JSON.stringify(base)},
       clientSecret: value,
       session,
-      tracks: { ${screen ? "video: media.getVideoTracks()[0]" : "audio: media.getAudioTracks()[0]"} },${screen ? "" : `
-      onTrack: ({ track }) => {
-        player.srcObject = new MediaStream([track])
-        return player.play()
-      },`}
+      tracks: { video: media.getVideoTracks()[0] },
       onEvent,
     })
     void call.closed.then(stop)
@@ -113,10 +103,9 @@ async function start(
 `
 }
 
-function CallSteps({ service, model, base }: { service: CallService; model: string; base: string }) {
-  const screen = service === "skydive"
-  const [optionalTitle, optionalDescription] = optionalSteps[service]
-  const session = { type: "realtime", model, ...sessionOptions[service] }
+function SkydiveSteps({ model, base }: { model: string; base: string }) {
+  const [optionalTitle, optionalDescription] = optionalSteps.skydive
+  const session = { type: "realtime", model, drawing: true }
   const payload = { session, expires_after: { anchor: "created_at", seconds: 60 } }
   const command = [
     `curl -sS --fail-with-body "${base}/realtime/client_secrets"`,
@@ -129,16 +118,38 @@ function CallSteps({ service, model, base }: { service: CallService; model: stri
       <IntegrationSnippet filename="Create a client secret" language="cURL" code={command} />
       <p className="mt-2 text-sm text-muted-foreground">Use the secret once to start a call. It expires after 60 seconds by default, up to 600 seconds. An active call can continue after expiry.</p>
     </Step>
-    <Step title={screen ? "Share a screen" : "Connect the microphone and speaker"} description={screen
-      ? "Ask the user to choose a screen or window. The example uses the RawRoute fork of Rosetta and requires H.264 support."
-      : "Request microphone access when the user starts a call and play the incoming audio. The example uses the RawRoute fork of Rosetta."}>
+    <Step title="Share a screen" description="Ask the user to choose a screen or window. The example uses the RawRoute fork of Rosetta and requires H.264 support.">
       <details>
         <summary className="cursor-pointer text-sm font-medium">View client example · TypeScript</summary>
-        <div className="mt-2"><IntegrationSnippet filename="connect.ts" language="TypeScript" code={browserExample(base, screen)} /></div>
+        <div className="mt-2"><IntegrationSnippet filename="connect.ts" language="TypeScript" code={screenBrowserExample(base)} /></div>
       </details>
     </Step>
     <Step title={<>{optionalTitle} <span className="ml-1 text-xs font-normal text-muted-foreground">Optional</span></>} description={optionalDescription} />
-    <Step title={screen ? "End the screen share" : "End the call"} description={<>Run <code>await call.close()</code> when the user hangs up. Release local {screen ? "screen capture" : "microphone"} tracks when the call closes, including remote disconnects.</>} />
+    <Step title="End the screen share" description={<>Run <code>await call.close()</code> when the user hangs up. Release local screen capture tracks when the call closes, including remote disconnects.</>} />
+  </>
+}
+
+function VoiceSteps({ service, model, base }: { service: Exclude<CallService, "skydive">; model: string; base: string }) {
+  const live = service === "live"
+  const [optionalTitle, optionalDescription] = optionalSteps.realtime
+  return <>
+    <Step title="Create a WebRTC call" description={<>Use Node.js 20 or later and install <code>ws</code> on your backend. From an authenticated app route, send the SDP offer and JSON session as multipart fields. RawRoute returns a <code>201</code> SDP answer and a <code>Location</code> with the call ID. Open the WebSocket sideband with the same key before returning the answer.</>}>
+      <IntegrationSnippet filename="call.mjs" language="JavaScript" code={voiceServerExample(base, model, live)} />
+    </Step>
+    <Step title="Connect the microphone and speaker" description={<>Request microphone access when the user starts a call. Connect <code>start</code> and <code>end</code> to your authenticated backend routes. Return <code>callId</code> and <code>sdp</code> from the start route and keep the sideband on your backend. Check that the signed-in user owns the call before ending it.</>}>
+      <details>
+        <summary className="cursor-pointer text-sm font-medium">View client example · TypeScript</summary>
+        <div className="mt-2"><IntegrationSnippet filename="connect.ts" language="TypeScript" code={voiceBrowserExample} /></div>
+      </details>
+    </Step>
+    {live ? <Step title="Handle delegated tasks" description={<>Wait for <code>response.done</code> with status <code>completed</code>. Validate the arguments of each completed <code>delegate_task</code> function call and pass the task to your app. Return one result per <code>call_id</code>, then send <code>response.create</code> to continue the conversation. Use <code>addContext</code> to supply text during the call.</>}>
+      <details>
+        <summary className="cursor-pointer text-sm font-medium">View delegation example · JavaScript</summary>
+        <div className="mt-2"><IntegrationSnippet filename="delegate.mjs" language="JavaScript" code={liveDelegationExample} /></div>
+      </details>
+      <p className="mt-2 text-sm text-muted-foreground">Append <code>conversation.item.input_audio_transcription.delta</code> and <code>response.output_audio_transcript.delta</code> events to display live transcripts. Replace the previews with the final text from the input <code>completed</code> and output <code>done</code> events. Play the assistant audio from the WebRTC track.</p>
+    </Step> : <Step title={<>{optionalTitle} <span className="ml-1 text-xs font-normal text-muted-foreground">Optional</span></>} description={optionalDescription} />}
+    <Step title="End the call" description={<>Run <code>await call.close()</code> when the user hangs up. The browser releases the microphone and calls your backend, which sends the hangup request to RawRoute.</>} />
   </>
 }
 
@@ -240,7 +251,7 @@ export function CallingGuide({ service }: { service: Service }) {
           <Step title="Get a workspace key" description={<>Save an uncapped workspace key as <code>RAWROUTE_API_KEY</code> on your server. Keep it out of client code.</>}>
             <IntegrationKeyLink />
           </Step>
-          {audio ? <AudioSteps service={service} base={base} model={model} /> : <CallSteps service={service} base={base} model={model} />}
+          {audio ? <AudioSteps service={service} base={base} model={model} /> : service === "skydive" ? <SkydiveSteps base={base} model={model} /> : <VoiceSteps service={service} base={base} model={model} />}
         </ol>
       </CardContent>
     </Card>

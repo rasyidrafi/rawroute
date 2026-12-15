@@ -6,7 +6,7 @@ import { claimRealtimeCall } from "./gateway/realtime"
 type Claim = Exclude<Awaited<ReturnType<typeof claimRealtimeCall>>, Response>
 type Relay = {
   upstream?: WebSocket
-  translator?: ReturnType<typeof createLiveTranslator | typeof createTranscriptionRelay>
+  translator?: ReturnType<typeof createLiveSideband | typeof createTranscriptionRelay>
   close: () => void
   pending: string[]
   peer?: ServerWebSocket<Relay>
@@ -34,6 +34,54 @@ function send(relay: Relay, data: string) {
   if (relay.signal.aborted) return
   if (!upstream || upstream.readyState !== WebSocket.OPEN || upstream.bufferedAmount + Buffer.byteLength(data) > maxBytes) return relay.close()
   try { upstream.send(data) } catch { relay.close() }
+}
+
+function createLiveSideband(options: Parameters<typeof createLiveTranslator>[0]) {
+  const translator = createLiveTranslator(options)
+  const pendingCalls = new Set<string>()
+  let continuationPending = false
+  return {
+    fromProvider(frame: Frame) {
+      const events = translator.fromProvider(frame)
+      for (const event of events) {
+        if (event.type === "response.function_call_arguments.done" && typeof event.call_id === "string") {
+          pendingCalls.add(event.call_id)
+        }
+      }
+      return events
+    },
+    fromClient(frame: Frame) {
+      if (!["conversation.item.create", "input_audio_buffer.append", "response.create"].includes(String(frame.type))) {
+        return { upstream: [], downstream: [{ type: "error", error: {
+          type: "invalid_request_error", code: "unsupported_event", message: "Unsupported Realtime event.", event_id: frame.event_id,
+        } }] }
+      }
+      if (frame.type === "response.create") {
+        if (continuationPending && frame.response === undefined) {
+          continuationPending = false
+          // The native speakable output already starts the continuation.
+          return { upstream: [], downstream: [] }
+        }
+        const response = frame.response as Frame | undefined
+        const instructions = response?.instructions
+        const callId = pendingCalls.values().next().value
+        if (callId && typeof instructions === "string" && instructions.trim() && Buffer.byteLength(instructions) <= 2000 &&
+          response?.tool_choice === "none" && Object.keys(response).length === 2) {
+          return translator.fromClient({ type: "speech.append", text: instructions })
+        }
+        return translator.fromClient(frame)
+      }
+      const result = translator.fromClient(frame)
+      const item = frame.item as Frame | undefined
+      if (frame.type === "conversation.item.create" && item?.type === "function_call_output" &&
+        typeof item.call_id === "string" && result.upstream.length) {
+        pendingCalls.delete(item.call_id)
+        continuationPending = true
+        if (item.output === '{"status":"superseded"}') return { ...result, upstream: [] }
+      }
+      return result
+    },
+  }
 }
 
 export function realtimeRelay(claim = claimRealtimeCall) {
@@ -80,7 +128,7 @@ export function realtimeRelay(claim = claimRealtimeCall) {
       const upstream = await connect()
       if (signal.aborted || (upstream && upstream.readyState !== WebSocket.OPEN)) throw new Error("Call ended")
       // WebRTC bootstrap already configured V3. Do not send another session.update.
-      const translator = call.transcription ? createTranscriptionRelay() : call.translate ? createLiveTranslator(call.translate) : undefined
+      const translator = call.transcription ? createTranscriptionRelay() : call.translate ? createLiveSideband(call.translate) : undefined
       const relay: Relay = { upstream, close, signal, translator, pending: [] }
       signal.addEventListener("abort", () => relay.peer?.close(1000, "Call ended"), { once: true })
       upstream?.addEventListener("close", close, { once: true })

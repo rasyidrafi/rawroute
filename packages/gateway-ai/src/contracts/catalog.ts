@@ -77,6 +77,17 @@ export function routingModelCatalog(providers: Provider[], models: Model[], alia
 }
 
 export const liveModel = "gpt-live-1.1-codex"
+export const liveInputTranscriptionModel = "gpt-4o-mini-transcribe"
+export const liveDelegationTool = {
+  type: "function",
+  name: "delegate_task",
+  parameters: {
+    type: "object",
+    properties: { task: { type: "string" } },
+    required: ["task"],
+    additionalProperties: false,
+  },
+} as const
 export const standardRealtimeModels: readonly string[] = ["gpt-realtime", "gpt-realtime-mini", "gpt-realtime-1.5", "gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini"]
 export const realtimeModels: readonly string[] = [liveModel, ...standardRealtimeModels, "skydive"]
 export const liveTranscriptionModel = "gpt-live-transcribe"

@@ -1,3 +1,4 @@
+import { liveDelegationTool, liveInputTranscriptionModel, liveModel } from "../../contracts/catalog"
 import { describe, expect, test } from "bun:test"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { CodexLiveError, createCodexLiveAdapter } from "./realtime"
@@ -42,13 +43,17 @@ describe("Codex live upstream", () => {
     })
     const controller = new AbortController()
     try {
-      const call = await live(account, "v=0\r\noffer", "hello", controller.signal)
+      const call = await live(account, "v=0\r\noffer", "hello", controller.signal, {
+        type: "realtime", model: liveModel, instructions: "hello",
+        audio: { input: { transcription: { model: liveInputTranscriptionModel } }, output: { voice: "breeze" } },
+        tools: [liveDelegationTool], tool_choice: "auto",
+      })
       expect(call.sdp).toBe("v=0\r\nanswer")
       expect(connects).toBe(0)
       expect(sent?.url).toBe("https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas")
       expect(sent?.expected).toBe("account")
       expect(new Headers(sent?.init.headers).get("openai-alpha")).toBe("quicksilver=v2")
-      expect(JSON.parse(String(sent?.init.body))).toEqual({ sdp: "v=0\r\noffer", session: { model: "gpt-live-1.1-codex", instructions: "hello", delegation: { type: "client" } } })
+      expect(JSON.parse(String(sent?.init.body))).toEqual({ sdp: "v=0\r\noffer", session: { model: "gpt-live-1.1-codex", instructions: "hello", audio: { output: { voice: "breeze" } }, delegation: { type: "client" } } })
       const ws = await call.connect()
       expect(ws.readyState).toBe(WebSocket.OPEN)
       expect(upgradeHeaders?.get("authorization")).toBe("Bearer mock-token")
@@ -264,8 +269,13 @@ test("session absent is terminal, but an ambiguous upstream 404 retains the lock
   } finally { setCodexUpstreamFetchForTests(undefined) }
 })
 
-test("standard WebRTC posts the scoped GA session to the fixed endpoint and pins hangup", async () => {
+test("standard WebRTC posts the scoped GA session and authenticates its sideband and hangup", async () => {
   const calls: string[] = []
+  class Socket extends EventTarget {
+    close() { this.dispatchEvent(new Event("close")) }
+    send() { throw new Error("Unexpected native frame") }
+  }
+  const socket = new Socket()
   const session = { type: "realtime", model: "codex/gpt-realtime-2.1", audio: { output: { voice: "cedar" } } }
   const create = createCodexLiveAdapter({
     prepare: async () => ({ account, sessionVersion: 1 }),
@@ -279,12 +289,19 @@ test("standard WebRTC posts the scoped GA session to the fixed endpoint and pins
       return new Response("answer", { status: 201, headers: { location: "/v1/realtime/calls/rtc_1" } })
     }, { preconnect: fetch.preconnect }),
     hangup: async (id, headers) => { calls.push(id, headers["chatgpt-account-id"]!) },
-    socket: () => { throw new Error("Unexpected sideband") },
+    socket: (url, headers) => {
+      calls.push(url)
+      expect(headers).toMatchObject({ authorization: "Bearer mock", "chatgpt-account-id": "account" })
+      expect(headers["openai-alpha"]).toBeUndefined()
+      queueMicrotask(() => socket.dispatchEvent(new Event("open")))
+      return socket as unknown as WebSocket
+    },
   })
   const result = await create(account, "offer", "", new AbortController().signal, session)
   expect(result.sdp).toBe("answer")
+  expect(await result.connect()).toBe(socket as unknown as WebSocket)
   expect(await result.terminate()).toBe(true)
-  expect(calls).toEqual(["https://api.openai.com/v1/realtime/calls", "rtc_1", "account"])
+  expect(calls).toEqual(["https://api.openai.com/v1/realtime/calls", "wss://api.openai.com/v1/realtime?call_id=rtc_1", "rtc_1", "account"])
 })
 
 test("oversized SDP is cancelled and the termination handle survives", async () => {

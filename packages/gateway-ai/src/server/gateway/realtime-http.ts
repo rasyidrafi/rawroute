@@ -17,9 +17,9 @@ async function capabilities(request: Request) {
     const data = rows.filter(({ model, status }) => realtimeIds.has(model) && status !== "unavailable" &&
       (!principal.session || principal.session.model === model || principal.session.model === "codex/" + model)).map(({ model, id, status }) => {
       if (model === liveTranscriptionModel) return { id, status, transports: ["websocket"], formats: ["openai"], intent: "transcription", events: "websocket" }
-      if (model === liveModel) return { id, status, transports: ["webrtc"], formats: ["native", "openai"], events: "sideband", tools: ["delegate_task"], voice: "account", voice_catalog: "/v1/audio/voices", voice_override: "best_effort", controls: ["speech.append", "delegation.progress", "delegation.complete", "session.close"], turn_control: "server" }
+      if (model === liveModel) return { id, status, transports: ["webrtc"], formats: ["openai"], events: "sideband", tools: ["delegate_task"], voice: "account", voice_catalog: "/v1/audio/voices", voice_override: "best_effort", controls: ["conversation.item.create", "response.create"], turn_control: "server" }
       if (model === "skydive") return { id, status, transports: ["webrtc"], formats: ["skydive"], client_formats: ["canonical", "openai"], events: "data_channel", data_channel: 0, video: "H264", hangup: "cooperative", experimental: true }
-      return { id, status, events: "websocket_or_data_channel", transports: ["websocket", "webrtc"], formats: ["openai"], voice: "session.update", tools: "upstream" }
+      return { id, status, events: "websocket_or_data_channel", sideband: true, sideband_requires: "offer_without_data_channel", transports: ["websocket", "webrtc"], formats: ["openai"], voice: "session.update", tools: "upstream" }
     })
     return Response.json({ object: "list", data, requires_unlimited_key: true, entitlement: "upstream" }, { headers: { "cache-control": "no-store" } })
   })

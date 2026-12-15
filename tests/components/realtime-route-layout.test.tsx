@@ -38,8 +38,8 @@ test("calling overview route fallback and inline loading use the overview layout
 })
 
 const guides = [
-  [aiPagePaths.callingLive, "calling-live", "Codex Live", "Connect the microphone and speaker", "Handle delegated tasks", "End the call", 5, 8],
-  [aiPagePaths.callingRealtime, "calling-realtime", "Realtime", "Connect the microphone and speaker", "Add function tools", "End the call", 5, 7],
+  [aiPagePaths.callingLive, "calling-live", "Codex Live", "Connect the microphone and speaker", "Handle delegated tasks", "End the call", 5, 7],
+  [aiPagePaths.callingRealtime, "calling-realtime", "Realtime", "Connect the microphone and speaker", "Add function tools", "End the call", 5, 6],
   [aiPagePaths.callingSkydive, "calling-skydive", "Skydive", "Share a screen", "Handle annotations and actions", "End the screen share", 5, 6],
   [aiPagePaths.callingDictation, "calling-dictation", "Dictation", "Upload a recording", "", "Use the transcript", 4, 3],
   [aiPagePaths.callingSpeech, "calling-speech", "Speech", "Generate an MP3", "", "Play the result", 3, 2],
@@ -52,10 +52,10 @@ for (const [path, variant, service, setup, optional, finish, steps, endpoints] o
     expect(markup).toContain(`data-variant="${variant}"`)
     expectSectionsInOrder(markup, [
       "Back to Voice &amp; Calling", `Set up ${service}`, "Get a workspace key",
-      ...(call ? ["Issue a temporary client secret", "Create a client secret", "cURL"] : []),
+      ...(variant === "calling-skydive" ? ["Issue a temporary client secret", "Create a client secret", "cURL"] : call ? ["Create a WebRTC call", "call.mjs", "JavaScript"] : []),
       ...(variant === "calling-dictation" ? ["Transcribe live audio", "View streaming example"] : []),
       setup,
-      ...(call ? ["View client example · TypeScript", optional, "Optional"] : [variant === "calling-dictation" ? "Transcribe audio" : "Create speech", "cURL"]),
+      ...(call ? ["View client example · TypeScript", optional, variant === "calling-live" ? "View delegation example · JavaScript" : "Optional"] : [variant === "calling-dictation" ? "Transcribe audio" : "Create speech", "cURL"]),
       finish, call ? "Session settings" : "Request options", ...(variant === "calling-dictation" ? ["Live model ID", "File model ID"] : ["Gateway model ID"]), "Base URL", "API endpoints",
     ])
     expect(markup.match(/<li(?:\s|>)/g)).toHaveLength(steps)

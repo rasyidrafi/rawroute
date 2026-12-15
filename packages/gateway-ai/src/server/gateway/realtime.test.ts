@@ -1,3 +1,4 @@
+import { liveDelegationTool, liveInputTranscriptionModel, liveModel } from "../../contracts/catalog"
 import { realtimeHttp } from "./realtime-http"
 import { realtimeRelay } from "../realtime-relay"
 import { setAdditionalTransportsForTests } from "./realtime"
@@ -50,10 +51,15 @@ afterEach(async () => {
   await closeLocalDatabase(); await resetWorkspacesForTests(); _resetMemoryBackend()
 })
 
+const liveSession = {
+  type: "realtime", model: liveModel, audio: { input: { transcription: { model: liveInputTranscriptionModel } } },
+  tool_choice: "auto", tools: [liveDelegationTool],
+}
+
 function request(token = "voice-token") {
   const form = new FormData()
   form.set("sdp", "offer")
-  form.set("session", JSON.stringify({ type: "realtime", model: "gpt-live-1.1-codex", output_modalities: ["audio"] }))
+  form.set("session", JSON.stringify({ ...liveSession, output_modalities: ["audio"] }))
   return new Request("http://local/v1/realtime/calls", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form })
 }
 function claim(id: string, token = "voice-token") { return claimRealtimeCall(new Request(`http://local/v1/realtime?call_id=${id}`, { headers: { authorization: `Bearer ${token}` } })) }
@@ -126,7 +132,7 @@ test("retries definitive Live rejections sequentially with one secret", async ()
     if (selected.length === 1) throw new CodexLiveError("rejected", 404)
     return { sdp: "answer", connect: async () => { throw new Error("unused") }, terminate: async () => true }
   })
-  const token = await secret({ type: "realtime", model: "gpt-live-1.1-codex" })
+  const token = await secret(liveSession)
   const start = () => gateway("/v1/realtime/calls", token, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
   expect((await start()).status).toBe(201)
   expect(new Set(selected).size).toBe(2)
@@ -263,13 +269,36 @@ async function secret(session: Record<string, unknown>) {
   return (await issued.json() as { value: string }).value
 }
 
+test("Live call and secret requests report invalid tools before reserving an account", async () => {
+  for (const tools of [undefined, [{ ...liveDelegationTool, name: "other" }]]) {
+    const session = { type: "realtime", model: "codex/" + liveModel, tools }
+    const form = new FormData()
+    form.set("sdp", "offer")
+    form.set("session", JSON.stringify(session))
+    const [call, issued] = await Promise.all([
+      gateway("/v1/realtime/calls", "voice-token", { method: "POST", body: form }),
+      gateway("/v1/realtime/client_secrets", "voice-token", { method: "POST", body: JSON.stringify({ session }) }),
+    ])
+    for (const response of [call, issued]) {
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({
+        error: { type: "invalid_request_error", param: "tools", message: expect.stringContaining("delegate_task") },
+      })
+    }
+  }
+  expect(selected).toEqual([])
+})
+
 test("temporary WebRTC credentials bind the model, owner, session and one call, with CORS", async () => {
   const capabilities = await gateway("/v1/realtime/capabilities")
   expect((await capabilities.json() as { data: { id: string }[] }).data.map(x => x.id)).toEqual(["codex/gpt-live-1.1-codex", "codex/gpt-realtime", "codex/gpt-realtime-mini", "codex/gpt-realtime-1.5", "codex/gpt-realtime-2", "codex/gpt-realtime-2.1", "codex/gpt-realtime-2.1-mini", "codex/skydive", "codex/gpt-live-transcribe"])
   const preflight = await gateway("/v1/realtime/calls", "", { method: "OPTIONS" })
   expect(preflight.status).toBe(204)
   expect(preflight.headers.get("access-control-allow-headers")).toContain("Authorization")
-  const session = { type: "realtime", model: "gpt-live-1.1-codex", instructions: "hello" }
+  const session = { ...liveSession, instructions: "hello" }
+  expect((await gateway("/v1/realtime/client_secrets", "voice-token", {
+    method: "POST", body: JSON.stringify({ session: { ...session, delegation: { type: "client" } } }),
+  })).status).toBe(400)
   const token = await secret(session)
   const other = await secret(session)
   expect((await createRealtimeCall(request(token))).status).toBe(400)
@@ -281,24 +310,32 @@ test("temporary WebRTC credentials bind the model, owner, session and one call, 
   const path = response.headers.get("location")!
   const id = path.split("/").pop()!
   expect((await claim(id, other) as Response).status).toBe(404)
+  const legacyClaim = await claim(id + "&format=openai", token)
+  expect(legacyClaim).toMatchObject({ translate: { model: liveModel, sessionId: id } })
   expect((await gateway(path + "/hangup", "voice-token", { method: "POST" })).status).toBe(404)
   expect((await gateway(path + "/hangup", token, { method: "POST" })).status).toBe(202)
   await tick()
   expect(listRealtimeCalls(workspace.id)).toEqual([])
 })
 
-test("browser protocol selects only realtime and maps Live delegation through Rosetta", async () => {
+test("browser protocol selects only realtime and maps Live transcripts and delegation through Rosetta", async () => {
+  const upstreamEvents: unknown[] = []
   const upstream = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     fetch(req, server) { if (!server.upgrade(req)) return new Response(null, { status: 400 }) },
     websocket: {
       open(ws) {
         ws.send(JSON.stringify({ type: "session.started", session: { id: "private" } }))
+        ws.send(JSON.stringify({ type: "input_transcript.added", item: { text: "hello", id: "user-1" } }))
+        ws.send(JSON.stringify({ type: "turn.done", turn: { role: "user", transcript: "hello", id: "user-1" } }))
+        ws.send(JSON.stringify({ type: "delegation.created", item: { type: "delegation", target: "client", id: "stale", content: [{ type: "input_text", text: "superseded" }] } }))
         ws.send(JSON.stringify({ type: "delegation.created", item: { type: "delegation", target: "client", id: "d", content: [{ type: "input_text", text: "hello" }] } }))
       },
       message(ws, data) {
         const event = JSON.parse(String(data))
+        upstreamEvents.push(event)
         if (event.type === "delegation.context.append" && event.delegation_item_id === "d" && event.channel === "speakable") {
+          ws.send(JSON.stringify({ type: "output_transcript.added", item: { text: "done" } }))
           ws.send(JSON.stringify({ type: "turn.done", turn: { role: "assistant", transcript: event.content[0].text } }))
           ws.send(JSON.stringify({ type: "session.closed" }))
         }
@@ -317,10 +354,11 @@ test("browser protocol selects only realtime and maps Live delegation through Ro
       },
       terminate: async () => true,
     }))
-    const token = await secret({ type: "realtime", model: "gpt-live-1.1-codex" })
+    const token = await secret({ type: "realtime", model: "codex/" + liveModel, tools: [liveDelegationTool] })
     const response = await gateway("/v1/realtime/calls", token, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
     const id = response.headers.get("location")!.split("/").pop()!
-    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/v1/realtime?call_id=${id}&format=openai`, ["realtime", "openai-insecure-api-key." + token])
+    expect((await claim(id + "&format=native", token) as Response).status).toBe(400)
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/v1/realtime?call_id=${id}`, ["realtime", "openai-insecure-api-key." + token])
     const received: string[] = []
     await new Promise<void>((resolve, reject) => {
       ws.onerror = reject
@@ -328,13 +366,50 @@ test("browser protocol selects only realtime and maps Live delegation through Ro
       ws.onmessage = ({ data }) => {
         const event = JSON.parse(data)
         received.push(event.type)
-        if (event.type === "response.function_call_arguments.done") ws.send(JSON.stringify({ type: "conversation.item.create", item: { type: "function_call_output", call_id: event.call_id, output: "done" } }))
+        if (event.type === "session.created") {
+          ws.send(JSON.stringify({ type: "speech.append", text: "native command" }))
+          ws.send(JSON.stringify({ type: "conversation.item.create", item: {
+            type: "message", role: "user", content: [{ type: "input_text", text: "update" }],
+          } }))
+        }
+        if (event.type === "conversation.item.input_audio_transcription.completed") {
+          expect(event).toMatchObject({ item_id: "user-1", transcript: "hello" })
+        }
+        if (event.type === "response.function_call_arguments.done") {
+          if (event.call_id === "stale") {
+            const item = { type: "function_call_output", call_id: "stale", output: '{"status":"superseded"}' }
+            ws.send(JSON.stringify({ type: "conversation.item.create", item }))
+            ws.send(JSON.stringify({ type: "response.create" }))
+            ws.send(JSON.stringify({ type: "conversation.item.create", item: { ...item, output: "stale replay" } }))
+            return
+          }
+          const ask = { type: "response.create", response: { instructions: "Approve this?", tool_choice: "none" } }
+          ws.send(JSON.stringify({ ...ask, response: { ...ask.response, output_modalities: ["audio"] } }))
+          ws.send(JSON.stringify({ ...ask, response: { ...ask.response, instructions: "😀".repeat(501) } }))
+          ws.send(JSON.stringify(ask))
+          ws.send(JSON.stringify({ ...ask, response: { ...ask.response, instructions: "Check the next request." } }))
+          expect(event).toMatchObject({ call_id: "d", name: "delegate_task", arguments: '{"task":"hello"}' })
+          const output = JSON.stringify({ type: "conversation.item.create", item: { type: "function_call_output", call_id: event.call_id, output: "done" } })
+          ws.send(output)
+          ws.send(JSON.stringify({ type: "response.create" }))
+          ws.send(output)
+        }
         if (event.type === "response.output_audio_transcript.done" && event.transcript !== "done") reject(new Error("unexpected transcript"))
       }
     })
     expect(ws.protocol).toBe("realtime")
     expect(received[0]).toBe("session.created")
+    expect(received).toContain("conversation.item.input_audio_transcription.delta")
+    expect(received).toContain("conversation.item.input_audio_transcription.completed")
+    expect(received).toContain("response.output_audio_transcript.delta")
     expect(received).toContain("response.output_audio_transcript.done")
+    expect(received.filter(type => type === "error")).toHaveLength(5)
+    expect(upstreamEvents).toEqual([
+      { type: "session.context.append", content: [{ type: "input_text", text: "update" }] },
+      { type: "session.context.append", channel: "speakable", content: [{ type: "input_text", text: "Approve this?" }] },
+      { type: "session.context.append", channel: "speakable", content: [{ type: "input_text", text: "Check the next request." }] },
+      { type: "delegation.context.append", delegation_item_id: "d", channel: "speakable", content: [{ type: "input_text", text: "done" }] },
+    ])
     expect(received.at(-1)).toBe("session.closed")
     await tick()
     expect(listRealtimeCalls(workspace.id)).toEqual([])
@@ -407,8 +482,47 @@ test("standard WS delivers session settings, model selection, initial events and
   } finally { await Promise.all([server.stop(true), upstream.stop(true)]) }
 })
 
+test("standard WebRTC keeps browser data channels and offers audio-only sideband control", async () => {
+  let connected = 0
+  const socket = {} as WebSocket
+  const session = { type: "realtime", model: "gpt-realtime", tools: [{ type: "function", name: "custom" }] }
+  setRealtimeCreateCallForTests(async (_account, _sdp, _instructions, _signal, config) => {
+    expect(config).toEqual(session)
+    return {
+      sdp: "answer",
+      connect: async () => { connected++; return socket },
+      terminate: async () => { terminateCount++; return true },
+    }
+  })
+  async function start(sdp: string) {
+    const form = new FormData()
+    form.set("sdp", sdp)
+    form.set("session", JSON.stringify(session))
+    const response = await gateway("/v1/realtime/calls", "voice-token", { method: "POST", body: form })
+    expect(response.status).toBe(201)
+    return response.headers.get("location")!.split("/").pop()!
+  }
+  const sidebandId = await start("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n")
+  expect((await claim(sidebandId, "other-token") as Response).status).toBe(404)
+  const sideband = await claim(sidebandId)
+  if (sideband instanceof Response) throw new Error("missing standard sideband")
+  expect(sideband.translate).toBeUndefined()
+  expect(await sideband.connect()).toBe(socket)
+
+  const browserId = await start("v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n")
+  const browser = await claim(browserId)
+  if (browser instanceof Response) throw new Error("missing browser lease")
+  expect(await browser.connect()).toBeUndefined()
+  expect(connected).toBe(1)
+  sideband.close()
+  browser.close()
+  await tick()
+  expect(terminateCount).toBe(2)
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
 test("revoking an issuer during SDP upload blocks admission", async () => {
-  const token = await secret({ type: "realtime", model: "gpt-live-1.1-codex" })
+  const token = await secret(liveSession)
   let finishUpload!: () => void
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
