@@ -15,10 +15,11 @@ import { Table, TableBody, TableCell, TableColumns, TableRow } from "@rawroute/u
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
 import { aiPagePaths } from "../../contracts/pages"
 import { formatDuration } from "../../contracts/usage-display"
+import { ActiveCallsSkeleton } from "../calling-skeleton"
 import { AiContentSkeleton } from "../skeletons"
 import { AccountVoiceCard } from "./account-voice"
 import { CallingModels, type CallingProviderData } from "./calling-models"
-import { CallingEndpointsCard, ConnectAppCard, SessionOptionsCard } from "./calling-guide"
+import { ChooseServiceCard } from "./choose-service-card"
 
 export type RealtimeCall = { model?: string; id: string; apiKeyId: string; apiKeyName: string; accountName: string; startedAt: number; status: "connecting" | "active" | "stopping" | "stop_failed" }
 type RealtimeResponse = { calls: RealtimeCall[]; now: number }
@@ -40,10 +41,8 @@ export function RealtimeView() {
     {error && <p role="alert" className="text-sm text-destructive">Unable to refresh account settings. Try again.</p>}
     {!data.apiKeys.length && <EmptyState icon={AudioLinesIcon} title="Connect a Codex account" description="Add your first account to choose a voice, view available models and connect a calling app." action={<Button nativeButton={false} render={<Link to={aiPagePaths.codex} />}><LogInIcon />Add Codex Account</Button>} />}
     {(!!data.apiKeys.length || voiceAttempted) && <>
-      <div className="grid min-w-0 gap-4 lg:grid-cols-2"><AccountVoiceCard accounts={data.apiKeys} scope={selectedScope} onSavingChange={saving => { if (saving) setVoiceAttempted(true); setVoiceWrites(count => count + (saving ? 1 : -1)) }} /><ConnectAppCard /></div>
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2"><AccountVoiceCard accounts={data.apiKeys} scope={selectedScope} onSavingChange={saving => { if (saving) setVoiceAttempted(true); setVoiceWrites(count => count + (saving ? 1 : -1)) }} /><ChooseServiceCard /></div>
       <CallingModels data={data} refresh={() => void mutateProvider()} />
-      <SessionOptionsCard />
-      <CallingEndpointsCard />
     </>}
     <RealtimeCalls />
   </DashboardPage>
@@ -54,7 +53,7 @@ function RealtimeCalls() {
   const { data, error, isLoading, isValidating, mutate } = useSWR<RealtimeResponse>("/api/admin/realtime", { refreshInterval: 10000 })
   const [pending, setPending] = useState<string | null>(null)
   if (error && !data) return <LoadError title="Realtime calls unavailable" error={error} retrying={isValidating} onRetry={() => void mutate()} />
-  if (isLoading || !data) return <Card><CardHeader><CardTitle variant="icon"><AudioLinesIcon className="size-5" />Active calls</CardTitle></CardHeader><CardContent><LoadingSpinner /></CardContent></Card>
+  if (isLoading || !data) return <ActiveCallsSkeleton />
 
   async function stop(call: RealtimeCall) {
     setPending(call.id)

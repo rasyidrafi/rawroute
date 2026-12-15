@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { CheckIcon, ChevronsUpDownIcon, Mic, Play, Square, UserCheck, Users } from "lucide-react"
 import { toast } from "sonner"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@rawr
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@rawroute/ui/command"
 import { LoadingSpinner } from "@rawroute/ui/loading-spinner"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
+import { Skeleton } from "@rawroute/ui/skeleton"
 
 type Account = { id: string; name: string; enabled: boolean }
 type Voice = { id: string; name: string; description?: string; accent?: string; previewUrl?: string }
@@ -123,24 +124,23 @@ function AccountVoiceContent({ accounts, all, onSavingChange }: { accounts: Acco
   const state = useAccountVoice(accounts, onSavingChange)
   const { results, loading, message, failedIds, complete, options, refresh, setLoading } = state
   return <Card className="h-full"><CardHeader><CardTitle variant="icon"><Mic size={18} />Account voice</CardTitle><CardDescription>Applies to future Codex Live calls across apps.</CardDescription></CardHeader>
-    <CardContent>
+    <CardContent aria-busy={loading && accounts.length > 0}>
       {message && <p role={failedIds ? "alert" : "status"} className="mb-3 text-sm">{message}</p>}
-      {!accounts.length ? <p className="text-sm text-muted-foreground">No enabled accounts available.</p> : <>
+      {!accounts.length ? <p className="text-sm text-muted-foreground">No enabled accounts available.</p> : loading ? <VoiceLoading accounts={accounts} all={all} /> : <>
         <VoiceControls state={state} all={all} count={accounts.length} />
-        {loading && <p className="mt-3 text-sm text-muted-foreground">Loading voices…</p>}
-        {!loading && !complete && <p role="alert" className="mt-3 text-sm">Could not load voice settings for all accounts. <button className="underline" onClick={() => { setLoading(true); void refresh() }}>Try again</button></p>}
-        {!loading && complete && !options.length && <p className="mt-3 text-sm text-muted-foreground">No voices are available for all selected accounts.</p>}
-        {!loading && <VoiceResults results={results} all={all} />}
+        {!complete && <p role="alert" className="mt-3 text-sm">Could not load voice settings for all accounts. <button className="underline" onClick={() => { setLoading(true); void refresh() }}>Try again</button></p>}
+        {complete && !options.length && <p className="mt-3 text-sm text-muted-foreground">No voices are available for all selected accounts.</p>}
+        <VoiceResults results={results} all={all} />
       </>}
     </CardContent></Card>
 }
 
 function VoiceControls({ state, all, count }: { state: ReturnType<typeof useAccountVoice>; all: boolean; count: number }) {
-  const { saving, setDraft, setMessage, setFailedIds, complete, options, chosen, option, loading } = state
-  return <><div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2">
-    <VoicePicker options={options} value={chosen} disabled={loading || saving || !complete || !options.length} onChange={value => { setDraft(value); setFailedIds(null); setMessage("") }} />
+  const { saving, setDraft, setMessage, setFailedIds, complete, options, chosen, option } = state
+  return <><VoiceControlRow apply={<ApplyVoiceButton state={state} all={all} count={count} />}>
+    <VoicePicker options={options} value={chosen} disabled={saving || !complete || !options.length} onChange={value => { setDraft(value); setFailedIds(null); setMessage("") }} />
     <Preview key={`${chosen}:${option?.previewUrl || ""}`} option={option} />
-  </div><ApplyVoiceButton state={state} all={all} count={count} /></div>
+  </VoiceControlRow>
   {detail(option) && <div className="mt-1 text-xs text-muted-foreground">{detail(option)}</div>}</>
 }
 
@@ -151,9 +151,44 @@ function ApplyVoiceButton({ state, all, count }: { state: ReturnType<typeof useA
   return <Button aria-busy={saving} disabled={!draft || saving || (failedIds ? !retryCount : !complete)} onClick={() => void apply()}>{saving ? <LoadingSpinner /> : plural ? <Users /> : <UserCheck />}{label}</Button>
 }
 
+function VoiceControlRow({ children, apply }: { children: ReactNode; apply: ReactNode }) {
+  return <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2">{children}</div>{apply}</div>
+}
+
+function VoiceLoading({ accounts, all }: { accounts: Account[]; all: boolean }) {
+  return <div aria-hidden="true">
+    <VoiceControlRow apply={<Skeleton className="h-8 w-36" />}>
+      <Skeleton className="h-7 w-28" />
+      <Skeleton className="h-7 w-20" />
+    </VoiceControlRow>
+    <Skeleton className="mt-1 h-4 w-44 max-w-full" />
+    <VoiceResultsLayout>{all ? accounts.map(account => <VoiceResultRow key={account.id} label={<Skeleton className="h-4 w-28 max-w-full" />} value={<Skeleton className="h-4 w-16" />} />) :
+      <div className="space-y-2">
+        <VoiceResultRow label="Account" value={<Skeleton className="h-4 w-28" />} />
+        <VoiceResultRow label="Available voices" value={<Skeleton className="h-5 w-7" shape="pill" />} />
+        <VoiceResultRow label="Current voice" value={<Skeleton className="h-4 w-16" />} />
+      </div>}
+    </VoiceResultsLayout>
+  </div>
+}
+
+function VoiceResultsLayout({ children }: { children: ReactNode }) {
+  return <div className="mt-4 space-y-2 border-t pt-3 text-sm">{children}</div>
+}
+
+function VoiceResultRow({ label, value }: { label: ReactNode; value: ReactNode }) {
+  return <div className="flex min-h-5 items-center justify-between gap-2">{label}{value}</div>
+}
+
 function VoiceResults({ results, all }: { results: Result[]; all: boolean }) {
-  return <div className="mt-4 space-y-2 border-t pt-3 text-sm">{results.map(result => {
+  return <VoiceResultsLayout>{results.map(result => {
     const current = result.settings ? result.settings.voices.find(voice => voice.id === result.settings?.voice)?.name || result.settings.voice || "Not set" : "Unavailable"
-    return all ? <div key={result.account.id} className="flex justify-between gap-2"><span className="truncate">{result.account.name}</span><span>{current}</span></div> : <div key={result.account.id} className="space-y-2"><div className="flex justify-between gap-2"><span>Account</span><span className="truncate">{result.account.name}</span></div><div className="flex justify-between gap-2"><span>Available voices</span><Badge variant="secondary">{result.settings?.voices.length ?? "—"}</Badge></div><div className="flex justify-between gap-2"><span>Current voice</span><span>{current}</span></div></div>
-  })}</div>
+    const name = <span className="truncate">{result.account.name}</span>
+    return all ? <VoiceResultRow key={result.account.id} label={name} value={<span>{current}</span>} /> :
+      <div key={result.account.id} className="space-y-2">
+        <VoiceResultRow label="Account" value={name} />
+        <VoiceResultRow label="Available voices" value={<Badge variant="secondary">{result.settings?.voices.length ?? "—"}</Badge>} />
+        <VoiceResultRow label="Current voice" value={<span>{current}</span>} />
+      </div>
+  })}</VoiceResultsLayout>
 }

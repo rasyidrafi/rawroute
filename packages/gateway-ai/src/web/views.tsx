@@ -16,6 +16,7 @@ const ModelCatalogView = lazy(() => import("./components/model-catalog-view").th
 const OverviewUsageView = lazy(() => import("./components/overview-usage-view").then(module => ({ default: module.OverviewUsageView })))
 const KeyUsageView = lazy(() => import("./components/key-usage-view").then(module => ({ default: module.KeyUsageView })))
 const RealtimeView = lazy(() => import("./components/realtime-view").then(module => ({ default: module.RealtimeView })))
+const CallingGuide = lazy(() => import("./components/calling-guide").then(module => ({ default: module.CallingGuide })))
 const BudgetsView = lazy(() => import("./components/budgets-view").then(module => ({ default: module.BudgetsView })))
 
 function ProviderPage() {
@@ -41,6 +42,11 @@ export const aiViews = {
   usageLimits: <UsageLimitsView />,
   budgets: <BudgetsView />,
   realtime: <RealtimeView />,
+  callingLive: <CallingGuide service="live" />,
+  callingRealtime: <CallingGuide service="realtime" />,
+  callingSkydive: <CallingGuide service="skydive" />,
+  callingDictation: <CallingGuide service="dictation" />,
+  callingSpeech: <CallingGuide service="speech" />,
 } satisfies Record<keyof typeof aiPages, ReactElement>
 
 export const PublicPage = lazy(() => import("./pages/public").then(module => ({ default: module.PublicPage })))

@@ -66,6 +66,41 @@ async function choose(name: string) {
   await click(item)
 }
 
+test.each([["all", 8], ["a /1", 7]] as const)("shows voice placeholders while %s scope loads", async (scope, placeholderCount) => {
+  api()
+  const underlying = globalThis.fetch
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    await pending
+    return underlying(input, init)
+  }) as typeof fetch
+
+  await mount(scope)
+  const content = container.querySelector('[data-slot="card-content"]')
+  expect(container.textContent).toContain("Account voice")
+  expect(content?.getAttribute("aria-busy")).toBe("true")
+  expect(content?.querySelectorAll('[aria-hidden="true"] [data-slot="skeleton"]')).toHaveLength(placeholderCount)
+  expect(content?.querySelector("button, audio")).toBeNull()
+  expect(content?.textContent).not.toContain("Loading voices")
+  expect(content?.textContent).not.toContain("First")
+
+  await act(async () => { release(); await pending })
+  expect(content?.getAttribute("aria-busy")).toBe("false")
+  expect(content?.querySelector('[data-slot="skeleton"]')).toBeNull()
+  expect(content?.textContent).toContain("First")
+  expect(button("Preview")).toBeDefined()
+  expect(button(scope === "all" ? "Apply to 2 accounts" : "Apply to account")).toBeDefined()
+})
+
+test("empty scope shows the empty state without placeholders", async () => {
+  const calls = api()
+  await mount("off")
+  expect(container.textContent).toContain("No enabled accounts available.")
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull()
+  expect(calls).toHaveLength(0)
+})
+
 test("all scope intersects enabled accounts' voices and applies only to those accounts", async () => {
   const calls = api()
   await mount("all")

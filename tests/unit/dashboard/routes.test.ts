@@ -1,10 +1,36 @@
 import { expect, test } from "bun:test"
-import { dashboardPageForPath, isPagePath, pagePaths } from "../../../apps/console/src/frontend/contracts/dashboard/routes"
-import { publicKeyUsagePagePath } from "../../../packages/gateway-ai/src/contracts/pages"
+import { dashboardPageForPath, dashboardPages, isPagePath, pagePaths } from "../../../apps/console/src/frontend/contracts/dashboard/routes"
+import { aiPagePaths, publicKeyUsagePagePath } from "../../../packages/gateway-ai/src/contracts/pages"
+import { aiApp } from "../../../packages/gateway-ai/src/web/navigation"
+import { isNavigationItemActive } from "../../../packages/platform/src/web/shell-composition"
 
 test("public key usage detail is one canonical browser route outside protected dashboard scopes", () => {
   expect(pagePaths.publicKeyUsage).toBe("/usage/keys/:keyId")
   expect(publicKeyUsagePagePath("opaque-id", "workspace_1")).toBe("/usage/keys/opaque-id?workspace=workspace_1")
   expect(isPagePath("/usage/keys/opaque-id")).toBe(true)
   expect(dashboardPageForPath("/usage/keys/opaque-id")).toBeUndefined()
+})
+
+test.each([
+  ["callingLive", "live"],
+  ["callingRealtime", "realtime"],
+  ["callingSkydive", "skydive"],
+  ["callingDictation", "dictation"],
+  ["callingSpeech", "speech"],
+] as const)("%s is a workspace route under Voice & Calling", (page, service) => {
+  const path = `/dashboard/ai/realtime/${service}` as const
+  expect(aiPagePaths[page]).toBe(path)
+  expect(pagePaths[page]).toBe(path)
+  expect(dashboardPageForPath(path)).toBe(page)
+  expect(isPagePath(path)).toBe(true)
+  expect(dashboardPages[page]).toMatchObject({
+    owner: "ai",
+    app: "ai-gateway",
+    scope: "workspace",
+    skeleton: `calling-${service}`,
+  })
+
+  const activeItems = aiApp.navigation.flatMap(group => group.items)
+    .filter(item => isNavigationItemActive(path, item, [aiApp]))
+  expect(activeItems.map(item => item.href)).toEqual([aiPagePaths.realtime])
 })

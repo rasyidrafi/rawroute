@@ -1,59 +1,221 @@
-import { useState } from "react"
-import { Code2Icon, Link2Icon, Settings2Icon } from "lucide-react"
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
+import { callingEndpoints } from "../calling-endpoints"
+import { useState, type ReactNode } from "react"
+import { Link } from "react-router"
+import { ArrowLeftIcon, AudioLinesIcon, Code2Icon, MicIcon, MonitorIcon, PhoneIcon, Settings2Icon, Volume2Icon } from "lucide-react"
+import { Button } from "@rawroute/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
+import { DashboardPage } from "@rawroute/ui/page-layout"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@rawroute/ui/select"
-import { liveModel } from "../../contracts/catalog"
-import { IntegrationCopyButton, useIntegrationBaseUrl } from "./integrations/shared"
+import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
+import { aiPagePaths } from "../../contracts/pages"
+import { IntegrationHeader, IntegrationCopyButton, IntegrationKeyLink, IntegrationSnippet, useIntegrationBaseUrl } from "./integrations/shared"
 
-const services = [
-  { name: "Codex Live", model: liveModel, description: "Voice conversations with agent delegation", path: "/realtime/calls" },
-  { name: "Skydive", model: "skydive", description: "Share a screen and request annotations", path: "/realtime/calls" },
-  { name: "Realtime", model: "gpt-realtime", description: "Real-time audio with per-session voice settings", path: "/realtime/calls" },
-  { name: "Dictation", model: "codex-transcribe", description: "Convert recorded speech to text", path: "/audio/transcriptions" },
-  { name: "Speech", model: "codex-speech", description: "Convert text to MP3 using the default voice", path: "/audio/speech" },
-] as const
+const modelChoices = standardRealtimeModels.map(value => ({
+  value, label: value.replace("gpt-realtime", "GPT Realtime").replaceAll("-", " ").replace("mini", "Mini"),
+}))
 
-function CopyValue({ value, label }: { value: string; label: string }) {
-  return <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2"><code className="min-w-0 break-all text-xs">{value}</code><IntegrationCopyButton compact value={value} label={`Copy ${label}`} /></div>
+const services = {
+  live: {
+    icon: PhoneIcon, name: "Codex Live", model: liveModel, path: "/realtime/calls",
+    description: "Your app receives a task in plain language and chooses which agent or tools to run.",
+    settings: "Instructions, starting context, client delegation and spoken acknowledgements. Use the voice saved on the Codex account.",
+  },
+  realtime: {
+    icon: AudioLinesIcon, name: "Realtime", model: "gpt-realtime", path: "/realtime/calls",
+    description: "Register functions in the session. The model selects a function and sends structured arguments to your app.",
+    settings: "Choose a voice per session. Set audio formats, turn detection, function tools and output limits. Reasoning options depend on the model.",
+  },
+  skydive: {
+    icon: MonitorIcon, name: "Skydive", model: "skydive", path: "/realtime/calls",
+    description: "Stream a screen and display annotations in your app.",
+    settings: "Use an H.264 screen track. Optional session settings include drawing, prompt, instructions, reasoning effort and macOS platform. Experimental. A session may fail after connecting.",
+  },
+  dictation: {
+    icon: MicIcon, name: "Dictation", model: "codex-transcribe", path: "/audio/transcriptions",
+    description: "Upload a recording to fill a chat composer. The user can edit the transcript before sending.",
+    settings: "Send an audio file, an optional language and your choice of JSON or plain text output.",
+  },
+  speech: {
+    icon: Volume2Icon, name: "Speech", model: "codex-speech", path: "/audio/speech",
+    description: "Send text and play the returned MP3 in your app.",
+    settings: "Send input text and its language. Speech uses the default voice and supports playback speed from 0.25× to 4×.",
+  },
 }
 
-export function ConnectAppCard() {
+type Service = keyof typeof services
+type CallService = "live" | "realtime" | "skydive"
+
+const sessionOptions = {
+  live: { instructions: "Delegate coding tasks to my app.", delegation: { type: "client" } },
+  realtime: { audio: { output: { voice: "cedar" } } },
+  skydive: { drawing: true },
+}
+
+const optionalSteps = {
+  live: ["Handle delegated tasks", "Handle delegate_task function calls in your app. Send delegation.progress or delegation.complete with the matching call_id and text. The completion text is available for the model to speak."],
+  realtime: ["Add function tools", "Declare function schemas in the session. Validate incoming arguments, run approved tools and send a conversation.item.create event containing a function_call_output item with the matching call_id. Send response.create to continue the conversation."],
+  skydive: ["Handle annotations and actions", "Render drawings over the shared screen. Keep input control off for view-only sessions. Ask the user before executing any requested computer action."],
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  return <div className="space-y-1">
+    <div className="break-words text-sm font-medium">{label}</div>
+    <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2">
+      <code className="min-w-0 break-all text-xs">{value}</code>
+      <IntegrationCopyButton compact value={value} label={`Copy ${label}`} />
+    </div>
+  </div>
+}
+
+function Step({ title, description, children }: { title: ReactNode; description: ReactNode; children?: ReactNode }) {
+  return <li>
+    <h3 className="font-medium">{title}</h3>
+    <p className="my-2 text-sm text-muted-foreground">{description}</p>
+    {children}
+  </li>
+}
+
+function browserExample(base: string, screen: boolean) {
+  return `import { connectRealtime, type RealtimeBrowserOptions } from "@zenmux/rosetta-ai/realtime/browser"
+
+type ClientSecret = { value: string; session: RealtimeBrowserOptions["session"] }
+
+// Start from a user gesture. issueSecret calls your authenticated backend.
+async function start(
+  issueSecret: () => Promise<ClientSecret>,
+  onEvent: RealtimeBrowserOptions["onEvent"],
+) {
+  const media = await navigator.mediaDevices.${screen ? "getDisplayMedia({ video: true })" : "getUserMedia({ audio: true })"}${screen ? "" : "\n  const player = new Audio()"}
+  const stop = () => {
+    media.getTracks().forEach(track => track.stop())${screen ? "" : "\n    player.srcObject = null"}
+  }
+
+  try {
+    const { value, session } = await issueSecret()
+    const call = await connectRealtime({
+      baseURL: ${JSON.stringify(base)},
+      clientSecret: value,
+      session,
+      tracks: { ${screen ? "video: media.getVideoTracks()[0]" : "audio: media.getAudioTracks()[0]"} },${screen ? "" : `
+      onTrack: ({ track }) => {
+        player.srcObject = new MediaStream([track])
+        return player.play()
+      },`}
+      onEvent,
+    })
+    void call.closed.then(stop)
+    return call
+  } catch (error) {
+    stop()
+    throw error
+  }
+}
+`
+}
+
+function CallSteps({ service, model, base }: { service: CallService; model: string; base: string }) {
+  const screen = service === "skydive"
+  const [optionalTitle, optionalDescription] = optionalSteps[service]
+  const session = { type: "realtime", model, ...sessionOptions[service] }
+  const payload = { session, expires_after: { anchor: "created_at", seconds: 60 } }
+  const command = [
+    `curl -sS --fail-with-body "${base}/realtime/client_secrets"`,
+    '-H "Authorization: Bearer $RAWROUTE_API_KEY"',
+    '-H "Content-Type: application/json"',
+    `-d '${JSON.stringify(payload, null, 2)}'`,
+  ].join(" \\\n  ")
+  return <>
+    <Step title="Issue a temporary client secret" description={<>Run this request on your backend for each call. Return <code>value</code>, <code>session</code> and <code>expires_at</code> to the signed-in client.</>}>
+      <IntegrationSnippet filename="Create a client secret" language="cURL" code={command} />
+      <p className="mt-2 text-sm text-muted-foreground">Use the secret once to start a call. It expires after 60 seconds by default, up to 600 seconds. An active call can continue after expiry.</p>
+    </Step>
+    <Step title={screen ? "Share a screen" : "Connect the microphone and speaker"} description={screen
+      ? "Ask the user to choose a screen or window. The example uses the RawRoute fork of Rosetta and requires H.264 support."
+      : "Request microphone access when the user starts a call and play the incoming audio. The example uses the RawRoute fork of Rosetta."}>
+      <details>
+        <summary className="cursor-pointer text-sm font-medium">View client example · TypeScript</summary>
+        <div className="mt-2"><IntegrationSnippet filename="connect.ts" language="TypeScript" code={browserExample(base, screen)} /></div>
+      </details>
+    </Step>
+    <Step title={<>{optionalTitle} <span className="ml-1 text-xs font-normal text-muted-foreground">Optional</span></>} description={optionalDescription} />
+    <Step title={screen ? "End the screen share" : "End the call"} description={<>Run <code>await call.close()</code> when the user hangs up. Release local {screen ? "screen capture" : "microphone"} tracks when the call closes, including remote disconnects.</>} />
+  </>
+}
+
+function AudioSteps({ service, base, model }: { service: "dictation" | "speech"; base: string; model: string }) {
+  const dictation = service === "dictation"
+  const body = dictation
+    ? [`-F "model=${model}"`, '-F "file=@recording.wav"', '-F "response_format=json"']
+    : ['-H "Content-Type: application/json"',
+      `-d '${JSON.stringify({ model, input: "Hello, welcome to RawRoute.", language: "en-US", voice: "default", speed: 1 }, null, 2)}'`,
+      "--output speech.mp3"]
+  const command = [
+    `curl -sS --fail "${base}${services[service].path}"`,
+    '-H "Authorization: Bearer $RAWROUTE_API_KEY"',
+    ...body,
+  ].join(" \\\n  ")
+  return <>
+    <Step title={dictation ? "Upload a recording" : "Generate an MP3"} description={dictation
+      ? <>Replace <code>recording.wav</code> with your audio file. Add <code>-F &quot;language=en&quot;</code> to specify a language, or leave it out for automatic detection.</>
+      : "Replace the sample text and set its language. Speech uses the default speech voice."}>
+      <IntegrationSnippet filename={dictation ? "Transcribe audio" : "Create speech"} language="cURL" code={command} />
+    </Step>
+    <Step title={dictation ? "Use the transcript" : "Play the result"} description={dictation
+      ? <>Read the <code>text</code> field from the JSON response. Set <code>response_format</code> to <code>text</code> for plain text.</>
+      : <>Check that the request succeeded, then open <code>speech.mp3</code> or serve it to an audio player.</>} />
+  </>
+}
+
+function GuideEndpoints({ service, base, model }: { service: Service; base: string; model: string }) {
+  const endpoints = callingEndpoints(service, model)
+  return <Card>
+    <CardHeader><CardTitle variant="icon"><Code2Icon className="size-5" />API endpoints</CardTitle></CardHeader>
+    <CardContent spacing="compact-stack">
+      {endpoints.map(({ method, path }) => <CopyField key={path} label={`${method} ${path}`} value={`${method === "WS" ? base.replace(/^http/, "ws") : base}${path}`} />)}
+      {service === "live" && <div className="space-y-2">
+        <p className="text-sm text-muted-foreground">Account voice settings require a workspace dashboard session.</p>
+        <CopyField label="GET · PATCH account voice" value={`${new URL(base).origin}/api/admin/oauth-providers/{accountId}/voice`} />
+      </div>}
+    </CardContent>
+  </Card>
+}
+
+export function CallingGuide({ service }: { service: Service }) {
+  const guide = services[service]
   const base = useIntegrationBaseUrl()
-  const [name, setName] = useState<string>(services[0].name)
-  const service = services.find(item => item.name === name) ?? services[0]
-  return <Card className="h-full"><CardHeader><CardTitle variant="icon"><Link2Icon className="size-5" />Connect an app</CardTitle><CardDescription>{service.description}</CardDescription><CardAction><Select value={name} onValueChange={value => { if (value) setName(value) }}><SelectTrigger size="sm" aria-label="Service"><SelectValue>{name}</SelectValue></SelectTrigger><SelectContent><SelectGroup>{services.map(item => <SelectItem key={item.name} value={item.name}>{item.name}</SelectItem>)}</SelectGroup></SelectContent></Select></CardAction></CardHeader><CardContent><div className="space-y-3">
-    <div className="space-y-1"><div className="text-sm font-medium">Base URL</div><CopyValue value={base} label="base URL" /></div>
-    <div className="space-y-1"><div className="text-sm font-medium">{service.name} model ID</div><CopyValue value={`codex/${service.model}`} label="model ID" /></div>
-    <div className="space-y-1"><div className="text-sm font-medium">POST endpoint</div><CopyValue value={`${base}${service.path}`} label="endpoint" /></div>
-    <div className="space-y-1"><div className="text-sm font-medium">Authorization · Uncapped workspace key</div><CopyValue value="Bearer <workspace-key>" label="authorization placeholder" /></div>
-  </div></CardContent></Card>
-}
-
-const options = [
-  ["Codex Live", "Instructions · initial items · client delegation · acknowledgement filler · voice hint"],
-  ["Skydive", "H.264 screen track · drawing · prompt · instructions · reasoning effort · macOS"],
-  ["Realtime", "Voice · audio format · turn detection · tools · reasoning · output limits"],
-  ["Dictation", "Audio file · optional language · JSON or text"],
-  ["Speech", "Input · required language · default voice · MP3 · speed 0.25–4×"],
-  ["App controls", "Microphone · mute · speaker · screen source · tool callbacks · transcript history"],
-  ["Credentials", "Client secret lifetime · 60 seconds by default · 600 seconds maximum"],
-] as const
-
-export function SessionOptionsCard() {
-  return <Card><CardHeader><CardTitle variant="icon"><Settings2Icon className="size-5" />Session options</CardTitle><CardDescription>Set these in the calling app. The account voice is saved in RawRoute.</CardDescription></CardHeader><CardContent><div className="divide-y">{options.map(([name, detail]) => <div key={name} className="flex flex-col gap-1 py-2 text-sm sm:flex-row sm:gap-4"><span className="font-medium sm:w-36 sm:shrink-0">{name}</span><span className="text-muted-foreground">{detail}</span></div>)}</div></CardContent></Card>
-}
-
-const endpoints = [
-  ["GET", "/models"], ["GET", "/realtime/capabilities"], ["GET", "/audio/voices?language=en-US"],
-  ["POST", "/realtime/client_secrets"], ["POST", "/realtime/calls"], ["POST", "/realtime/calls/{call_id}/hangup"],
-  ["WS", "/realtime?call_id={call_id}&format=openai"], ["WS", "/realtime?model=codex%2Fgpt-realtime"],
-  ["POST", "/audio/transcriptions"], ["POST", "/audio/speech"],
-] as const
-
-const accountVoicePath = "/api/admin/oauth-providers/{accountId}/voice"
-
-export function CallingEndpointsCard() {
-  const base = useIntegrationBaseUrl()
-  const wsBase = base.replace(/^http/, "ws")
-  return <Card><CardHeader><CardTitle variant="icon"><Code2Icon className="size-5" />API endpoints</CardTitle><CardDescription>Use a workspace key on your backend. Issue short-lived credentials for browser calls.</CardDescription></CardHeader><CardContent><div className="flex flex-col gap-3">{endpoints.map(([method, path]) => <div key={`${method} ${path}`} className="flex min-w-0 items-center gap-3"><span className="w-12 shrink-0 text-xs font-semibold">{method}</span><div className="min-w-0 flex-1"><CopyValue value={`${method === "WS" ? wsBase : base}${path}`} label={`${method} ${path}`} /></div></div>)}<p className="text-xs text-muted-foreground">Account voice endpoints use a dashboard session and workspace scope.</p>{(["GET", "PATCH"] as const).map(method => <div key={method} className="flex min-w-0 items-center gap-3"><span className="w-12 shrink-0 text-xs font-semibold">{method}</span><div className="min-w-0 flex-1"><CopyValue value={`${base.slice(0, -3)}${accountVoicePath}`} label={`${method} account voice endpoint`} /></div></div>)}</div></CardContent></Card>
+  const [realtimeModel, setRealtimeModel] = useState(services.realtime.model)
+  const model = `codex/${service === "realtime" ? realtimeModel : guide.model}`
+  const audio = service === "dictation" || service === "speech"
+  return <DashboardPage spacing="normal">
+    <div><Button variant="ghost" nativeButton={false} role="link" className="-ml-3" render={<Link to={aiPagePaths.realtime} />}><ArrowLeftIcon data-icon="inline-start" />Back to Voice &amp; Calling</Button></div>
+    <Card>
+      <IntegrationHeader guide={guide} />
+      <CardContent>
+        <ol className="min-w-0 list-decimal space-y-6 pl-6 marker:font-medium">
+          <Step title="Get a workspace key" description={<>Save an uncapped workspace key as <code>RAWROUTE_API_KEY</code> on your server. Keep it out of client code.</>}>
+            <IntegrationKeyLink />
+          </Step>
+          {audio ? <AudioSteps service={service} base={base} model={model} /> : <CallSteps service={service} base={base} model={model} />}
+        </ol>
+      </CardContent>
+    </Card>
+    <Card>
+      <CardHeader>
+        <CardTitle variant="icon"><Settings2Icon className="size-5" />{audio ? "Request options" : "Session settings"}</CardTitle>
+        <CardDescription>{guide.settings}</CardDescription>
+      </CardHeader>
+      <CardContent spacing="compact-stack">
+        {service === "realtime" && <div className="space-y-1">
+          <div className="text-sm font-medium" id="calling-guide-model">Model</div>
+          <Select items={modelChoices} value={realtimeModel} onValueChange={value => { if (value) setRealtimeModel(value) }}>
+            <SelectTrigger aria-labelledby="calling-guide-model"><SelectValue /></SelectTrigger>
+            <SelectContent><SelectGroup>{modelChoices.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
+          </Select>
+        </div>}
+        <CopyField label="Gateway model ID" value={model} />
+        <CopyField label="Base URL" value={base} />
+      </CardContent>
+    </Card>
+    <GuideEndpoints service={service} base={base} model={model} />
+  </DashboardPage>
 }

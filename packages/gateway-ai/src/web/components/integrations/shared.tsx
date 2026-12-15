@@ -1,3 +1,5 @@
+import { CardHeader } from "@rawroute/ui/card"
+import type { Integration } from "./catalog"
 import { useSyncExternalStore } from "react"
 import { Link } from "react-router"
 import { CopyIcon, KeyRoundIcon } from "lucide-react"
@@ -32,4 +34,12 @@ export function IntegrationSnippet({ filename, language, code }: { filename: str
         </div>
         <pre tabIndex={0} aria-label={`${filename} example`} className="max-w-full overflow-x-auto p-4 text-xs leading-relaxed sm:text-sm"><code>{code}</code></pre>
       </div>
+}
+
+export function IntegrationHeader({ guide }: { guide: Pick<Integration, "name" | "icon" | "description"> }) {
+  const Icon = guide.icon
+  return <CardHeader><header className="flex items-center gap-3">
+      <div className="flex size-12 shrink-0 items-center justify-center rounded-lg border bg-muted/30"><Icon className="size-6" /></div>
+      <div><h2 className="text-2xl font-semibold tracking-tight">Set up {guide.name}</h2><p className="text-sm text-muted-foreground">{guide.description}</p></div>
+    </header></CardHeader>
 }

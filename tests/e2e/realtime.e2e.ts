@@ -52,7 +52,7 @@ test("empty calling page offers account setup and retains active calls", async (
   await expect(page.getByText("No realtime calls")).toBeVisible()
 })
 
-test("calling cards have clear labels, aligned heights, and a changing app guide", async ({ page }) => {
+test("overview offers five service guides in an equal-height chooser", async ({ page }) => {
   await mockPage(page)
   await page.route("**/api/admin/oauth-providers/*/voice", route => route.fulfill({ json: { voice: "arbor", voices: [{ id: "arbor", name: "Arbor" }] } }))
   await page.setViewportSize({ width: 1440, height: 1000 })
@@ -61,18 +61,67 @@ test("calling cards have clear labels, aligned heights, and a changing app guide
   await expect(page.getByLabel("Account scope")).toBeVisible()
   await expect(page.getByLabel("Account voice", { exact: true })).toContainText("Arbor")
   const voice = page.locator('[data-slot="card"]').filter({ hasText: "Account voice" }).first()
-  const guide = page.locator('[data-slot="card"]').filter({ hasText: "Connect an app" }).first()
+  const chooser = page.locator('[data-slot="card"]').filter({ hasText: "Choose a service" }).first()
+  await expect(chooser).toBeVisible()
+  await expect(page.getByText("Connect an app")).toHaveCount(0)
+  await expect(page.getByText("Session options")).toHaveCount(0)
+  await expect(page.getByText("API endpoints", { exact: true })).toHaveCount(0)
   const voiceBox = await voice.boundingBox()
-  const guideBox = await guide.boundingBox()
+  const chooserBox = await chooser.boundingBox()
   expect(voiceBox).not.toBeNull()
-  expect(guideBox).not.toBeNull()
-  expect(Math.abs(voiceBox!.height - guideBox!.height)).toBeLessThanOrEqual(1)
-  await expect(guide.getByText("Codex Live model ID")).toBeVisible()
-  await page.getByLabel("Service").click()
-  await page.getByRole("option", { name: "Dictation" }).click()
-  await expect(guide.getByText("Dictation model ID")).toBeVisible()
-  await expect(guide.getByText("codex/codex-transcribe")).toBeVisible()
-  await expect(guide.getByText(/\/audio\/transcriptions/)).toBeVisible()
+  expect(chooserBox).not.toBeNull()
+  expect(Math.abs(voiceBox!.height - chooserBox!.height)).toBeLessThanOrEqual(1)
+  const services = [
+    ["Codex Live", "Talk to a coding agent", "/dashboard/ai/realtime/live"],
+    ["Realtime", "Build a voice bot with tools", "/dashboard/ai/realtime/realtime"],
+    ["Skydive", "Share a screen for guidance", "/dashboard/ai/realtime/skydive"],
+    ["Dictation", "Turn a recording into text", "/dashboard/ai/realtime/dictation"],
+    ["Speech", "Read a message aloud", "/dashboard/ai/realtime/speech"],
+  ] as const
+  const rowHeights: number[] = []
+  for (const [name, tagline, href] of services) {
+    const row = chooser.getByRole("link", { name: `Set up ${name}` })
+    await expect(row).toHaveAttribute("href", href)
+    await expect(row).toContainText(name)
+    await expect(row).toContainText(tagline)
+    const box = await row.boundingBox()
+    expect(box).not.toBeNull()
+    rowHeights.push(box!.height)
+  }
+  for (const height of rowHeights.slice(1)) expect(Math.abs(height - rowHeights[0])).toBeLessThanOrEqual(1)
+  // Responsive: the two cards stack on a narrow viewport.
+  await page.setViewportSize({ width: 390, height: 1000 })
+  const stackedVoice = await voice.boundingBox()
+  const stackedChooser = await chooser.boundingBox()
+  expect(stackedVoice).not.toBeNull()
+  expect(stackedChooser).not.toBeNull()
+  expect(stackedChooser!.y).toBeGreaterThan(stackedVoice!.y + stackedVoice!.height - 1)
+  expect(Math.abs(stackedVoice!.width - stackedChooser!.width)).toBeLessThanOrEqual(1)
+  for (const height of rowHeights) expect(height).toBeGreaterThan(0)
+})
+
+test("each service guide opens from the overview, links back, and only calling services mention client secrets", async ({ page }) => {
+  await mockPage(page)
+  await page.route("**/api/admin/oauth-providers/*/voice", route => route.fulfill({ json: { voice: "arbor", voices: [{ id: "arbor", name: "Arbor" }] } }))
+  await page.goto("/dashboard/ai/realtime")
+  const guides = [
+    { name: "Codex Live", path: "/dashboard/ai/realtime/live", heading: "Set up Codex Live", secret: true, endpoint: "/realtime/calls" },
+    { name: "Realtime", path: "/dashboard/ai/realtime/realtime", heading: "Set up Realtime", secret: true, endpoint: "/realtime/calls" },
+    { name: "Skydive", path: "/dashboard/ai/realtime/skydive", heading: "Set up Skydive", secret: true, endpoint: "/realtime/calls" },
+    { name: "Dictation", path: "/dashboard/ai/realtime/dictation", heading: "Set up Dictation", secret: false, endpoint: "/audio/transcriptions" },
+    { name: "Speech", path: "/dashboard/ai/realtime/speech", heading: "Set up Speech", secret: false, endpoint: "/audio/speech" },
+  ]
+  for (const guide of guides) {
+    await page.getByRole("link", { name: `Set up ${guide.name}` }).click()
+    await expect(page).toHaveURL(guide.path)
+    await expect(page.getByRole("heading", { name: guide.heading })).toBeVisible()
+    await expect(page.getByText(guide.endpoint, { exact: false }).first()).toBeVisible()
+    if (guide.secret) await expect(page.getByText(/client_secrets|client secret/i).first()).toBeVisible()
+    else await expect(page.getByText(/client_secrets|client secret/i)).toHaveCount(0)
+    await page.getByRole("link", { name: /Back to Voice & Calling/ }).click()
+    await expect(page).toHaveURL("/dashboard/ai/realtime")
+    await expect(page.getByRole("link", { name: `Set up ${guide.name}` })).toBeVisible()
+  }
 })
 
 
@@ -187,9 +236,26 @@ test("calling page shows its route skeleton while provider data loads", async ({
   await page.route("**/api/admin/providers/codex", async route => { await held; await route.fulfill({ json: provider([]) }) })
   await page.goto("/dashboard/ai/realtime")
   try {
-    await expect(page.getByText("Connect an app")).toBeVisible()
+    await expect(page.getByText("Choose a service")).toBeVisible()
     await expect(page.getByText("Built-in models")).toBeVisible()
+    await expect(page.getByText("Connect an app")).toHaveCount(0)
     await expect(page.getByText("Connect a Codex account")).toHaveCount(0)
   } finally { release() }
   await expect(page.getByText("Connect a Codex account")).toBeVisible()
+})
+
+test("Realtime guide keeps the chosen model in sync on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto("/dashboard/ai/realtime/realtime")
+  const picker = page.getByRole("combobox", { name: "Model", exact: true })
+  await expect(picker).toContainText("GPT Realtime")
+  await picker.click()
+  await page.getByRole("option", { name: "GPT Realtime Mini", exact: true }).click()
+  await expect(picker).toContainText("GPT Realtime Mini")
+  await expect(page.locator("pre").first()).toContainText("codex/gpt-realtime-mini")
+  await expect(page.getByText("codex/gpt-realtime-mini", { exact: true })).toBeVisible()
+  await expect(page.locator("code").filter({ hasText: "realtime?model=codex%2Fgpt-realtime-mini" })).toBeVisible()
+  await page.getByText("View client example · TypeScript").click()
+  await expect(page.locator("details pre")).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })

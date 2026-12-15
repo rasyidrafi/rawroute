@@ -15,7 +15,7 @@ import { DashboardPage } from "@rawroute/ui/page-layout"
 import { UsageLimitsContent } from "./components/usage-limits-content"
 import { UsageSkeleton } from "./components/usage-skeleton"
 import { KeyUsageSkeleton } from "./components/key-usage-skeleton"
-import { CallingSkeleton } from "./calling-skeleton"
+import { CallingGuideSkeleton, CallingSkeleton } from "./calling-skeleton"
 import { aiPages } from "../contracts/pages"
 
 type DashboardSkeletonVariant = typeof aiPages[keyof typeof aiPages]["skeleton"]
@@ -44,8 +44,13 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
     "provider-key-detail": <ProviderApiKeyDetailSkeleton />,
     "budgets": <BudgetsSkeleton />,
     "realtime": <CallingSkeleton />,
+    "calling-live": <CallingGuideSkeleton variant="calling-live" />,
+    "calling-realtime": <CallingGuideSkeleton variant="calling-realtime" />,
+    "calling-skydive": <CallingGuideSkeleton variant="calling-skydive" />,
+    "calling-dictation": <CallingGuideSkeleton variant="calling-dictation" />,
+    "calling-speech": <CallingGuideSkeleton variant="calling-speech" />,
   }
-  const normal = ["budgets"].includes(variant)
+  const normal = variant === "budgets" || variant.startsWith("calling-")
   return <DashboardPage spacing={normal ? "normal" : "wide"} width="default" aria-busy="true" aria-label="Loading dashboard" data-slot="dashboard-content-skeleton" data-variant={variant}>
     {content[variant]}
   </DashboardPage>
