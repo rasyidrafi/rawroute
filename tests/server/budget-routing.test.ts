@@ -41,6 +41,17 @@ function request(key: string, model: string) {
   return new Request("http://localhost/v1/responses", { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model, input: "Hello" }) })
 }
 
+workspaceTest("unpriced LLM requests remain blocked for budgeted keys", async () => {
+  const provider = await upsertProvider({ name: "Unpriced", prefix: "unpriced", baseUrl: "https://example.test/v1", protocol: "openai-responses", authType: "none", enabled: true })
+  const model = await upsertModel(provider.id, { name: "Unpriced", gatewayModelId: "unpriced/model", upstreamModel: "model", enabled: true })
+  const key = await createApiKey("Budgeted key")
+  await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1_000_000, enabled: true })
+  const response = await proxyGatewayRequest(request(key.key, model.gatewayModelId))
+  expect(response.status).toBe(503)
+  expect(await response.json()).toMatchObject({ error: { message: expect.stringContaining("without configured pricing") } })
+  expect(upstream).not.toHaveBeenCalled()
+})
+
 workspaceTest("real admission skips a denied member, allows the selected fallback, and counts its usage", async () => {
   const first = await pricedModel("expensive")
   const second = await pricedModel("cheap")

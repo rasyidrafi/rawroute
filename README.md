@@ -162,9 +162,10 @@ Third-party attributions are in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 ## Realtime for external apps
 
 Connect a Codex OAuth account in the workspace. Authenticate your backend with
-`Authorization: Bearer <workspace key>`. Use a key without a spend cap. Live audio
-cannot yet be settled in the budget ledger. `GET /v1/realtime/capabilities` lists
-configured routes and event transports. Provider entitlement is checked on use.
+`Authorization: Bearer <workspace key>`. Voice and call usage is not yet settled
+in the budget ledger, so pricing and spend caps do not block these requests.
+`GET /v1/realtime/capabilities` lists configured routes and event transports.
+Provider entitlement is checked on use.
 
 | Model (optional `codex/` prefix) | Transport | Events |
 | --- | --- | --- |

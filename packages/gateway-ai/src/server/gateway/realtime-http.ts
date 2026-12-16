@@ -21,7 +21,7 @@ async function capabilities(request: Request) {
       if (model === "skydive") return { id, status, transports: ["webrtc"], formats: ["skydive"], client_formats: ["canonical", "openai"], events: "data_channel", data_channel: 0, video: "H264", hangup: "cooperative", experimental: true }
       return { id, status, events: "websocket_or_data_channel", sideband: true, sideband_requires: "offer_without_data_channel", transports: ["websocket", "webrtc"], formats: ["openai"], voice: "session.update", tools: "upstream" }
     })
-    return Response.json({ object: "list", data, requires_unlimited_key: true, entitlement: "upstream" }, { headers: { "cache-control": "no-store" } })
+    return Response.json({ object: "list", data, requires_unlimited_key: false, entitlement: "upstream" }, { headers: { "cache-control": "no-store" } })
   })
 }
 

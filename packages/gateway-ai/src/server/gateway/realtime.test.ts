@@ -1,4 +1,4 @@
-import { liveDelegationTool, liveInputTranscriptionModel, liveModel } from "../../contracts/catalog"
+import { liveDelegationTool, liveInputTranscriptionModel, liveModel, standardRealtimeModels } from "../../contracts/catalog"
 import { realtimeHttp } from "./realtime-http"
 import { realtimeRelay } from "../realtime-relay"
 import { setAdditionalTransportsForTests } from "./realtime"
@@ -10,7 +10,7 @@ import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { closeWorkspaceAdmission, drainWorkspaceActivity, reopenWorkspaceAdmission } from "@rawroute/platform/server/workspace-activity"
 import { _resetMemoryBackend, createApiKey, rotateApiKey, upsertProvider } from "../store"
 import { registerCodexCredential } from "../codex-credentials"
-import { resetAnalyticsForTests, upsertBudget } from "../analytics"
+import { getBudgetRows, recordUsageEvent, resetAnalyticsForTests, setBudgetBypassEnabled, setBudgetUnlimitedSettings, upsertBudget } from "../analytics"
 import { claimRealtimeCall, createRealtimeCall, listRealtimeCalls, setRealtimeCreateCallForTests, stopRealtimeCall } from "./realtime"
 import { cleanupAiWorkspaceResources } from "../workspace-cleanup"
 import { drainGatewayExecutions, resumeGatewayExecutions } from "./admission"
@@ -101,9 +101,67 @@ test("retains busy account on failed hangup and releases after admin retry", asy
   expect((await createRealtimeCall(request())).status).toBe(201)
 })
 
-test("budget policy denies unmetered live calls", async () => {
-  await runInWorkspace(workspace, () => upsertBudget({ apiKeyId: keyId, weeklyLimitMicros: 1000000, enabled: true }))
-  expect((await createRealtimeCall(request())).status).toBeGreaterThanOrEqual(400)
+test("budgeted keys in another workspace can use every unpriced voice transport", async () => {
+  const otherWorkspace = await createWorkspace("Voice workspace")
+  const token = "other-workspace-voice-token"
+  await runInWorkspace(otherWorkspace, async () => {
+    const key = await createApiKey("Budgeted voice key", token)
+    await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1000000, enabled: true })
+    const now = new Date().toISOString()
+    await recordUsageEvent({
+      id: "text-spend", gatewayKeyId: key.id, gatewayModelId: "text/model", protocol: "openai-responses",
+      startedAt: now, completedAt: now, status: 200, durationMs: 1, inputTokens: 1, outputTokens: 0,
+      cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 1, costMicros: 1000000, pricingConfidence: "exact", usageAvailable: true,
+    })
+    expect((await getBudgetRows()).find(row => row.apiKeyId === key.id)?.spentMicros).toBe(1000000)
+    const provider = await upsertProvider({ name: "Codex", prefix: "codex", baseUrl: "https://example.invalid", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true })
+    await registerCodexCredential(provider.id, { accountId: "other-workspace-account", name: "voice account", secrets: { accessToken: "test" } })
+  })
+  setAdditionalTransportsForTests(async () => ({ sdp: "answer" }))
+  const capabilities = await gateway("/v1/realtime/capabilities", token)
+  expect(await capabilities.json()).toMatchObject({ requires_unlimited_key: false })
+
+  for (const model of [liveModel, ...standardRealtimeModels, "skydive"]) {
+    const form = new FormData()
+    form.set("sdp", "offer")
+    form.set("session", JSON.stringify(model === liveModel ? liveSession : { type: "realtime", model: "codex/" + model }))
+    const response = await gateway("/v1/realtime/calls", token, { method: "POST", body: form })
+    expect(response.status).toBe(201)
+    expect(await response.text()).toBe("answer")
+    expect(stopRealtimeCall(otherWorkspace.id, response.headers.get("location")!.split("/").pop()!)).toBe(true)
+    await tick()
+  }
+  expect(selected).toHaveLength(1 + standardRealtimeModels.length)
+  expect(selected.every(account => account === "other-workspace-account")).toBe(true)
+
+  const issued = await gateway("/v1/realtime/client_secrets", token, { method: "POST", body: JSON.stringify({ session: { type: "realtime", model: "gpt-realtime" } }) })
+  expect(issued.status).toBe(200)
+  const ephemeral = (await issued.json() as { value: string }).value
+  const secretCall = await gateway("/v1/realtime/calls", ephemeral, { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
+  expect(secretCall.status).toBe(201)
+  expect(stopRealtimeCall(otherWorkspace.id, secretCall.headers.get("location")!.split("/").pop()!)).toBe(true)
+  await tick()
+
+  for (const query of [...standardRealtimeModels.map(model => "model=codex/" + model), "intent=transcription"]) {
+    const call = await claimRealtimeCall(new Request("http://local/v1/realtime?" + query, { headers: { authorization: "Bearer " + token } }))
+    if (call instanceof Response) throw new Error(`Expected a voice connection for ${query}; got ${call.status}`)
+    call.close()
+    await tick()
+  }
+  expect(listRealtimeCalls(otherWorkspace.id)).toEqual([])
+})
+
+test("explicit Unlimited Mode voice exclusions still apply", async () => {
+  await runInWorkspace(workspace, async () => {
+    await setBudgetUnlimitedSettings({ excludedModelIds: ["codex/" + liveModel, "codex/codex-speech"] })
+    await setBudgetBypassEnabled(true)
+  })
+  expect((await createRealtimeCall(request())).status).toBe(403)
+  const speech = await proxyGatewayRequest(new Request("http://local/v1/audio/speech", {
+    method: "POST", headers: { authorization: "Bearer voice-token", "content-type": "application/json" },
+    body: JSON.stringify({ model: "codex-speech", input: "Hello", language: "en" }),
+  }))
+  expect(speech.status).toBe(403)
   expect(selected).toEqual([])
 })
 
@@ -445,6 +503,7 @@ test("Skydive and standard WS share account locks, scoped config and force stop"
 })
 
 test("standard WS delivers session settings, model selection, initial events and closure", async () => {
+  await runInWorkspace(workspace, () => upsertBudget({ apiKeyId: keyId, weeklyLimitMicros: 1000000, enabled: true }))
   const upstream = Bun.serve({
     port: 0, hostname: "127.0.0.1",
     fetch(req, server) { if (!server.upgrade(req)) return new Response(null, { status: 400 }) },
@@ -602,18 +661,37 @@ test("only explicit model denials remove accounts from realtime discovery", asyn
 import { proxyGatewayRequest } from "./gateway"
 import { setCodexUpstreamFetchForTests } from "../codex/upstream"
 
-test("audio routes authenticate and expose the voice catalog and MP3 without account credentials", async () => {
+test("budgeted keys can use the voice catalog, speech and file transcription without pricing", async () => {
+  await runInWorkspace(workspace, () => upsertBudget({ apiKeyId: keyId, weeklyLimitMicros: 1000000, enabled: true }))
+  const otherWorkspace = await createWorkspace("Audio workspace")
+  await runInWorkspace(otherWorkspace, async () => {
+    const key = await createApiKey("Budgeted audio key", "other-audio-token")
+    await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1000000, enabled: true })
+    const provider = await upsertProvider({ name: "Codex", prefix: "codex", baseUrl: "https://example.invalid", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true })
+    await registerCodexCredential(provider.id, { accountId: "other-audio-account", name: "audio account", secrets: { accessToken: "test" } })
+  })
   const audio = (path: string, init?: RequestInit) => proxyGatewayRequest(new Request("http://local/v1/audio/" + path, init))
-  const headers = { authorization: "Bearer voice-token", "content-type": "application/json" }
-  setCodexUpstreamFetchForTests((async (url: URL) => String(url).includes("settings/voices")
-    ? Response.json({ selected: "ember", voices: [{ voice: "ember" }] })
-    : new Response("ID3mp3", { headers: { "content-type": "audio/mpeg" } })) as unknown as typeof fetch)
+  setCodexUpstreamFetchForTests((async (url: URL) => {
+    if (String(url).includes("settings/voices")) return Response.json({ selected: "ember", voices: [{ voice: "ember" }] })
+    if (String(url).includes("/transcribe")) return Response.json({ text: "Hello" })
+    return new Response("ID3mp3", { headers: { "content-type": "audio/mpeg" } })
+  }) as unknown as typeof fetch)
   try {
     expect((await audio("voices")).status).toBe(401)
-    expect((await audio("unknown", { headers })).status).toBe(404)
-    expect((await audio("voices", { headers })).status).toBe(200)
-    const result = await audio("speech", { headers, method: "POST", body: JSON.stringify({ model: "codex/codex-speech", input: "Hello", language: "en" }) })
-    expect(await result.text()).toBe("ID3mp3")
+    for (const token of ["voice-token", "other-audio-token"]) {
+      const headers = { authorization: "Bearer " + token, "content-type": "application/json" }
+      expect((await audio("unknown", { headers })).status).toBe(404)
+      expect((await audio("voices", { headers })).status).toBe(200)
+      const result = await audio("speech", { headers, method: "POST", body: JSON.stringify({ model: "codex/codex-speech", input: "Hello", language: "en" }) })
+      expect(result.status).toBe(200)
+      expect(await result.text()).toBe("ID3mp3")
+      const form = new FormData()
+      form.set("model", "codex/codex-transcribe")
+      form.set("file", new File(["test audio"], "voice.wav", { type: "audio/wav" }))
+      const transcription = await audio("transcriptions", { headers: { authorization: "Bearer " + token }, method: "POST", body: form })
+      expect(transcription.status).toBe(200)
+      expect(await transcription.json()).toEqual({ text: "Hello" })
+    }
   } finally { setCodexUpstreamFetchForTests() }
 })
 
@@ -627,6 +705,7 @@ const transcriptionSession = {
 }
 
 test("transcription secrets are single-use and isolated from conversation sessions", async () => {
+  await runInWorkspace(workspace, () => upsertBudget({ apiKeyId: keyId, weeklyLimitMicros: 1000000, enabled: true }))
   const connect = (token: string, query = "intent=transcription") =>
     claimRealtimeCall(new Request("http://local/v1/realtime?" + query, { headers: { authorization: "Bearer " + token } }))
   for (const query of ["intent=other", "intent=transcription&call_id=a", "intent=transcription&model=gpt-realtime", "intent=transcription&intent=other"]) {
@@ -644,6 +723,7 @@ test("transcription secrets are single-use and isolated from conversation sessio
 })
 
 test("live dictation relays partial text before commit and final text after commit", async () => {
+  await runInWorkspace(workspace, () => upsertBudget({ apiKeyId: keyId, weeklyLimitMicros: 1000000, enabled: true }))
   const frames: unknown[] = []
   const transcript = "conversation.item.input_audio_transcription"
   const upstream = Bun.serve({

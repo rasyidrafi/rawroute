@@ -129,7 +129,7 @@ export async function proxyGatewayRequest(request: Request, path = new URL(reque
     recordLog("gateway.authentication.rejected", { protocol: protocolForLogPath(path) }, { level: "warn" })
     return new Response(JSON.stringify({ error: { message: "Invalid gateway API key." } }), { status: 401, headers: { "content-type": "application/json" } })
   }
-  return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => path.startsWith("/v1/audio/") ? audioRequest(request, path, authenticated.apiKey.id) : proxyGatewayRequestInWorkspace(request, path, authenticated.apiKey)))
+  return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => path.startsWith("/v1/audio/") ? audioRequest(request, path) : proxyGatewayRequestInWorkspace(request, path, authenticated.apiKey)))
     .then(normalizeRoutingFailure)
     .then(responseWithoutComboHeaders)
 }

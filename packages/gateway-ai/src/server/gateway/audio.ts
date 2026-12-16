@@ -1,4 +1,4 @@
-import { getBudgetRequestState, BudgetDeniedError, BudgetModelExcludedError, BudgetPricingUnavailableError } from "../analytics"
+import { assertUnlimitedModelsAllowed, BudgetModelExcludedError } from "../analytics"
 import { listProviderApiKeys, listProviders, listModels } from "../store"
 import { readVoiceSettings } from "../codex/voice"
 import { transcribe } from "../codex/transcription"
@@ -9,7 +9,7 @@ import { liveModel, liveProvider } from "../../contracts/catalog"
 
 const failure = (message: string, status: number) => Response.json({ error: { message } }, { status })
 
-export async function audioRequest(request: Request, path: string, keyId: string) {
+export async function audioRequest(request: Request, path: string) {
   const voices = path === "/v1/audio/voices"
   const model = voices ? liveModel : path === "/v1/audio/transcriptions" ? "codex-transcribe" : path === "/v1/audio/speech" ? "codex-speech" : undefined
   if (!model) return failure("Unknown audio endpoint.", 404)
@@ -22,8 +22,9 @@ export async function audioRequest(request: Request, path: string, keyId: string
     const accounts = realtimeCandidates(await listProviderApiKeys(live.provider.id), model)
     const account = accounts[0]
     if (!account) return failure("No eligible Codex account.", 503)
-    const state = await getBudgetRequestState(keyId, "codex/" + model, live.configured?.id)
-    if (state.admission) return failure("Audio requires an unrestricted budget.", 403)
+    // Audio is not yet settled in the budget ledger, so spend limits and pricing
+    // do not gate these requests. Explicit Unlimited Mode exclusions still apply.
+    await assertUnlimitedModelsAllowed(["codex/" + model, live.configured?.id])
     if (voices) {
       const language = new URL(request.url).searchParams.get("language") || undefined
       if (language && !/^[\w-]{1,40}$/.test(language)) return failure("Invalid language.", 400)
@@ -36,7 +37,7 @@ export async function audioRequest(request: Request, path: string, keyId: string
     if (response.ok) observeRealtime(account, model, true)
     return response
   } catch (error) {
-    if (error instanceof BudgetDeniedError || error instanceof BudgetModelExcludedError || error instanceof BudgetPricingUnavailableError) return failure(error.message, error.status)
+    if (error instanceof BudgetModelExcludedError) return failure(error.message, error.status)
     return failure("Audio service unavailable.", 503)
   } finally { release?.() }
 }

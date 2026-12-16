@@ -4,7 +4,7 @@ import { createSkydiveCall, SkydiveError } from "../codex/skydive"
 import { openStandardRealtime } from "../codex/standard-realtime"
 import { liveModel, liveTranscriptionModel, standardRealtimeModels } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
-import { BudgetDeniedError, BudgetModelExcludedError, BudgetPricingUnavailableError, getBudgetRequestState } from "../analytics"
+import { assertUnlimitedModelsAllowed, BudgetModelExcludedError } from "../analytics"
 import { CodexLiveError, createCodexLiveCall } from "../codex/realtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { runWorkspaceActivity, runWithoutWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
@@ -14,7 +14,6 @@ import { createRealtimeSessions } from "./realtime-sessions"
 import { LiveToolsError, liveToolsFailure, offersDataChannel, readRealtimeInput, type RealtimeSession } from "./realtime-input"
 
 const SESSION_TTL_MS = 60_000
-const encoder = new TextEncoder()
 type TranscriptionSession = Record<string, unknown> & { type: "transcription"; model: typeof liveTranscriptionModel; instructions?: never }
 type Connect = () => Promise<WebSocket | undefined>
 type Transport = { sdp: string; connect: Connect; terminate: () => Promise<boolean> }
@@ -94,10 +93,9 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
     try {
       const resolved = await resolveRealtimeModel(model)
       if (!resolved.upstream?.codex || !resolved.providerId || resolved.shared) return failure(503, "Realtime model is unavailable.")
-      // Live audio usage is not currently reported to the budget ledger. Fail closed
-      // for limited keys until the session can be metered and settled correctly.
-      const state = await getBudgetRequestState(auth.apiKey.id, resolved.pricingGatewayModelId, resolved.providerModelId, input, encoder.encode(JSON.stringify(input)).length, "openai-responses")
-      if (state.admission) return failure(403, "Realtime calls are unavailable for budget-limited keys.")
+      // Realtime usage is not yet settled in the budget ledger, so spend limits
+      // and pricing do not gate calls. Explicit Unlimited Mode exclusions still apply.
+      await assertUnlimitedModelsAllowed([input.model, resolved.pricingGatewayModelId, resolved.providerModelId])
       const owner = auth.workspace
       const candidates = realtimeCandidates(resolved.upstream.apiKeys, model)
       if (!candidates.length) return failure(503, "No enabled Codex accounts are available.")
@@ -206,8 +204,7 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       entry.timer.unref()
       return { id, sdp: live.sdp }
     } catch (error) {
-      if (error instanceof BudgetDeniedError) return failure(error.status, error.message)
-      if (error instanceof BudgetModelExcludedError || error instanceof BudgetPricingUnavailableError) return failure(error.status, error.message)
+      if (error instanceof BudgetModelExcludedError) return failure(error.status, error.message)
       return failure(503, "Realtime call is unavailable.")
     } finally { if (!retained) { if (onDrain) drainSignal.removeEventListener("abort", onDrain); controller.abort(); release() } }
   }))
