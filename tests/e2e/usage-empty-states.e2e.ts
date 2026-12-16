@@ -467,12 +467,14 @@ test("usage pairs retain natural empty and stacked heights as data changes", asy
       await expect(right).toBeVisible()
       for (const width of [1280, 1600, 390]) {
         await page.setViewportSize({ width, height: 900 })
-        const a = (await left.boundingBox())!
-        const b = (await right.boundingBox())!
         if (width >= 1280) {
-          expect(Math.abs(a.y - b.y)).toBeLessThan(1)
-          expect(Math.abs(a.height - b.height)).toBeLessThan(1)
+          await expect.poll(async () => {
+            const [a, b] = await Promise.all([left.boundingBox(), right.boundingBox()])
+            return a && b ? Math.max(Math.abs(a.y - b.y), Math.abs(a.height - b.height)) : Number.POSITIVE_INFINITY
+          }).toBeLessThan(1)
         } else {
+          const a = (await left.boundingBox())!
+          const b = (await right.boundingBox())!
           expect(b.y).toBeGreaterThanOrEqual(a.y + a.height)
           expect(b.height).toBeLessThan(640)
           if (payload.keys.length) expect(a.height).toBe(640)
