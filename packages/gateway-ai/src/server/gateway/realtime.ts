@@ -5,7 +5,8 @@ import { openStandardRealtime } from "../codex/standard-realtime"
 import { isStandardRealtimeModel, liveModel, liveTranscriptionModel } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { assertUnlimitedModelsAllowed, BudgetModelExcludedError } from "../analytics"
-import { CodexLiveError, createCodexLiveCall } from "../codex/realtime"
+import { CodexLiveError, createCodexLiveCall, StandardRealtimeSidebandError } from "../codex/realtime"
+import { recordLog } from "../logging"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { runWorkspaceActivity, runWithoutWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
 import { admitGatewayExecution, gatewayDrainSignal } from "./admission"
@@ -152,7 +153,13 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       }
       const entry: Entry = { model, instructions: input.instructions ?? "", signal: controller.signal, connect: () => {
         if (!live || controller.signal.aborted) throw new Error("Realtime call is closed.")
-        connecting ??= runWithoutWorkspaceActivity(() => runWorkspaceActivity(owner.id, () => runInWorkspace(owner, live!.connect)))
+        connecting ??= runWithoutWorkspaceActivity(() => runWorkspaceActivity(owner.id, () => runInWorkspace(owner, async () => {
+          try { return await live!.connect() }
+          catch (error) {
+            if (error instanceof StandardRealtimeSidebandError) recordLog("gateway.realtime.sideband.failed", { apiKeyId: auth.apiKey.id, accountId: account?.id, model }, { level: "warn" })
+            throw error
+          }
+        })))
         return connecting
       }, close: () => close(), cleanup: async () => {
         if (stopping) await stopping

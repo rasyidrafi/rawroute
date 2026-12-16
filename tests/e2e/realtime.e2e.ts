@@ -122,10 +122,11 @@ test("each service guide opens from the overview, links back, and shows the appr
       await expect(example).toContainText("conversation.item.input_audio_transcription.delta")
     }
     if (guide.name === "Realtime Voice") {
-      await expect(page.getByText("WS /realtime?call_id={call_id}", { exact: true })).toBeVisible()
+      await expect(page.getByText("WS /realtime?call_id={call_id}", { exact: true })).toHaveCount(0)
       const server = page.getByLabel("call.mjs example")
       await expect(server).toContainText('body.set("sdp", sdp)')
       await expect(server).toContainText('body.set("session", JSON.stringify(session))')
+      await expect(server).not.toContainText('url.searchParams.set("call_id"')
     }
     if (guide.secret) await expect(page.getByText(/client_secrets|client secret/i).first()).toBeVisible()
     else await expect(page.getByText(/client_secrets|client secret/i)).toHaveCount(0)
@@ -282,6 +283,7 @@ test("Realtime Voice guide updates limits, examples and endpoints for each model
   await expect(page.getByText("WS /realtime?model=codex%2Fgpt-realtime-mini")).toHaveCount(0)
   await expect(page.getByText("GET /audio/voices?language=en-US", { exact: true })).toBeVisible()
   await expect(page.getByText("GET · PATCH account voice", { exact: true })).toBeVisible()
+  await expect(page.getByText("WS /realtime?call_id={call_id}", { exact: true })).toBeVisible()
   await page.getByText("View delegation example · JavaScript").click()
   const delegate = page.getByLabel("delegate.mjs example")
   await expect(delegate).toContainText("response.done")
@@ -297,6 +299,9 @@ test("Realtime Voice guide updates limits, examples and endpoints for each model
   await expect(page.getByText("One active Codex Live call per account.")).toHaveCount(0)
   await expect(server).toContainText("codex/gpt-realtime-mini")
   await expect(server).not.toContainText("delegate_task")
+  await expect(server).not.toContainText('url.searchParams.set("call_id"')
+  await expect(page.getByLabel("connect.ts example")).toContainText('peer.createDataChannel("oai-events")')
+  await expect(page.getByText("WS /realtime?call_id={call_id}", { exact: true })).toHaveCount(0)
   await expect(page.getByText("View delegation example · JavaScript")).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })

@@ -131,13 +131,17 @@ function SkydiveSteps({ model, base }: { model: string; base: string }) {
 function VoiceSteps({ live, model, base }: { live: boolean; model: string; base: string }) {
   const [optionalTitle, optionalDescription] = optionalSteps.realtime
   return <>
-    <Step title="Create a WebRTC call" description={<>Use Node.js 20 or later and install <code>ws</code> on your backend. From an authenticated app route, send the SDP offer and JSON session as multipart fields. RawRoute returns a <code>201</code> SDP answer and a <code>Location</code> with the call ID. Open the WebSocket sideband with the same key before returning the answer.</>}>
+    <Step title="Create a WebRTC call" description={live
+      ? <>Use Node.js 20 or later and install <code>ws</code> on your backend. From an authenticated app route, send the SDP offer and JSON session as multipart fields. RawRoute returns a <code>201</code> SDP answer and a <code>Location</code> with the call ID. Open the WebSocket sideband with the same key before returning the answer.</>
+      : <>Use Node.js 20 or later on your backend. Send the SDP offer and JSON session as multipart fields. RawRoute returns a <code>201</code> SDP answer and a <code>Location</code> with the call ID.</>}>
       <IntegrationSnippet filename="call.mjs" language="JavaScript" code={voiceServerExample(base, model, live)} />
     </Step>
-    <Step title="Connect the microphone and speaker" description={<>Request microphone access when the user starts a call. Connect <code>start</code> and <code>end</code> to your authenticated backend routes. Return <code>callId</code> and <code>sdp</code> from the start route and keep the sideband on your backend. Check that the signed-in user owns the call before ending it.</>}>
+    <Step title="Connect the microphone and speaker" description={live
+      ? <>Request microphone access when the user starts a call. Connect <code>start</code> and <code>end</code> to your authenticated backend routes. Return <code>callId</code> and <code>sdp</code> from the start route and keep the sideband on your backend. Check that the signed-in user owns the call before ending it.</>
+      : <>Create the <code>oai-events</code> data channel before the SDP offer. Send and receive Realtime events on that channel. Connect <code>start</code> and <code>end</code> to authenticated backend routes, and check call ownership before ending it.</>}>
       <details>
         <summary className="cursor-pointer text-sm font-medium">View client example · TypeScript</summary>
-        <div className="mt-2"><IntegrationSnippet filename="connect.ts" language="TypeScript" code={voiceBrowserExample} /></div>
+        <div className="mt-2"><IntegrationSnippet filename="connect.ts" language="TypeScript" code={voiceBrowserExample(live)} /></div>
       </details>
     </Step>
     {live ? <Step title="Handle delegated tasks" description={<>Wait for <code>response.done</code> with status <code>completed</code>. Validate the arguments of each completed <code>delegate_task</code> function call and pass the task to your app. Return one result per <code>call_id</code>, then send <code>response.create</code> to continue the conversation. Use <code>addContext</code> to supply text during the call.</>}>

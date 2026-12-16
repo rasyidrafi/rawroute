@@ -19,6 +19,29 @@ export function voiceServerExample(base: string, model: string, live: boolean) {
       }],
     } : { audio: { output: { voice: "cedar" } } }),
   }
+  if (!live) return `const base = ${JSON.stringify(base)}
+const headers = { Authorization: "Bearer " + process.env.RAWROUTE_API_KEY }
+const session = ${JSON.stringify(session, null, 2)}
+
+export async function endCall(callId) {
+  const result = await fetch(base + "/realtime/calls/" + encodeURIComponent(callId) + "/hangup", {
+    method: "POST", headers,
+  })
+  if (!result.ok && result.status !== 404) throw new Error(await result.text())
+}
+
+export async function startCall(sdp) {
+  const body = new FormData()
+  body.set("sdp", sdp)
+  body.set("session", JSON.stringify(session))
+  const result = await fetch(base + "/realtime/calls", { method: "POST", headers, body })
+  if (result.status !== 201) throw new Error(await result.text())
+  const location = result.headers.get("location")
+  if (!location) throw new Error("Missing call Location")
+  const callId = decodeURIComponent(new URL(location, base).pathname.split("/").pop())
+  return { callId, sdp: await result.text() }
+}
+`
   return `import WebSocket from "ws"
 
 const base = ${JSON.stringify(base)}
@@ -71,16 +94,27 @@ export async function startCall(sdp, onEvent = console.log) {
 `
 }
 
-export const voiceBrowserExample = `type Answer = { callId: string; sdp: string }
+export function voiceBrowserExample(live: boolean) {
+  return `type Answer = { callId: string; sdp: string }
 
 // Call from a user gesture with the page's audio element.
 export async function connect(
   audio: HTMLAudioElement,
   start: (sdp: string) => Promise<Answer>,
   end: (callId: string) => Promise<void>,
+${live ? "" : '  onEvent: (event: Record<string, unknown>, send: (event: Record<string, unknown>) => void) => void,\n'}
 ) {
   const mic = await navigator.mediaDevices.getUserMedia({ audio: true })
   const peer = new RTCPeerConnection()
+${live ? "" : `  const events = peer.createDataChannel("oai-events")
+  const send = (event: Record<string, unknown>) => {
+    if (events.readyState === "open") events.send(JSON.stringify(event))
+  }
+  events.onmessage = ({ data }) => {
+    if (typeof data !== "string") return
+    try { onEvent(JSON.parse(data), send) } catch (error) { console.error(error) }
+  }
+`}
   let callId: string | undefined
   let closed = false
   const close = async () => {
@@ -118,13 +152,14 @@ export async function connect(
         void close().catch(console.error)
       }
     }
-    return { close }
+    return { close${live ? "" : ", send"} }
   } catch (error) {
     await close()
     throw error
   }
 }
 `
+}
 
 export const liveDelegationExample = `// Pass delegateTasks(runTask) as the onEvent callback to startCall.
 export function delegateTasks(runTask) {

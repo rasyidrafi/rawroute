@@ -14,6 +14,8 @@ import { getBudgetRows, recordUsageEvent, resetAnalyticsForTests, setBudgetBypas
 import { claimRealtimeCall, createRealtimeCall, listRealtimeCalls, setRealtimeCreateCallForTests, stopRealtimeCall } from "./realtime"
 import { cleanupAiWorkspaceResources } from "../workspace-cleanup"
 import { drainGatewayExecutions, resumeGatewayExecutions } from "./admission"
+import { logs } from "@rawroute/observability/server/store"
+import { StandardRealtimeSidebandError } from "../codex/realtime"
 
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 const selected: string[] = []
@@ -119,7 +121,9 @@ test("budgeted keys in another workspace can use every unpriced voice transport"
   })
   setAdditionalTransportsForTests(async () => ({ sdp: "answer" }))
   const capabilities = await gateway("/v1/realtime/capabilities", token)
-  expect(await capabilities.json()).toMatchObject({ requires_unlimited_key: false })
+  expect(await capabilities.json()).toMatchObject({ requires_unlimited_key: false, data: expect.arrayContaining([
+    expect.objectContaining({ id: "codex/gpt-realtime-2.1-mini", sideband: false, events: "websocket_or_data_channel" }),
+  ]) })
 
   for (const model of [liveModel, ...standardRealtimeModels, "skydive"]) {
     const form = new FormData()
@@ -581,6 +585,28 @@ test("standard WebRTC keeps browser data channels and offers audio-only sideband
   await tick()
   expect(terminateCount).toBe(2)
   expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
+test("records a standard sideband failure against its workspace without credentials", async () => {
+  logs.clear(logs.admitWorkspace(workspace.id))
+  setRealtimeCreateCallForTests(async () => ({
+    sdp: "answer",
+    connect: async () => { throw new StandardRealtimeSidebandError() },
+    terminate: async () => true,
+  }))
+  const form = new FormData()
+  form.set("sdp", "offer")
+  form.set("session", JSON.stringify({ type: "realtime", model: "gpt-realtime-2.1-mini" }))
+  const response = await createRealtimeCall(new Request("http://local/v1/realtime/calls", { method: "POST", headers: { authorization: "Bearer voice-token" }, body: form }))
+  const id = response.headers.get("location")!.split("/").pop()!
+  const call = await claim(id)
+  if (call instanceof Response) throw new Error("missing standard sideband")
+  await expect(call.connect()).rejects.toBeInstanceOf(StandardRealtimeSidebandError)
+  const entry = logs.snapshot({ kind: "workspace", workspaceId: workspace.id }).entries.find(item => item.event === "gateway.realtime.sideband.failed")
+  expect(entry?.details).toMatchObject({ apiKeyId: keyId, model: "gpt-realtime-2.1-mini" })
+  expect(typeof entry?.details.accountId).toBe("string")
+  expect(JSON.stringify(entry)).not.toContain("voice-token")
+  call.close()
 })
 
 test("revoking an issuer during SDP upload blocks admission", async () => {

@@ -2,6 +2,7 @@ import type { Server, ServerWebSocket, WebSocketHandler } from "bun"
 import { createLiveTranslator, type Frame } from "@zenmux/rosetta-ai/realtime"
 import { createTranscriptionRelay } from "./gateway/live-transcription"
 import { claimRealtimeCall } from "./gateway/realtime"
+import { StandardRealtimeSidebandError } from "./codex/realtime"
 
 type Claim = Exclude<Awaited<ReturnType<typeof claimRealtimeCall>>, Response>
 type Relay = {
@@ -153,8 +154,9 @@ export function realtimeRelay(claim = claimRealtimeCall) {
       if (server.upgrade(request, { data: relay, headers })) return
       close()
       return new Response(null, { status: 400 })
-    } catch {
+    } catch (error) {
       close()
+      if (error instanceof StandardRealtimeSidebandError) return Response.json({ error: { type: "server_error", code: "realtime_sideband_unavailable", message: error.message } }, { status: 502 })
       return new Response(null, { status: 502 })
     } finally {
       clearTimeout(timeout)

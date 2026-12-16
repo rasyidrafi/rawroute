@@ -79,6 +79,7 @@ export const serverEvents = {
   "gateway.budget.admission.denied": { message: "Budget admission denied", source: "gateway" },
   "gateway.shared.budget.state.unavailable": { message: "Shared budget state unavailable", source: "gateway" },
   "gateway.upstream.request.failed": { message: "Upstream request failed", source: "gateway" },
+  "gateway.realtime.sideband.failed": { message: "Realtime sideband connection failed", source: "gateway" },
   "gateway.unable.to.persist.usage.event": { message: "Unable to persist usage event", source: "gateway" },
   "gateway.unable.to.calculate.usage.event": { message: "Unable to calculate usage event", source: "gateway" },
   "gateway.request.started": { message: "Gateway request started", source: "gateway" },

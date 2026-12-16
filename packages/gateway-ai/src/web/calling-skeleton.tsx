@@ -70,7 +70,7 @@ function CallSetupSkeleton({ guide }: { guide: CallGuide }) {
       {guide.service === "skydive" ? <>
         <GuideSnippet title="Create a client secret" rows={14} />
         <Skeleton className="h-4 w-xl max-w-full" />
-      </> : <GuideSnippet title="call.mjs" language="JavaScript" rows={43} />}
+      </> : <GuideSnippet title="call.mjs" language="JavaScript" rows={31} />}
     </li>
     <li className="min-w-0 space-y-2">
       <h2 className="font-medium">{guide.connection}</h2>

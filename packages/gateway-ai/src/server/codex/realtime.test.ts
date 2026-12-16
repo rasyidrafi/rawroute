@@ -1,7 +1,7 @@
 import { liveDelegationTool, liveInputTranscriptionModel, liveModel } from "../../contracts/catalog"
 import { describe, expect, test } from "bun:test"
 import type { ProviderApiKey } from "../../contracts/domain"
-import { CodexLiveError, createCodexLiveAdapter } from "./realtime"
+import { CodexLiveError, createCodexLiveAdapter, StandardRealtimeSidebandError } from "./realtime"
 import { CodexAccountUnavailableError, CodexLiveHangupError, hangupCodexLiveCall, setCodexUpstreamFetchForTests } from "./upstream"
 
 const account = { id: "credential", providerId: "codex", accountId: "account" } as ProviderApiKey
@@ -302,6 +302,21 @@ test("standard WebRTC posts the scoped GA session and authenticates its sideband
   expect(await result.connect()).toBe(socket as unknown as WebSocket)
   expect(await result.terminate()).toBe(true)
   expect(calls).toEqual(["https://api.openai.com/v1/realtime/calls", "wss://api.openai.com/v1/realtime?call_id=rtc_1", "rtc_1", "account"])
+})
+
+test("a rejected standard sideband reports a specific error", async () => {
+  const socket = new EventTarget()
+  const create = createCodexLiveAdapter({
+    prepare: async () => ({ account, sessionVersion: 1 }),
+    headers: async () => ({ authorization: "Bearer mock", "chatgpt-account-id": "account" }),
+    fetch: async () => { throw new Error("Unexpected AVAS call") },
+    standardFetch: Object.assign(async () => new Response("answer", { status: 201, headers: { location: "/v1/realtime/calls/rtc_1" } }), { preconnect: fetch.preconnect }),
+    hangup: async () => {},
+    socket: () => { queueMicrotask(() => socket.dispatchEvent(new Event("error"))); return socket as WebSocket },
+  })
+  const call = await create(account, "offer", "", new AbortController().signal, { type: "realtime", model: "gpt-realtime-2.1-mini" })
+  await expect(call.connect()).rejects.toBeInstanceOf(StandardRealtimeSidebandError)
+  expect(await call.terminate()).toBe(true)
 })
 
 test("oversized SDP is cancelled and the termination handle survives", async () => {

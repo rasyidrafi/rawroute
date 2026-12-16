@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { realtimeRelay } from "./realtime-relay"
+import { StandardRealtimeSidebandError } from "./codex/realtime"
 
 test("Bun sideband authenticates before upgrade, relays both ways and ends on force stop", async () => {
   const upstream = Bun.serve({
@@ -49,4 +50,20 @@ test("Bun sideband authenticates before upgrade, relays both ways and ends on fo
     close()
     await Promise.all([server.stop(true), upstream.stop(true)])
   }
+})
+
+test("reports a failed standard sideband without exposing upstream details", async () => {
+  const controller = new AbortController()
+  const relay = realtimeRelay(async () => ({
+    signal: controller.signal,
+    close: () => controller.abort(),
+    connect: async () => { throw new StandardRealtimeSidebandError() },
+  }))
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", websocket: relay.websocket, routes: { "/v1/realtime": { GET: relay.upgrade } } })
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.port}/v1/realtime?call_id=test`, { headers: { upgrade: "websocket" } })
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ error: { type: "server_error", code: "realtime_sideband_unavailable", message: "Realtime sideband is unavailable. Use the WebRTC data channel or a direct WebSocket." } })
+    expect(controller.signal.aborted).toBe(true)
+  } finally { await server.stop(true) }
 })

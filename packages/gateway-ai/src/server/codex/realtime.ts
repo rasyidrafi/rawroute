@@ -13,6 +13,10 @@ export class CodexLiveError extends Error {
   constructor(message: string, readonly status = 502, readonly terminate?: () => Promise<boolean>) { super(message) }
 }
 
+export class StandardRealtimeSidebandError extends Error {
+  constructor() { super("Realtime sideband is unavailable. Use the WebRTC data channel or a direct WebSocket.") }
+}
+
 type LiveDependencies = {
   prepare: typeof prepareCodexAccount
   fetch: typeof fetchCodexAccount
@@ -150,8 +154,8 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
         const cleanup = () => signal.removeEventListener("abort", abort)
         signal.addEventListener("abort", abort, { once: true })
         ws.addEventListener("open", () => { opened = true; resolve(ws) }, { once: true })
-        ws.addEventListener("error", () => { if (!opened) { cleanup(); reject(new CodexLiveError("Codex live sideband failed.")) } }, { once: true })
-        ws.addEventListener("close", () => { cleanup(); if (!opened) reject(new CodexLiveError("Codex live sideband closed.")) }, { once: true })
+        ws.addEventListener("error", () => { if (!opened) { cleanup(); reject(standard ? new StandardRealtimeSidebandError() : new CodexLiveError("Codex live sideband failed.")) } }, { once: true })
+        ws.addEventListener("close", () => { cleanup(); if (!opened) reject(standard ? new StandardRealtimeSidebandError() : new CodexLiveError("Codex live sideband closed.")) }, { once: true })
         if (signal.aborted) abort()
       })
     } }

@@ -169,7 +169,7 @@ Provider entitlement is checked on use.
 
 | Model (optional `codex/` prefix) | Transport | Events |
 | --- | --- | --- |
-| `gpt-realtime`, `gpt-realtime-mini`, `gpt-realtime-1.5`, `gpt-realtime-2`, `gpt-realtime-2.1`, `gpt-realtime-2.1-mini` | WebSocket or WebRTC | OpenAI Realtime GA. Use the server sideband for audio-only offers or the browser’s `oai-events` data channel. Set `audio.output.voice` before audio output starts. |
+| `gpt-realtime`, `gpt-realtime-mini`, `gpt-realtime-1.5`, `gpt-realtime-2`, `gpt-realtime-2.1`, `gpt-realtime-2.1-mini` | WebSocket or WebRTC | OpenAI Realtime GA. Use the browser’s `oai-events` data channel for WebRTC events, or a direct WebSocket for audio and events. Set `audio.output.voice` before audio output starts. |
 | `gpt-live-1.1-codex` | WebRTC and a WebSocket sideband | OpenAI Realtime transcript and function events. Register exactly one `delegate_task` tool. The provider controls turns and voice. |
 | `skydive` (experimental) | WebRTC with H.264 video | Ordered negotiated data channel 0. Rosetta converts text, drawings and commands into application events or `computer_action` function calls. |
 
@@ -201,21 +201,23 @@ call with `POST /v1/realtime/client_secrets`. Example JSON body:
 Return only the resulting `value`, `expires_at` and `session` to that client.
 Never put the workspace key or Codex credentials in frontend code. The temporary
 secret authorizes one session start, defaults to 60 seconds and lasts at most
-600 seconds. Connect the control socket before expiry. The [Rosetta browser
-helper](vendor/rosetta-ai/README.md#realtime) handles the WebRTC flow.
+600 seconds. Codex Live and Skydive require their control socket before expiry.
+The [Rosetta browser helper](vendor/rosetta-ai/README.md#realtime) handles their
+WebRTC flow.
 
 - **Direct socket** — Open `wss://gateway.example/v1/realtime?model=gpt-realtime-2.1`.
   Servers use bearer auth. Browsers offer subprotocols `["realtime", "openai-insecure-api-key." + value]`.
 - **WebRTC** — Send a bearer-authenticated multipart `POST /v1/realtime/calls`
   containing the SDP offer in `sdp` and the JSON configuration in `session`.
   A temporary secret also supports a raw `application/sdp` offer using the issued
-  configuration. The 201 answer is SDP. Use the last segment of `Location` as
-  `call_id` and open `wss://gateway.example/v1/realtime?call_id=<id>` with the
-  same credential within 60 seconds. Keep that socket open throughout the call.
-  For offers with a browser data channel the socket carries lifecycle control only.
-  For server-side control, send an audio-only offer without a data channel.
-  Codex Live requires this server-side flow.
-- **Stop** — Close the peer and socket together, or request
+  configuration. The 201 answer is SDP. For standard Realtime, create the
+  `oai-events` data channel before the offer and use it for events and tool calls;
+  a server sideband is not available for the Codex OAuth calls tested. For Codex
+  Live, send an audio-only offer and open
+  `wss://gateway.example/v1/realtime?call_id=<id>` using the last segment of
+  `Location` and the same credential within 60 seconds. Keep that socket open
+  throughout the call.
+- **Stop** — Close the peer and any control socket, then request
   `POST /v1/realtime/calls/{id}/hangup` with the same credential while valid.
   A 202 accepts the request. After secret expiry the HTTP route returns 401.
   Browsers can still stop the call by closing the socket and peer. Skydive has no verified remote hangup API. Clients must close

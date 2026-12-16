@@ -38,7 +38,7 @@ test("calling overview route fallback and inline loading use the overview layout
 })
 
 const guides = [
-  [aiPagePaths.callingRealtime, "calling-realtime", "Realtime Voice", "Connect the microphone and speaker", "Add function tools", "End the call", 5, 6],
+  [aiPagePaths.callingRealtime, "calling-realtime", "Realtime Voice", "Connect the microphone and speaker", "Add function tools", "End the call", 5, 5],
   [aiPagePaths.callingSkydive, "calling-skydive", "Skydive", "Share a screen", "Handle annotations and actions", "End the screen share", 5, 6],
   [aiPagePaths.callingDictation, "calling-dictation", "Dictation", "Upload a recording", "", "Use the transcript", 4, 3],
   [aiPagePaths.callingSpeech, "calling-speech", "Speech", "Generate an MP3", "", "Play the result", 3, 2],
