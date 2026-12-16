@@ -52,7 +52,7 @@ test("empty calling page offers account setup and retains active calls", async (
   await expect(page.getByText("No realtime calls")).toBeVisible()
 })
 
-test("overview offers five service guides in an equal-height chooser", async ({ page }) => {
+test("overview offers four service guides in an equal-height chooser", async ({ page }) => {
   await mockPage(page)
   await page.route("**/api/admin/oauth-providers/*/voice", route => route.fulfill({ json: { voice: "arbor", voices: [{ id: "arbor", name: "Arbor" }] } }))
   await page.setViewportSize({ width: 1440, height: 1000 })
@@ -72,8 +72,7 @@ test("overview offers five service guides in an equal-height chooser", async ({ 
   expect(chooserBox).not.toBeNull()
   expect(Math.abs(voiceBox!.height - chooserBox!.height)).toBeLessThanOrEqual(1)
   const services = [
-    ["Codex Live", "Talk to a coding agent", "/dashboard/ai/realtime/live"],
-    ["Realtime", "Build a voice bot with tools", "/dashboard/ai/realtime/realtime"],
+    ["Realtime Voice", "Build voice apps with realtime models", "/dashboard/ai/realtime/realtime"],
     ["Skydive", "Share a screen for guidance", "/dashboard/ai/realtime/skydive"],
     ["Dictation", "Transcribe live audio or a recording", "/dashboard/ai/realtime/dictation"],
     ["Speech", "Read a message aloud", "/dashboard/ai/realtime/speech"],
@@ -105,8 +104,7 @@ test("each service guide opens from the overview, links back, and shows the appr
   await page.route("**/api/admin/oauth-providers/*/voice", route => route.fulfill({ json: { voice: "arbor", voices: [{ id: "arbor", name: "Arbor" }] } }))
   await page.goto("/dashboard/ai/realtime")
   const guides = [
-    { name: "Codex Live", path: "/dashboard/ai/realtime/live", heading: "Set up Codex Live", secret: false, endpoint: "/realtime/calls" },
-    { name: "Realtime", path: "/dashboard/ai/realtime/realtime", heading: "Set up Realtime", secret: false, endpoint: "/realtime/calls" },
+    { name: "Realtime Voice", path: "/dashboard/ai/realtime/realtime", heading: "Set up Realtime Voice", secret: false, endpoint: "/realtime/calls" },
     { name: "Skydive", path: "/dashboard/ai/realtime/skydive", heading: "Set up Skydive", secret: true, endpoint: "/realtime/calls" },
     { name: "Dictation", path: "/dashboard/ai/realtime/dictation", heading: "Set up Dictation", secret: false, endpoint: "/audio/transcriptions" },
     { name: "Speech", path: "/dashboard/ai/realtime/speech", heading: "Set up Speech", secret: false, endpoint: "/audio/speech" },
@@ -123,23 +121,11 @@ test("each service guide opens from the overview, links back, and shows the appr
       await expect(example).toContainText("gpt-live-transcribe")
       await expect(example).toContainText("conversation.item.input_audio_transcription.delta")
     }
-    if (guide.name === "Codex Live" || guide.name === "Realtime") {
+    if (guide.name === "Realtime Voice") {
       await expect(page.getByText("WS /realtime?call_id={call_id}", { exact: true })).toBeVisible()
       const server = page.getByLabel("call.mjs example")
       await expect(server).toContainText('body.set("sdp", sdp)')
       await expect(server).toContainText('body.set("session", JSON.stringify(session))')
-      if (guide.name === "Codex Live") {
-        await expect(server).toContainText("delegate_task")
-        await expect(server).toContainText("gpt-4o-mini-transcribe")
-        await page.getByText("View delegation example · JavaScript").click()
-        const delegate = page.getByLabel("delegate.mjs example")
-        await expect(delegate).toContainText("response.done")
-        await expect(delegate).not.toContainText("response.function_call_arguments.done")
-        await expect(delegate).toContainText("function_call_output")
-        await expect(delegate).toContainText("response.create")
-        await expect(delegate).toContainText("input_text")
-        await expect(page.getByText(/format=openai|delegation\.(progress|complete)/)).toHaveCount(0)
-      }
     }
     if (guide.secret) await expect(page.getByText(/client_secrets|client secret/i).first()).toBeVisible()
     else await expect(page.getByText(/client_secrets|client secret/i)).toHaveCount(0)
@@ -269,7 +255,7 @@ test("calling page shows its route skeleton while provider data loads", async ({
   await expect(page.getByText("Connect a Codex account")).toBeVisible()
 })
 
-test("Realtime guide keeps the chosen model in sync on a phone", async ({ page }) => {
+test("Realtime Voice guide updates limits, examples and endpoints for each model on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto("/dashboard/ai/realtime/realtime")
   const picker = page.getByRole("combobox", { name: "Model", exact: true })
@@ -280,7 +266,37 @@ test("Realtime guide keeps the chosen model in sync on a phone", async ({ page }
   await expect(page.locator("pre").first()).toContainText("codex/gpt-realtime-mini")
   await expect(page.getByText("codex/gpt-realtime-mini", { exact: true })).toBeVisible()
   await expect(page.locator("code").filter({ hasText: "realtime?model=codex%2Fgpt-realtime-mini" })).toBeVisible()
+  await expect(page.getByText("Uses a separate limit from Codex. Remaining allowance is not available here.")).toBeVisible()
+  await expect(page.getByText("Multiple calls per account, subject to upstream limits.")).toBeVisible()
+  await picker.click()
+  await page.getByRole("option", { name: "GPT Live 1.1 Codex", exact: true }).click()
+  await expect(picker).toContainText("GPT Live 1.1 Codex")
+  await expect(page.getByText("Uses your Codex usage limits.")).toBeVisible()
+  await expect(page.getByText("One active Codex Live call per account.")).toBeVisible()
+  await expect(page.getByText(/Direct WebSocket audio and WebRTC data channels are not supported/)).toBeVisible()
+  const server = page.getByLabel("call.mjs example")
+  await expect(server).toContainText("codex/gpt-live-1.1-codex")
+  await expect(server).toContainText("delegate_task")
+  await expect(server).toContainText("gpt-4o-mini-transcribe")
+  await expect(page.getByText("codex/gpt-live-1.1-codex", { exact: true })).toBeVisible()
+  await expect(page.getByText("WS /realtime?model=codex%2Fgpt-realtime-mini")).toHaveCount(0)
+  await expect(page.getByText("GET /audio/voices?language=en-US", { exact: true })).toBeVisible()
+  await expect(page.getByText("GET · PATCH account voice", { exact: true })).toBeVisible()
+  await page.getByText("View delegation example · JavaScript").click()
+  const delegate = page.getByLabel("delegate.mjs example")
+  await expect(delegate).toContainText("response.done")
+  await expect(delegate).toContainText("function_call_output")
+  await expect(delegate).toContainText("response.create")
+  await expect(delegate).toContainText("input_text")
+  await expect(delegate).not.toContainText("response.function_call_arguments.done")
   await page.getByText("View client example · TypeScript").click()
-  await expect(page.locator("details pre")).toBeVisible()
+  await expect(page.getByLabel("connect.ts example")).toBeVisible()
+  await picker.click()
+  await page.getByRole("option", { name: "GPT Realtime Mini", exact: true }).click()
+  await expect(page.getByText("Multiple calls per account, subject to upstream limits.")).toBeVisible()
+  await expect(page.getByText("One active Codex Live call per account.")).toHaveCount(0)
+  await expect(server).toContainText("codex/gpt-realtime-mini")
+  await expect(server).not.toContainText("delegate_task")
+  await expect(page.getByText("View delegation example · JavaScript")).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })

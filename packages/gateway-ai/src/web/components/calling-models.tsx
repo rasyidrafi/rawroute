@@ -12,7 +12,7 @@ import type { Model, Provider, ProviderApiKey } from "../../contracts/domain"
 type CallingModel = { id: string; model: string; name: string; kind: "live" | "screen" | "realtime" | "speech" | "transcription"; status: "verified" | "unverified" | "unavailable"; reason: string }
 export type CallingProviderData = { provider: Provider; apiKeys: ProviderApiKey[]; models: (Model & { removalBlockers?: string[] })[]; realtimeModels?: CallingModel[] }
 
-const services: Record<CallingModel["kind"], string> = { live: "Codex Live", screen: "Skydive", realtime: "Realtime", transcription: "Dictation", speech: "Speech" }
+const services: Record<CallingModel["kind"], string> = { live: "Realtime Voice", screen: "Skydive", realtime: "Realtime Voice", transcription: "Dictation", speech: "Speech" }
 
 export function CallingModels({ data, refresh }: { data: CallingProviderData; refresh: () => void }) {
   const { apiPost } = useDashboardApi()

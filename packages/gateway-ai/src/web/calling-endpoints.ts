@@ -1,4 +1,6 @@
-export function callingEndpoints(service: "live" | "realtime" | "skydive" | "dictation" | "speech", model: string) {
+import { liveModel } from "../contracts/catalog"
+
+export function callingEndpoints(service: "realtime" | "skydive" | "dictation" | "speech", model: string) {
   const path = service === "dictation" ? "/audio/transcriptions" : service === "speech" ? "/audio/speech" : "/realtime/calls"
   const endpoints = [{ method: "POST", path }]
   if (service === "skydive") endpoints.push({ method: "POST", path: "/realtime/client_secrets" })
@@ -8,8 +10,9 @@ export function callingEndpoints(service: "live" | "realtime" | "skydive" | "dic
     { method: "GET", path: "/realtime/capabilities" },
   )
   if (service === "dictation") endpoints.push({ method: "WS", path: "/realtime?intent=transcription" })
-  if (service === "realtime") endpoints.push({ method: "WS", path: `/realtime?model=${encodeURIComponent(model)}` })
-  if (service === "live") endpoints.push({ method: "GET", path: "/audio/voices?language=en-US" })
+  const live = service === "realtime" && model.replace(/^codex\//, "") === liveModel
+  if (service === "realtime" && !live) endpoints.push({ method: "WS", path: `/realtime?model=${encodeURIComponent(model)}` })
+  if (live) endpoints.push({ method: "GET", path: "/audio/voices?language=en-US" })
   endpoints.push({ method: "GET", path: "/models" })
   return endpoints
 }

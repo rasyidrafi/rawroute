@@ -1,4 +1,4 @@
-import { liveTranscriptionModel } from "../../contracts/catalog"
+import { isStandardRealtimeModel, liveTranscriptionModel } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { codexLiveHeaders } from "./upstream"
 
@@ -10,7 +10,7 @@ export function createStandardRealtimeAdapter(deps: Dependencies = defaults) {
   return async (account: ProviderApiKey, model: string, signal: AbortSignal, onSocket?: (socket: WebSocket) => void): Promise<WebSocket> => {
     if (signal.aborted) throw new Error("Realtime connection cancelled.")
     const transcription = model === liveTranscriptionModel
-    if (!transcription && (typeof model !== "string" || !/^gpt-realtime(?:-[a-z0-9.]+)*$/.test(model) || model.length > 128)) throw new Error("Invalid realtime model.")
+    if (!transcription && !isStandardRealtimeModel(model)) throw new Error("Invalid realtime model.")
     if (!account.accountId) throw new Error("Codex account is unavailable.")
     const headers = await deps.headers(account, account.accountId)
     if (signal.aborted) throw new Error("Realtime connection cancelled.")

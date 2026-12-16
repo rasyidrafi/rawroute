@@ -31,12 +31,32 @@ test("requires the Live delegation tool and validates optional OpenAI settings",
     }],
   })).toBe(true)
   for (const overrides of [
-    { model: "wrong" }, { output_modalities: ["text"] }, { delegation: { type: "client" } }, { initial_items: [] },
+    { model: "../invalid" }, { output_modalities: ["text"] }, { delegation: { type: "client" } }, { initial_items: [] },
     { audio: { input: { transcription: { model: "other" } } } },
     { tool_choice: "none" }, { tools: [] }, { tools: [liveDelegationTool, liveDelegationTool] },
     { tools: [{ ...liveDelegationTool, name: "other" }] },
     { tools: [{ ...liveDelegationTool, parameters: { ...liveDelegationTool.parameters, additionalProperties: true } }] },
   ]) expect(validRealtimeSession({ ...session, ...overrides })).toBe(false)
+})
+
+test("standard realtime sessions pass through the OpenAI session shape by model ID", () => {
+  expect(validRealtimeSession({
+    type: "realtime", model: "gpt-realtime-9.9", instructions: "hi", turn_detection: { type: "server_vad" },
+    temperature: 0.8, tools: [{ type: "mcp", server_label: "x" }],
+  })).toBe(true)
+  expect(validRealtimeSession({ type: "realtime", model: "codex/gpt-realtime-2.1-mini", output_modalities: ["text", "audio"] })).toBe(true)
+  expect(validRealtimeSession({ type: "realtime", model: "gpt-4o-realtime-preview" })).toBe(true)
+  expect(validRealtimeSession({ type: "realtime", model: "gpt-realtime", tools: "nope" })).toBe(false)
+  expect(validRealtimeSession({ type: "realtime", model: "gpt-realtime", tools: ["nope"] })).toBe(false)
+  expect(validRealtimeSession({ type: "realtime", model: "../invalid" })).toBe(false)
+  expect(validRealtimeSession({ type: "realtime", model: "a".repeat(129) })).toBe(false)
+})
+
+test("reads raw SDP calls by ?model= without an issued session", async () => {
+  const request = new Request("http://local/v1/realtime/calls?model=gpt-realtime-2.1-mini", { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
+  expect(await readRealtimeInput(request)).toEqual({ sdp: "offer", session: { type: "realtime", model: "gpt-realtime-2.1-mini" } })
+  const noModel = new Request("http://local/v1/realtime/calls", { method: "POST", headers: { "content-type": "application/sdp" }, body: "offer" })
+  expect(await readRealtimeInput(noModel)).toBeUndefined()
 })
 
 test("reads OpenAI SDK multipart parts with empty filenames and a JSON charset", async () => {

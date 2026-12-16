@@ -13,11 +13,11 @@ describe("standard realtime", () => {
     let sent: Record<string, string> = {}
     const open = createStandardRealtimeAdapter({ headers, socket: (address, values) => { url = address; sent = values; return socket as unknown as WebSocket } })
     const controller = new AbortController()
-    const result = open(account, "gpt-realtime-2.1", controller.signal)
+    const result = open(account, "gpt-4o-realtime-preview", controller.signal)
     await Promise.resolve()
     socket.dispatchEvent(new Event("open"))
     expect(await result).toBe(socket as unknown as WebSocket)
-    expect(url).toBe("wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1")
+    expect(url).toBe("wss://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview")
     expect(sent).toEqual({ authorization: "Bearer secret", "chatgpt-account-id": "account", originator: "Codex Desktop" })
     controller.abort()
     expect(socket.closed).toBe(true)

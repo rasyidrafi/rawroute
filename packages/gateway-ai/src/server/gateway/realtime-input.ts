@@ -1,6 +1,6 @@
 import { boundedBody } from "../realtime-body"
 import { isDeepStrictEqual } from "node:util"
-import { liveDelegationTool, liveInputTranscriptionModel, liveModel, realtimeModels, standardRealtimeModels } from "../../contracts/catalog"
+import { isStandardRealtimeModel, liveDelegationTool, liveInputTranscriptionModel, liveModel, realtimeModels } from "../../contracts/catalog"
 
 export type RealtimeSession = Record<string, unknown> & { type: "realtime"; model: string; instructions?: string }
 // Provider schemas may be nested, but deeply recursive input must fail before
@@ -15,9 +15,14 @@ export function validRealtimeSession(value: unknown): value is RealtimeSession {
   const session = value as Record<string, unknown>
   if (session.type !== "realtime" || typeof session.model !== "string" || !safeDepth(session) || Buffer.byteLength(JSON.stringify(value)) > 32_000) return false
   const model = session.model.replace(/^codex\//, "")
-  if (!realtimeModels.includes(model)) return false
-  const keys = ["type", "model", "instructions"]
+  if (!realtimeModels.includes(model) && !isStandardRealtimeModel(model)) return false
   if (session.instructions !== undefined && typeof session.instructions !== "string") return false
+  // Standard Realtime sessions pass through with the OpenAI session shape;
+  // only the fixed Live and Skydive sessions are restricted to known keys.
+  if (isStandardRealtimeModel(model)) {
+    return session.tools === undefined || (Array.isArray(session.tools) && session.tools.every(tool => record(tool)))
+  }
+  const keys = ["type", "model", "instructions"]
   if (model === liveModel) {
     keys.push("output_modalities", "audio", "tools", "tool_choice")
     const audio = record(session.audio)
@@ -29,10 +34,6 @@ export function validRealtimeSession(value: unknown): value is RealtimeSession {
           isDeepStrictEqual(audio, { input, output: { voice } })))) return false
     if ((session.tool_choice !== undefined && session.tool_choice !== "auto") || invalidLiveTools(session)) return false
     if (session.output_modalities !== undefined && !isDeepStrictEqual(session.output_modalities, ["audio"])) return false
-  }
-  if (standardRealtimeModels.includes(model)) {
-    keys.push("audio", "output_modalities", "max_output_tokens", "tools", "tool_choice", "reasoning", "include", "truncation")
-    if (session.tools !== undefined && (!Array.isArray(session.tools) || !session.tools.every(tool => tool?.type === "function"))) return false
   }
   if (model === "skydive") {
     keys.push("prompt", "platform", "reasoning_effort", "drawing")
@@ -104,10 +105,14 @@ export async function readRealtimeInput(request: Request, issued?: Record<string
   const type = request.headers.get("content-type") || ""
   const body = await boundedBody(request, 300_000)
   if (!body) return
-  if (issued && /^application\/sdp(?:;|$)/i.test(type)) {
+  if (/^application\/sdp(?:;|$)/i.test(type)) {
     const form = new FormData()
     form.set("sdp", body.toString())
-    return parseRealtimeInput(form, issued)
+    if (issued) return parseRealtimeInput(form, issued)
+    // Standard server-side WebRTC calls carry only the SDP and ?model=.
+    const model = new URL(request.url).searchParams.get("model")
+    if (!model) return
+    return parseRealtimeInput(form, { type: "realtime", model })
   }
   if (!/^multipart\/form-data;/i.test(type)) return
   const form = await new Response(body, { headers: { "content-type": type } }).formData()

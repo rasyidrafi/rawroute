@@ -12,7 +12,6 @@ test("public key usage detail is one canonical browser route outside protected d
 })
 
 test.each([
-  ["callingLive", "live"],
   ["callingRealtime", "realtime"],
   ["callingSkydive", "skydive"],
   ["callingDictation", "dictation"],
@@ -33,4 +32,9 @@ test.each([
   const activeItems = aiApp.navigation.flatMap(group => group.items)
     .filter(item => isNavigationItemActive(path, item, [aiApp]))
   expect(activeItems.map(item => item.href)).toEqual([aiPagePaths.realtime])
+})
+
+test("Codex Live is part of the realtime guide rather than a separate route", () => {
+  expect(dashboardPageForPath("/dashboard/ai/realtime/live")).toBeUndefined()
+  expect(isPagePath("/dashboard/ai/realtime/live")).toBe(false)
 })

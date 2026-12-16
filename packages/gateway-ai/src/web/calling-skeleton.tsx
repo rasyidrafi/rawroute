@@ -1,5 +1,5 @@
 import { callingEndpoints } from "./calling-endpoints"
-import { ArrowLeftIcon, AudioLinesIcon, BookOpenIcon, BoxesIcon, ChevronRightIcon, Code2Icon, MicIcon, MonitorIcon, PhoneIcon, Settings2Icon, Volume2Icon } from "lucide-react"
+import { ArrowLeftIcon, AudioLinesIcon, BookOpenIcon, BoxesIcon, ChevronRightIcon, Code2Icon, MicIcon, MonitorIcon, Settings2Icon, Volume2Icon } from "lucide-react"
 import { LoadingCard, LoadingTable } from "@rawroute/ui/loading-layout"
 import { Skeleton } from "@rawroute/ui/skeleton"
 import { builtInCodexModels } from "../contracts/catalog"
@@ -32,8 +32,7 @@ export function CallingSkeleton() {
 }
 
 const callingGuides = {
-  "calling-live": { service: "live", title: "Codex Live", icon: PhoneIcon, connection: "Connect the microphone and speaker", optional: "Handle delegated tasks", finish: "End the call" },
-  "calling-realtime": { service: "realtime", title: "Realtime", icon: AudioLinesIcon, connection: "Connect the microphone and speaker", optional: "Add function tools", finish: "End the call" },
+  "calling-realtime": { service: "realtime", title: "Realtime Voice", icon: AudioLinesIcon, connection: "Connect the microphone and speaker", optional: "Add function tools", finish: "End the call" },
   "calling-skydive": { service: "skydive", title: "Skydive", icon: MonitorIcon, connection: "Share a screen", optional: "Handle annotations and actions", finish: "End the screen share" },
   "calling-dictation": { service: "dictation", title: "Dictation", icon: MicIcon, request: "Upload a recording", snippet: "Transcribe audio", finish: "Use the transcript" },
   "calling-speech": { service: "speech", title: "Speech", icon: Volume2Icon, request: "Generate an MP3", snippet: "Create speech", finish: "Play the result" },
@@ -71,7 +70,7 @@ function CallSetupSkeleton({ guide }: { guide: CallGuide }) {
       {guide.service === "skydive" ? <>
         <GuideSnippet title="Create a client secret" rows={14} />
         <Skeleton className="h-4 w-xl max-w-full" />
-      </> : <GuideSnippet title="call.mjs" language="JavaScript" rows={guide.service === "live" ? 65 : 43} />}
+      </> : <GuideSnippet title="call.mjs" language="JavaScript" rows={43} />}
     </li>
     <li className="min-w-0 space-y-2">
       <h2 className="font-medium">{guide.connection}</h2>
@@ -79,12 +78,8 @@ function CallSetupSkeleton({ guide }: { guide: CallGuide }) {
       <div className="text-sm font-medium">View client example · TypeScript</div>
     </li>
     <li className="min-w-0 space-y-2">
-      <h2 className="font-medium">{guide.optional} {guide.service !== "live" && <span className="ml-1 text-xs font-normal text-muted-foreground">Optional</span>}</h2>
+      <h2 className="font-medium">{guide.optional} <span className="ml-1 text-xs font-normal text-muted-foreground">Optional</span></h2>
       <Skeleton className="h-4 w-xl max-w-full" />
-      {guide.service === "live" && <>
-        <div className="text-sm font-medium">View delegation example · JavaScript</div>
-        <Skeleton className="h-4 w-xl max-w-full" />
-      </>}
     </li>
   </>
 }
@@ -98,6 +93,12 @@ export function CallingGuideSkeleton({ variant }: { variant: CallingGuideVariant
       <span className="flex size-12 shrink-0 items-center justify-center rounded-lg border bg-muted/30"><Icon className="size-6" /></span>
       <div className="min-w-0 space-y-1"><h1 className="text-2xl font-semibold tracking-tight">Set up {guide.title}</h1><Skeleton className="h-4 w-96 max-w-full" /></div>
     </div>}>
+      {variant === "calling-realtime" && <div className="mb-6 grid gap-4 rounded-lg border bg-muted/20 p-4 sm:grid-cols-[minmax(0,14rem)_1fr]">
+        <div className="space-y-1"><div className="text-sm font-medium">Model</div><Skeleton className="h-9 w-full" /></div>
+        <div className="grid gap-3 text-sm sm:grid-cols-2">
+          {["Usage limit", "Concurrent calls"].map(label => <div key={label} className="space-y-1"><div className="font-medium">{label}</div><Skeleton className="h-4 w-full" /></div>)}
+        </div>
+      </div>}
       <ol className="min-w-0 list-decimal space-y-6 pl-6 marker:font-medium">
         <li className="min-w-0 space-y-2">
           <h2 className="font-medium">Get a workspace key</h2>
@@ -118,14 +119,12 @@ export function CallingGuideSkeleton({ variant }: { variant: CallingGuideVariant
       </ol>
     </LoadingCard>
     <LoadingCard title={<><Settings2Icon className="size-5" />{"connection" in guide ? "Session settings" : "Request options"}</>} description={<Skeleton className="h-4 w-xl max-w-full" />}>
-      {variant === "calling-realtime" && <div className="space-y-1"><div className="text-sm font-medium">Model</div><Skeleton className="h-9 w-52 max-w-full" /></div>}
       {variant === "calling-dictation" && <GuideField label="Live model ID" />}
       <GuideField label={variant === "calling-dictation" ? "File model ID" : "Gateway model ID"} />
       <GuideField label="Base URL" />
     </LoadingCard>
     <LoadingCard title={<><Code2Icon className="size-5" />API endpoints</>}>
       {callingEndpoints(guide.service, "codex/gpt-realtime").map(({ path }) => <GuideField key={path} />)}
-      {variant === "calling-live" && <><p className="text-xs text-muted-foreground">Account voice settings require a workspace dashboard session.</p><GuideField label="GET · PATCH account voice" /></>}
     </LoadingCard>
   </>
 }

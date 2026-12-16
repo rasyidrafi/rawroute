@@ -42,7 +42,6 @@ export const aiViews = {
   usageLimits: <UsageLimitsView />,
   budgets: <BudgetsView />,
   realtime: <RealtimeView />,
-  callingLive: <CallingGuide service="live" />,
   callingRealtime: <CallingGuide service="realtime" />,
   callingSkydive: <CallingGuide service="skydive" />,
   callingDictation: <CallingGuide service="dictation" />,

@@ -2,7 +2,7 @@ import { observeRealtime, realtimeCandidates, watchRealtimeHandshake } from "../
 import { authenticateRealtime, type RealtimePrincipal } from "./realtime-auth"
 import { createSkydiveCall, SkydiveError } from "../codex/skydive"
 import { openStandardRealtime } from "../codex/standard-realtime"
-import { liveModel, liveTranscriptionModel, standardRealtimeModels } from "../../contracts/catalog"
+import { isStandardRealtimeModel, liveModel, liveTranscriptionModel } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { assertUnlimitedModelsAllowed, BudgetModelExcludedError } from "../analytics"
 import { CodexLiveError, createCodexLiveCall } from "../codex/realtime"
@@ -14,6 +14,8 @@ import { createRealtimeSessions } from "./realtime-sessions"
 import { LiveToolsError, liveToolsFailure, offersDataChannel, readRealtimeInput, type RealtimeSession } from "./realtime-input"
 
 const SESSION_TTL_MS = 60_000
+// A normal WebRTC client uses its data channel without claiming a sideband.
+const WEBRTC_SESSION_TTL_MS = 60 * 60_000
 type TranscriptionSession = Record<string, unknown> & { type: "transcription"; model: typeof liveTranscriptionModel; instructions?: never }
 type Connect = () => Promise<WebSocket | undefined>
 type Transport = { sdp: string; connect: Connect; terminate: () => Promise<boolean> }
@@ -30,7 +32,7 @@ async function prepareTransport(account: ProviderApiKey, input: RealtimeSession 
   const instructions = input.instructions ?? ""
   if (model !== "skydive" && sdp) {
     const call = await createLiveCall(account, sdp, instructions, signal, input)
-    if (standardRealtimeModels.includes(model) && offersDataChannel(sdp)) {
+    if (isStandardRealtimeModel(model) && offersDataChannel(sdp)) {
       return { ...call, connect: async () => undefined }
     }
     return call
@@ -99,6 +101,8 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       const owner = auth.workspace
       const candidates = realtimeCandidates(resolved.upstream.apiKeys, model)
       if (!candidates.length) return failure(503, "No enabled Codex accounts are available.")
+      // Only standard Realtime supports concurrent calls per account here.
+      const locked = !isStandardRealtimeModel(model)
       const id = crypto.randomUUID()
       let pending = true
       let closed = false
@@ -160,12 +164,16 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       // Body streaming and policy resolution may outlive the issuing key.
       const current = await authenticateRealtime(request)
       if (current?.owner !== principal.owner) return failure(401, "Realtime credential revoked.")
-      let account = calls.selectAccount(auth.workspace.id, candidates)
+      let account = locked ? calls.selectAccount(auth.workspace.id, candidates) : calls.pickAccount(auth.workspace.id, candidates)
       if (!account) return failure(409, "All Codex accounts are busy with realtime calls.")
       if (!principal.consume()) return failure(401, "Expired or consumed realtime secret.")
-      if (!calls.reserve(id, principal.owner, auth.workspace.id, account.accountId!, {
-        id, model, accountName: account.name, apiKeyName: auth.apiKey.name, apiKeyId: auth.apiKey.id, startedAt: Date.now(), status: "connecting",
-      }, entry)) return failure(409, "All Codex accounts are busy with realtime calls.")
+      const info = {
+        id, model, accountName: account.name, apiKeyName: auth.apiKey.name, apiKeyId: auth.apiKey.id, startedAt: Date.now(), status: "connecting" as const,
+      }
+      const registered = locked
+        ? calls.reserve(id, principal.owner, auth.workspace.id, account.accountId!, info, entry)
+        : calls.track(id, principal.owner, auth.workspace.id, info, entry)
+      if (!registered) return failure(409, "All Codex accounts are busy with realtime calls.")
       retained = true
       onDrain = () => close()
       drainSignal.addEventListener("abort", onDrain, { once: true })
@@ -184,8 +192,11 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
           } catch (error) {
             const rejected = (error instanceof CodexLiveError && !error.terminate || error instanceof SkydiveError) && [403, 404, 429].includes(error.status)
             if (!rejected || controller.signal.aborted) throw error
-            const next = calls.selectAccount(auth.workspace.id, candidates.filter(candidate => !attempted.has(candidate.accountId!)))
-            if (!next || !calls.switchAccount(id, next.accountId!, next.name)) throw error
+            const pool = candidates.filter(candidate => !attempted.has(candidate.accountId!))
+            const next = locked ? calls.selectAccount(auth.workspace.id, pool) : calls.pickAccount(auth.workspace.id, pool)
+            if (!next) throw error
+            if (locked) { if (!calls.switchAccount(id, next.accountId!, next.name)) throw error }
+            else calls.setAccountName(id, next.name)
             account = next
           }
         }
@@ -200,7 +211,8 @@ async function reserve(request: Request, principal: RealtimePrincipal, input: Re
       if (controller.signal.aborted || request.signal.aborted) { close(); return failure(503, "Realtime call was interrupted.") }
       if (sdp) observeRealtime(account, model, true)
       calls.setStatus(id, "active")
-      entry.timer = setTimeout(() => close(), SESSION_TTL_MS)
+      const ttl = isStandardRealtimeModel(model) && offersDataChannel(sdp) ? WEBRTC_SESSION_TTL_MS : SESSION_TTL_MS
+      entry.timer = setTimeout(() => close(), ttl)
       entry.timer.unref()
       return { id, sdp: live.sdp }
     } catch (error) {
@@ -232,7 +244,7 @@ export async function claimRealtimeCall(request: Request): Promise<Response | Li
   } else if (query.has("model")) {
     const model = query.get("model")!.replace(/^codex\//, "")
     const issued = principal.session?.model
-    if (query.has("call_id") || (format !== null && format !== "openai") || !standardRealtimeModels.includes(model) ||
+    if (query.has("call_id") || (format !== null && format !== "openai") || !isStandardRealtimeModel(model) ||
       (issued !== undefined && (typeof issued !== "string" || issued.replace(/^codex\//, "") !== model))) return failure(400, "Invalid WebSocket model or session.")
     const config = { ...principal.session, type: "realtime" as const, model }
     if (Object.keys(config).length > 2) {

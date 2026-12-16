@@ -2,7 +2,7 @@ import { liveDelegationTool, liveInputTranscriptionModel, liveModel, standardRea
 import { realtimeHttp } from "./realtime-http"
 import { realtimeRelay } from "../realtime-relay"
 import { setAdditionalTransportsForTests } from "./realtime"
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, jest, test } from "bun:test"
 import { DEFAULT_WORKSPACE_ID } from "@rawroute/platform/contracts/workspace"
 import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { configurePlatformServer, createWorkspace, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
@@ -474,7 +474,7 @@ test("browser protocol selects only realtime and maps Live transcripts and deleg
   } finally { await Promise.all([server.stop(true), upstream.stop(true)]) }
 })
 
-test("Skydive and standard WS share account locks, scoped config and force stop", async () => {
+test("Skydive keeps its account lock while standard WS shares accounts", async () => {
   const screen = { type: "realtime", model: "codex/skydive", drawing: true, instructions: "view only" }
   const auth = await secret(screen)
   let options: Record<string, unknown> | undefined
@@ -492,12 +492,15 @@ test("Skydive and standard WS share account locks, scoped config and force stop"
   const call = await direct("codex/gpt-realtime-2.1")
   if (call instanceof Response) throw new Error("missing direct connection")
   expect(call.initial).toEqual({ type: "realtime", instructions: "hello" })
+  const live = await createRealtimeCall(request())
+  expect(live.status).toBe(201)
   expect((await createRealtimeCall(request())).status).toBe(409)
   expect(stopRealtimeCall(workspace.id, id)).toBe(true)
   expect(lease.signal.aborted).toBe(true)
   await tick()
   expect((await direct("gpt-realtime-2.1") as Response).status).toBe(401)
   call.close()
+  stopRealtimeCall(workspace.id, live.headers.get("location")!.split("/").pop()!)
   await tick()
   expect(listRealtimeCalls(workspace.id)).toEqual([])
 })
@@ -596,7 +599,7 @@ test("revoking an issuer during SDP upload blocks admission", async () => {
   expect(selected).toEqual([])
 })
 
-test("cancelled connecting standard socket retains its account until close", async () => {
+test("cancelled standard socket remains tracked until close without locking the account", async () => {
   const socket = Object.assign(new EventTarget(), { readyState: 0, close() { this.readyState = 2 } })
   setAdditionalTransportsForTests(undefined, async (_account, _model, signal, onSocket) => {
     onSocket!(socket as unknown as WebSocket)
@@ -611,11 +614,12 @@ test("cancelled connecting standard socket retains its account until close", asy
   await tick()
   expect(listRealtimeCalls(workspace.id)[0]?.status).toBe("stopping")
   expect((await createRealtimeCall(request())).status).toBe(201)
+  expect((await createRealtimeCall(request())).status).toBe(201)
   expect((await createRealtimeCall(request())).status).toBe(409)
   socket.readyState = WebSocket.CLOSED
   socket.dispatchEvent(new Event("close"))
   await tick()
-  expect((await createRealtimeCall(request())).status).toBe(201)
+  expect(listRealtimeCalls(workspace.id).some(call => call.model === "gpt-realtime")).toBe(false)
 })
 
 test("drain holds admission during pre-socket credential preparation", async () => {
@@ -779,4 +783,61 @@ test("live dictation relays partial text before commit and final text after comm
       { type: transcript + ".delta", delta: "Halo" }, { type: transcript + ".completed", transcript: "Halo!" },
     ])
   } finally { await Promise.all([server.stop(true), upstream.stop(true)]) }
+})
+
+function standardRequest(model = "gpt-realtime-2.1-mini") {
+  const form = new FormData()
+  form.set("sdp", "offer")
+  form.set("session", JSON.stringify({ type: "realtime", model, instructions: "hi", turn_detection: { type: "server_vad" } }))
+  return new Request("http://local/v1/realtime/calls", { method: "POST", headers: { authorization: "Bearer voice-token" }, body: form })
+}
+
+test("standard realtime calls accept raw SDP by model and run concurrently per account", async () => {
+  const raw = await createRealtimeCall(new Request("http://local/v1/realtime/calls?model=gpt-realtime-2.1-mini", {
+    method: "POST", headers: { authorization: "Bearer voice-token", "content-type": "application/sdp" }, body: "offer",
+  }))
+  expect(raw.status).toBe(201)
+  expect(await raw.text()).toBe("answer")
+  // Standard sessions are not exclusive: more concurrent calls than accounts still start.
+  expect((await createRealtimeCall(standardRequest())).status).toBe(201)
+  expect((await createRealtimeCall(standardRequest())).status).toBe(201)
+  expect((await createRealtimeCall(standardRequest())).status).toBe(201)
+  for (const call of listRealtimeCalls(workspace.id)) stopRealtimeCall(workspace.id, call.id)
+  await tick()
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
+test("raw SDP for Codex Live without the fixed delegate_task tool is rejected", async () => {
+  const response = await createRealtimeCall(new Request(`http://local/v1/realtime/calls?model=${liveModel}`, {
+    method: "POST", headers: { authorization: "Bearer voice-token", "content-type": "application/sdp" }, body: "offer",
+  }))
+  expect(response.status).toBe(400)
+  expect(selected).toEqual([])
+})
+
+test("direct standard WebSocket accepts other realtime model IDs", async () => {
+  const call = await claimRealtimeCall(new Request("http://local/v1/realtime?model=gpt-4o-realtime-preview", { headers: { authorization: "Bearer voice-token" } }))
+  expect(call instanceof Response).toBe(false)
+  if (!(call instanceof Response)) call.close()
+  await tick()
+  expect(listRealtimeCalls(workspace.id)).toEqual([])
+})
+
+test("a standard WebRTC data-channel call survives the sideband claim timeout", async () => {
+  jest.useFakeTimers()
+  try {
+    const form = new FormData()
+    form.set("sdp", "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n")
+    form.set("session", JSON.stringify({ type: "realtime", model: "gpt-realtime" }))
+    const response = await createRealtimeCall(new Request("http://local/v1/realtime/calls", {
+      method: "POST", headers: { authorization: "Bearer voice-token" }, body: form,
+    }))
+    expect(response.status).toBe(201)
+    jest.advanceTimersByTime(61_000)
+    await Promise.resolve()
+    expect(listRealtimeCalls(workspace.id)).toHaveLength(1)
+    expect(terminateCount).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
 })

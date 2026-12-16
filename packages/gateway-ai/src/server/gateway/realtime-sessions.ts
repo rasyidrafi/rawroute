@@ -27,6 +27,26 @@ export function createRealtimeSessions<T extends Session>() {
       entries.set(id, { owner, workspaceId, accountId, info, value, claimed: false })
       return true
     },
+    /** Round-robin pick without exclusivity, for transports the upstream serves concurrently. */
+    pickAccount<C extends { accountId?: string }>(workspaceId: string, candidates: readonly C[]): C | undefined {
+      const unique = candidates.filter((candidate, index) => candidate.accountId && candidates.findIndex(other => other.accountId === candidate.accountId) === index)
+      if (!unique.length) return undefined
+      const previous = lastAccount.get(workspaceId)
+      const start = previous ? (unique.findIndex(candidate => candidate.accountId === previous) + 1) % unique.length : 0
+      const candidate = unique[start]!
+      lastAccount.set(workspaceId, candidate.accountId!)
+      return candidate
+    },
+    /** Register a call without holding the account, so concurrent calls can share it. */
+    track(id: string, owner: string, workspaceId: string, info: RealtimeCallInfo, value: T) {
+      if (entries.has(id)) return false
+      entries.set(id, { owner, workspaceId, accountId: "", info, value, claimed: false })
+      return true
+    },
+    setAccountName(id: string, accountName: string) {
+      const entry = entries.get(id)
+      if (entry) entry.info.accountName = accountName
+    },
     switchAccount(id: string, accountId: string, accountName: string) {
       const entry = entries.get(id)
       if (!entry || accounts.has(accountId)) return false

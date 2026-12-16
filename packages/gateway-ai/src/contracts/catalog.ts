@@ -89,6 +89,12 @@ export const liveDelegationTool = {
   },
 } as const
 export const standardRealtimeModels: readonly string[] = ["gpt-realtime", "gpt-realtime-mini", "gpt-realtime-1.5", "gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini"]
+/** Route other model IDs to OpenAI Realtime; the upstream validates availability. */
+export function isStandardRealtimeModel(model: string) {
+  const id = model.replace(/^codex\//, "")
+  return id.length <= 128 && /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(id) &&
+    ![liveModel, "skydive", liveTranscriptionModel, ...audioModels].includes(id)
+}
 export const realtimeModels: readonly string[] = [liveModel, ...standardRealtimeModels, "skydive"]
 export const liveTranscriptionModel = "gpt-live-transcribe"
 export const audioModels: readonly string[] = ["codex-transcribe", "codex-speech"]
@@ -101,7 +107,7 @@ export function isLiveTarget(provider: Pick<Provider, "prefix"> | undefined, mod
 
 // Voice is a transport capability, not a Responses discovery entry.
 export function liveProvider(providers: Provider[], models: Model[], model: string = liveModel) {
-  if (!builtInCodexModels.includes(model)) return
+  if (!builtInCodexModels.includes(model) && !isStandardRealtimeModel(model)) return
   const provider = providers.find(p => p.prefix === "codex" && p.enabled && p.enabledApiKeyCount > 0)
   if (!provider) return
   const configured = models.find(m => m.providerId === provider.id && modelGatewayId(m) === "codex/" + model)

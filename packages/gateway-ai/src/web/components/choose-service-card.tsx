@@ -1,11 +1,10 @@
-import { AudioLinesIcon, BookOpenIcon, ChevronRightIcon, MicIcon, MonitorIcon, PhoneIcon, Volume2Icon } from "lucide-react"
+import { AudioLinesIcon, BookOpenIcon, ChevronRightIcon, MicIcon, MonitorIcon, Volume2Icon } from "lucide-react"
 import { Link } from "react-router"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { aiPagePaths } from "../../contracts/pages"
 
 const services = [
-  { icon: PhoneIcon, title: "Codex Live", tagline: "Talk to a coding agent", href: aiPagePaths.callingLive },
-  { icon: AudioLinesIcon, title: "Realtime", tagline: "Build a voice bot with tools", href: aiPagePaths.callingRealtime },
+  { icon: AudioLinesIcon, title: "Realtime Voice", tagline: "Build voice apps with realtime models", href: aiPagePaths.callingRealtime },
   { icon: MonitorIcon, title: "Skydive", tagline: "Share a screen for guidance", href: aiPagePaths.callingSkydive },
   { icon: MicIcon, title: "Dictation", tagline: "Transcribe live audio or a recording", href: aiPagePaths.callingDictation },
   { icon: Volume2Icon, title: "Speech", tagline: "Read a message aloud", href: aiPagePaths.callingSpeech },

@@ -1,6 +1,6 @@
 import { observeRealtimeFailure } from "./realtime-access"
 import { boundedBody } from "../realtime-body"
-import { liveModel, standardRealtimeModels } from "../../contracts/catalog"
+import { isStandardRealtimeModel, liveModel } from "../../contracts/catalog"
 import type { ProviderApiKey } from "../../contracts/domain"
 import { CodexAccountUnavailableError, CodexLiveHangupError, codexLiveHeaders, fetchCodexAccount, hangupCodexLiveCall, prepareCodexAccount } from "./upstream"
 
@@ -45,7 +45,7 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
       return headers
     }
     const model = typeof session.model === "string" ? session.model.replace(/^codex\//, "") : liveModel
-    const standard = standardRealtimeModels.includes(model)
+    const standard = isStandardRealtimeModel(model)
     if (!standard && model !== liveModel) throw new CodexLiveError("Invalid realtime model.", 400)
     const createStandard = async () => {
       const headers = rememberHeaders(await dependencies.headers(prepared.account, accountId))

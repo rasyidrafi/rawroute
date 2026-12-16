@@ -44,7 +44,6 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
     "provider-key-detail": <ProviderApiKeyDetailSkeleton />,
     "budgets": <BudgetsSkeleton />,
     "realtime": <CallingSkeleton />,
-    "calling-live": <CallingGuideSkeleton variant="calling-live" />,
     "calling-realtime": <CallingGuideSkeleton variant="calling-realtime" />,
     "calling-skydive": <CallingGuideSkeleton variant="calling-skydive" />,
     "calling-dictation": <CallingGuideSkeleton variant="calling-dictation" />,

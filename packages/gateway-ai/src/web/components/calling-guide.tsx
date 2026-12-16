@@ -2,7 +2,7 @@ import { liveDelegationExample, voiceBrowserExample, voiceServerExample } from "
 import { callingEndpoints } from "../calling-endpoints"
 import { useState, type ReactNode } from "react"
 import { Link } from "react-router"
-import { ArrowLeftIcon, AudioLinesIcon, Code2Icon, MicIcon, MonitorIcon, PhoneIcon, Settings2Icon, Volume2Icon } from "lucide-react"
+import { ArrowLeftIcon, AudioLinesIcon, Code2Icon, MicIcon, MonitorIcon, Settings2Icon, Volume2Icon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { DashboardPage } from "@rawroute/ui/page-layout"
@@ -11,19 +11,19 @@ import { liveModel, liveTranscriptionModel, standardRealtimeModels } from "../..
 import { aiPagePaths } from "../../contracts/pages"
 import { IntegrationHeader, IntegrationCopyButton, IntegrationKeyLink, IntegrationSnippet, useIntegrationBaseUrl } from "./integrations/shared"
 
-const modelChoices = standardRealtimeModels.map(value => ({
-  value, label: value.replace("gpt-realtime", "GPT Realtime").replaceAll("-", " ").replace("mini", "Mini"),
-}))
+const modelChoices = [
+  { value: liveModel, label: "GPT Live 1.1 Codex" },
+  ...standardRealtimeModels.map(value => ({
+    value, label: value.replace("gpt-realtime", "GPT Realtime").replaceAll("-", " ").replace("mini", "Mini"),
+  })),
+]
+
+const liveSettings = "Put starting context in the instructions. Register exactly one function, delegate_task, with a single required string argument named task. Codex Live uses the voice saved on the Codex account."
 
 const services = {
-  live: {
-    icon: PhoneIcon, name: "Codex Live", model: liveModel, path: "/realtime/calls",
-    description: "Your app receives a task in plain language and chooses which agent or tools to run.",
-    settings: "Put starting context in the instructions. Register exactly one function, delegate_task, with a single required string argument named task. Codex Live uses the voice saved on the Codex account.",
-  },
   realtime: {
-    icon: AudioLinesIcon, name: "Realtime", model: "gpt-realtime", path: "/realtime/calls",
-    description: "Register functions in the session. The model selects a function and sends structured arguments to your app.",
+    icon: AudioLinesIcon, name: "Realtime Voice", model: "gpt-realtime", path: "/realtime/calls",
+    description: "Build voice conversations and connect tools with realtime models.",
     settings: "Choose a voice per session. Set audio formats, turn detection, function tools and output limits. Reasoning options depend on the model.",
   },
   skydive: {
@@ -44,7 +44,6 @@ const services = {
 }
 
 type Service = keyof typeof services
-type CallService = "live" | "realtime" | "skydive"
 
 const optionalSteps = {
   realtime: ["Add function tools", "Declare function schemas in the session. Validate incoming arguments, run approved tools and send a conversation.item.create event containing a function_call_output item with the matching call_id. Send response.create to continue the conversation."],
@@ -129,8 +128,7 @@ function SkydiveSteps({ model, base }: { model: string; base: string }) {
   </>
 }
 
-function VoiceSteps({ service, model, base }: { service: Exclude<CallService, "skydive">; model: string; base: string }) {
-  const live = service === "live"
+function VoiceSteps({ live, model, base }: { live: boolean; model: string; base: string }) {
   const [optionalTitle, optionalDescription] = optionalSteps.realtime
   return <>
     <Step title="Create a WebRTC call" description={<>Use Node.js 20 or later and install <code>ws</code> on your backend. From an authenticated app route, send the SDP offer and JSON session as multipart fields. RawRoute returns a <code>201</code> SDP answer and a <code>Location</code> with the call ID. Open the WebSocket sideband with the same key before returning the answer.</>}>
@@ -224,11 +222,12 @@ function AudioSteps({ service, base, model }: { service: "dictation" | "speech";
 
 function GuideEndpoints({ service, base, model }: { service: Service; base: string; model: string }) {
   const endpoints = callingEndpoints(service, model)
+  const live = service === "realtime" && model.replace(/^codex\//, "") === liveModel
   return <Card>
     <CardHeader><CardTitle variant="icon"><Code2Icon className="size-5" />API endpoints</CardTitle></CardHeader>
     <CardContent spacing="compact-stack">
       {endpoints.map(({ method, path }) => <CopyField key={path} label={`${method} ${path}`} value={`${method === "WS" ? base.replace(/^http/, "ws") : base}${path}`} />)}
-      {service === "live" && <div className="space-y-2">
+      {live && <div className="space-y-2">
         <p className="text-sm text-muted-foreground">Account voice settings require a workspace dashboard session.</p>
         <CopyField label="GET · PATCH account voice" value={`${new URL(base).origin}/api/admin/oauth-providers/{accountId}/voice`} />
       </div>}
@@ -241,33 +240,41 @@ export function CallingGuide({ service }: { service: Service }) {
   const base = useIntegrationBaseUrl()
   const [realtimeModel, setRealtimeModel] = useState(services.realtime.model)
   const model = `codex/${service === "realtime" ? realtimeModel : guide.model}`
+  const live = service === "realtime" && realtimeModel === liveModel
   const audio = service === "dictation" || service === "speech"
   return <DashboardPage spacing="normal">
     <div><Button variant="ghost" nativeButton={false} role="link" className="-ml-3" render={<Link to={aiPagePaths.realtime} />}><ArrowLeftIcon data-icon="inline-start" />Back to Voice &amp; Calling</Button></div>
     <Card>
       <IntegrationHeader guide={guide} />
       <CardContent>
+        {service === "realtime" && <div className="mb-6 grid gap-4 rounded-lg border bg-muted/20 p-4 sm:grid-cols-[minmax(0,14rem)_1fr]">
+          <div className="space-y-1">
+            <div className="text-sm font-medium" id="calling-guide-model">Model</div>
+            <Select items={modelChoices} value={realtimeModel} onValueChange={value => { if (value) setRealtimeModel(value) }}>
+              <SelectTrigger aria-labelledby="calling-guide-model"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectGroup>{modelChoices.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-3 text-sm sm:grid-cols-2" aria-live="polite">
+            <div><p className="font-medium">Usage limit</p><p className="text-muted-foreground">{live ? "Uses your Codex usage limits." : "Uses a separate limit from Codex. Remaining allowance is not available here."}</p></div>
+            <div><p className="font-medium">Concurrent calls</p><p className="text-muted-foreground">{live ? "One active Codex Live call per account." : "Multiple calls per account, subject to upstream limits."}</p></div>
+          </div>
+          {live && <p className="text-sm text-muted-foreground sm:col-span-2">Codex Live uses WebRTC audio with a WebSocket sideband. Direct WebSocket audio and WebRTC data channels are not supported for this model.</p>}
+        </div>}
         <ol className="min-w-0 list-decimal space-y-6 pl-6 marker:font-medium">
-          <Step title="Get a workspace key" description={<>Save an uncapped workspace key as <code>RAWROUTE_API_KEY</code> on your server. Keep it out of client code.</>}>
+          <Step title="Get a workspace key" description={<>Save a workspace key as <code>RAWROUTE_API_KEY</code> on your server. Keep it out of client code.</>}>
             <IntegrationKeyLink />
           </Step>
-          {audio ? <AudioSteps service={service} base={base} model={model} /> : service === "skydive" ? <SkydiveSteps base={base} model={model} /> : <VoiceSteps service={service} base={base} model={model} />}
+          {audio ? <AudioSteps service={service} base={base} model={model} /> : service === "skydive" ? <SkydiveSteps base={base} model={model} /> : <VoiceSteps live={live} base={base} model={model} />}
         </ol>
       </CardContent>
     </Card>
     <Card>
       <CardHeader>
         <CardTitle variant="icon"><Settings2Icon className="size-5" />{audio ? "Request options" : "Session settings"}</CardTitle>
-        <CardDescription>{guide.settings}</CardDescription>
+        <CardDescription>{live ? liveSettings : guide.settings}</CardDescription>
       </CardHeader>
       <CardContent spacing="compact-stack">
-        {service === "realtime" && <div className="space-y-1">
-          <div className="text-sm font-medium" id="calling-guide-model">Model</div>
-          <Select items={modelChoices} value={realtimeModel} onValueChange={value => { if (value) setRealtimeModel(value) }}>
-            <SelectTrigger aria-labelledby="calling-guide-model"><SelectValue /></SelectTrigger>
-            <SelectContent><SelectGroup>{modelChoices.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
-          </Select>
-        </div>}
         {service === "dictation" && <CopyField label="Live model ID" value={liveTranscriptionModel} />}
         <CopyField label={service === "dictation" ? "File model ID" : "Gateway model ID"} value={model} />
         <CopyField label="Base URL" value={base} />
