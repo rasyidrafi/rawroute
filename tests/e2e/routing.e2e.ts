@@ -95,6 +95,7 @@ async function seedProviderAndModel(page: Page) {
     const modelResponse = await page.request.post(`/api/admin/providers/${providerId}/models`, { headers: { "x-rawroute-workspace-id": "default" },  data: { model } })
     expect(modelResponse.ok()).toBe(true)
   }
+  return providerId
 }
 
 test("Model routing creates, deduplicates and deletes a single-model combo", async ({ page }) => {
@@ -373,9 +374,9 @@ test("Model routing keeps open and closed fallback cards stable when reordered i
 
 test("Model routing applies OpenAI Fast to a combo member", async ({ page }) => {
   await authenticate(page)
-  await seedProviderAndModel(page)
+  const providerId = await seedProviderAndModel(page)
   const headers={"x-rawroute-workspace-id":"default"}
-  const {models}=await (await page.request.get("/api/admin/model-editor",{headers})).json()
+  const {models}=await (await page.request.get(`/api/admin/providers/${providerId}`,{headers})).json()
   const model=models.find((m:{gatewayModelId:string})=>m.gatewayModelId==="alias-target/target-model")
   const longTier="custom-extended-service-tier-for-narrow-policy-fields"
   const rates={inputMicrosPerMillion:1,outputMicrosPerMillion:1,cacheReadMicrosPerMillion:0,cacheCreationMicrosPerMillion:0}

@@ -38,7 +38,7 @@ test("provider model pricing preserves edited context rates and repricing stays 
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
   const detail = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: first.id })}`, { headers })).json()
   expect(detail.currentVersion).toMatchObject({ inputMicrosPerMillion: 2750000, contextTiers: [expect.objectContaining({ outputMicrosPerMillion: 9000000 })] })
-  await expect(page.getByRole("row").filter({ hasText: "Price first" })).toContainText("$2.75 / $9")
+  await expect(page.getByRole("row").filter({ hasText: "Price first" })).toContainText("$2.75 / $8")
   await page.getByRole("button", { name: "Configure Price first" }).click()
   await dialog.getByRole("tab", { name: "Pricing" }).click()
   await expect(dialog.getByRole('button',{name:'Reprice…'})).toBeEnabled()

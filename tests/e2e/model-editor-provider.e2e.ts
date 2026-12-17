@@ -145,7 +145,7 @@ test("first link saves catalog rates and defaults unpublished rates to zero", as
   await expect(dialog.getByLabel("Standard Output")).toHaveValue("0")
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  const list = await (await page.request.get("/api/admin/model-editor", { headers })).json()
+  const list = await (await page.request.get(`/api/admin/providers/${providerId}`, { headers })).json()
   const partialModel = list.models.find((entry: { name: string }) => entry.name === "Partial")
   const detail = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: partialModel.id })}`, { headers })).json()
   expect(detail.model.catalogReference.id).toBe(partial.id)
@@ -154,7 +154,7 @@ test("first link saves catalog rates and defaults unpublished rates to zero", as
   await expect(dialog.getByLabel("Standard Output")).toHaveValue("2")
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  const models = await (await page.request.get("/api/admin/model-editor", { headers })).json()
+  const models = await (await page.request.get(`/api/admin/providers/${providerId}`, { headers })).json()
   const completeModel = models.models.find((entry: { name: string }) => entry.name === "Complete")
   const saved = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: completeModel.id })}`, { headers })).json()
   expect(saved.currentVersion.inputMicrosPerMillion).toBe(0)
@@ -363,7 +363,7 @@ test("automatic first-link pricing follows the selected reference, while edits s
   async function saved(name: string) {
     await dialog.getByRole("button", { name: "Save", exact: true }).click()
     await expect(dialog).toHaveCount(0)
-    const list = await (await page.request.get("/api/admin/model-editor", { headers })).json()
+    const list = await (await page.request.get(`/api/admin/providers/${providerId}`, { headers })).json()
     const model = list.models.find((item: { name: string }) => item.name === name)
     return (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId, modelId: model.id })}`, { headers })).json()
   }

@@ -125,7 +125,7 @@ for (const global of [false, true]) {
     const liveBox = (await live.boundingBox())!
     expect(searchBox.x).toBeGreaterThan(sourceBox.x + sourceBox.width)
     expect(liveBox.x).toBeGreaterThan(searchBox.x + searchBox.width)
-    expect(Math.abs(searchBox.y - sourceBox.y)).toBeLessThan(3)
+    await expect.poll(async () => Math.abs((await search.boundingBox())!.y - (await source.boundingBox())!.y)).toBeLessThan(3)
     await source.click()
     await page.getByRole("option", { name: "http", exact: true }).click()
     await expect(source.locator('[data-slot="select-value"]')).toHaveText("http")
