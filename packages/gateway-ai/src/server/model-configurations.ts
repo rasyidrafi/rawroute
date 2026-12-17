@@ -6,9 +6,9 @@ import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { cleanReasoningEffort, normalizeModelDefaultPayload } from "../contracts/combo-reasoning"
 import { isFixedCatalogModel, modelUnavailable } from "../contracts/catalog"
 import { protocolPaths, type Model } from "../contracts/domain"
-import type { ModelConfigurationPatch, ModelConfigurationTarget, ModelEditorIdentity, ReviewedModelConfiguration } from "../contracts/model-editor"
+import type { ModelConfigurationPatch, ModelEditorIdentity } from "../contracts/model-editor"
 import { configuredModelTiers, prepareRepricingTargets, stageSupersedingRepricingJobInMemory, stageSupersedingRepricingJobInTransaction, repricingCommitted, activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
-import { bumpRoutingRevision, commitMemoryModelConfigurations, invalidateRoutingCaches, memoryModelConfiguration, memoryModelRoutingReferences, memoryProviderConfiguration, modelInTransaction, modelRoutingReferencesInTransaction, prepareMemoryModelIdentity, providerInTransaction, sqliteUpsertModelInTransaction, stageModelConfiguration } from "./store"
+import { invalidateRoutingCaches, memoryModelConfiguration, memoryModelRoutingReferences, memoryProviderConfiguration, modelInTransaction, modelRoutingReferencesInTransaction, prepareMemoryModelIdentity, providerInTransaction, sqliteUpsertModelInTransaction, stageModelConfiguration } from "./store"
 import { gatewayModelId } from "./model-identifiers"
 import { memoryModelHasActiveShare, modelHasActiveShareInTransaction } from "./model-shares"
 
@@ -187,79 +187,4 @@ export async function saveModelEditor(providerId: string, modelId: string | unde
     stageAudit(transaction, audit)
     return model
   }, () => { invalidateRoutingCaches(); modelPricingCommitted(); if (job) repricingCommitted() })
-}
-
-/** Apply one reviewed patch to existing local model documents, atomically. */
-export async function saveModelConfigurations(targets: ModelConfigurationTarget[], input: ModelConfigurationPatch) {
-  const patch = normalizePatch(input)
-  return saveConfigurations(targets, targets?.map(() => patch))
-}
-
-export async function saveReviewedModelConfigurations(targets: ReviewedModelConfiguration[]) {
-  if (!Array.isArray(targets) || !targets.length) throw new Error("Select at least one model.")
-  const patches = targets.map(target => {
-    if (!object(target)) throw new Error("Model target is invalid.")
-    keys(target, ["providerId", "modelId", "expected", "patch"])
-    if (!object(target.expected)) throw new Error("Reviewed state is required.")
-    keys(target.expected, ["catalogReference", "pricingVersionId"])
-    const reference = target.expected.catalogReference
-    if (reference !== null) {
-      if (!object(reference)) throw new Error("Reviewed catalog reference is invalid.")
-      keys(reference, ["source", "id"])
-      if (!['models.dev', 'custom'].includes(reference.source as string) || typeof reference.id !== "string" || !reference.id) throw new Error("Reviewed catalog reference is invalid.")
-    }
-    if (target.expected.pricingVersionId !== null && (typeof target.expected.pricingVersionId !== "string" || !target.expected.pricingVersionId)) throw new Error("Reviewed pricing version is invalid.")
-    return normalizePatch(target.patch)
-  })
-  return saveConfigurations(targets.map(({ providerId, modelId }) => ({ providerId, modelId })), patches, targets.map(target => target.expected))
-}
-
-function checkReviewedState(model: Model, versionId: string | null, expected: ReviewedModelConfiguration["expected"]) {
-  const reference = model.catalogReference
-  if ((reference?.id ?? null) !== (expected.catalogReference?.id ?? null) || (reference?.source ?? null) !== (expected.catalogReference?.source ?? null) || versionId !== expected.pricingVersionId) throw new Error("Model changed since review. Review the selection again.")
-}
-
-async function saveConfigurations(targets: ModelConfigurationTarget[], patches: ModelConfigurationPatch[], expected?: ReviewedModelConfiguration["expected"][]) {
-  if (patches.some(patch => patch.protocolOverride !== undefined)) throw new Error("Edit upstream protocol on an individual model.")
-  const workspaceId = currentWorkspaceId()
-  if (!Array.isArray(targets) || !targets.length) throw new Error("Select at least one model.")
-  const seen = new Set<string>()
-  for (const target of targets) {
-    if (!object(target)) throw new Error("Model target is invalid.")
-    keys(target, ["providerId", "modelId"])
-    if (typeof target.providerId !== "string" || !target.providerId || typeof target.modelId !== "string" || !target.modelId || seen.has(target.modelId)) throw new Error("Model target is invalid or duplicated.")
-    seen.add(target.modelId)
-  }
-  const audit = { action: "config.update", resource: "model", result: "success", workspaceId } as const
-  if (isMemoryBackend()) {
-    const models: Model[] = []
-    for (const [index, target] of targets.entries()) {
-      const model = memoryModelConfiguration(target.providerId, target.modelId)
-      if (!model) throw new Error("Local model not found.")
-      if (expected) checkReviewedState(model, activeMemoryModelPricingId(model.id), expected[index])
-      models.push(applyPatch(model, patches[index]))
-    }
-    const versions = prepareMemoryModelPricing(models.flatMap((model, index) => patches[index].pricing ? [{ modelId: model.id, ...patches[index].pricing! }] : []))
-    commitMemoryModelConfigurations(models)
-    commitMemoryModelPricing(versions)
-    appendMemoryAudit(audit)
-    invalidateRoutingCaches()
-    modelPricingCommitted()
-    return models
-  }
-  return getSqliteDatabase().runTransaction(async transaction => {
-    const models = await Promise.all(targets.map(async (target, index) => {
-      const model = await modelInTransaction(transaction, target.providerId, target.modelId)
-      if (!model) throw new Error("Local model not found.")
-      if (expected) checkReviewedState(model, await activeModelPricingIdInTransaction(transaction, model.id), expected[index])
-      return applyPatch(model, patches[index])
-    }))
-    await Promise.all(models.map(async (next, index) => {
-      stageModelConfiguration(transaction, next)
-      if (patches[index].pricing) await saveChangedModelPricingInTransaction(transaction, { modelId: next.id, ...patches[index].pricing! })
-    }))
-    bumpRoutingRevision(transaction)
-    stageAudit(transaction, audit)
-    return models
-  }, () => { invalidateRoutingCaches(); modelPricingCommitted() })
 }

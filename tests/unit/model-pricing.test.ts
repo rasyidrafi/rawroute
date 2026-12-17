@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, jest, spyOn } from "bun:test"
+import { beforeEach, describe, expect, spyOn } from "bun:test"
 import { testsInWorkspace } from "../helpers/workspace-test"
 const test = testsInWorkspace("pricing-tests")
 
-import { createPricingGroup, deletePricingGroup, getModelOwnedPricingAt, getPricingAdminData, getPricingForModelAt, listModelPricingVersions, listPricingGroups, listPricingVersions, modelPricingCommitted, saveModelPricingVersion, saveModelPricingVersionInTransaction, savePricingVersion, syncModelPricingGroups, updatePricingGroup } from "../../packages/gateway-ai/src/server/model-pricing"
+import { getModelOwnedPricingAt, listModelPricingVersions, modelPricingCommitted, saveModelPricingVersion, saveModelPricingVersionInTransaction } from "../../packages/gateway-ai/src/server/model-pricing"
 import { closeLocalDatabase, getSqliteDatabase, LocalQuery } from "@rawroute/platform/server/database"
 import { getBudgetAdmission, getBudgetRows, getDashboardPayload, listUsageEvents, recordUsageEvent, repriceExactUsageEvent, resetAnalyticsForTests, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
-import { _resetMemoryBackend, createApiKey, deleteModel, upsertAlias, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
+import { _resetMemoryBackend, createApiKey, upsertAlias, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import type { Provider, UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
 import { getBudgetRequestState, recordGatewayUsage } from "../../packages/gateway-ai/src/server/analytics"
 
@@ -19,59 +19,19 @@ function provider(id: string): Partial<Provider> {
   return { id, name: id, prefix: id, baseUrl: "https://example.com/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true }
 }
 
-describe("model pricing catalog", () => {
-  test("reconciles the last natural member on rename and deletion without moving prices", async () => {
-    const owner = await upsertProvider(provider("cleanup"))
-    const renamed = await upsertModel(owner.id, { name: "old", gatewayModelId: "cleanup/old", upstreamModel: "old" })
-    const deleted = await upsertModel(owner.id, { name: "deleted", gatewayModelId: "cleanup/deleted", upstreamModel: "deleted" })
-    const original = await syncModelPricingGroups()
-    const oldGroup = original.find(group => group.memberModelIds.includes(renamed.id))!
-    const deletedGroup = original.find(group => group.memberModelIds.includes(deleted.id))!
-    const rates = { inputMicrosPerMillion: 10, outputMicrosPerMillion: 20, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
-    const owned = await saveModelPricingVersion({ modelId: renamed.id, rates, contextTiers: [], serviceTiers: [] })
-    const legacy = await savePricingVersion({ groupId: oldGroup.id, rates, contextTiers: [], mode: "new" })
-    await upsertModel(owner.id, { originalId: renamed.id, gatewayModelId: "cleanup/new" })
-    await deleteModel(owner.id, deleted.id)
-    const groups = await syncModelPricingGroups()
-    expect(groups.find(group => group.id === oldGroup.id)).toBeUndefined()
-    expect(groups.find(group => group.id === deletedGroup.id)).toBeUndefined()
-    expect(groups.filter(group => group.memberModelIds.includes(renamed.id))).toHaveLength(1)
-    expect(groups.flatMap(group => group.memberModelIds)).not.toContain(deleted.id)
-    expect((await listModelPricingVersions(renamed.id)).map(version => version.id)).toEqual([owned.id])
-    expect(await listPricingVersions(oldGroup.id)).toContainEqual(legacy.version)
-  })
-
-  test("retains explicit fixed additions, exclusions and labels without the natural key", async () => {
-    const owner = await upsertProvider(provider("manual"))
-    const natural = await upsertModel(owner.id, { name: "Natural", gatewayModelId: "manual/natural", upstreamModel: "natural" })
-    const added = await upsertModel(owner.id, { name: "Added", gatewayModelId: "manual/added", upstreamModel: "added" })
-    const groups = await syncModelPricingGroups()
-    const target = groups.find(group => group.memberModelIds.includes(natural.id))!
-    const source = groups.find(group => group.memberModelIds.includes(added.id))!
-    await updatePricingGroup(source.id, [])
-    await updatePricingGroup(target.id, [natural.id, added.id], undefined, "My organization")
-    await upsertModel(owner.id, { originalId: natural.id, gatewayModelId: "manual/renamed" })
-    const refreshed = await syncModelPricingGroups()
-    expect(refreshed.find(group => group.id === target.id)).toMatchObject({ name: "My organization", memberModelIds: [added.id], addedModelIds: [added.id] })
-    expect(refreshed.filter(group => group.memberModelIds.includes(natural.id))).toHaveLength(1)
-    expect(refreshed.filter(group => group.memberModelIds.includes(added.id))).toHaveLength(1)
-    await deleteModel(owner.id, added.id)
-    expect((await syncModelPricingGroups()).find(group => group.id === target.id)).toMatchObject({ name: "My organization", memberModelIds: [], addedModelIds: [] })
-  })
-  test("model schedules remain independent through rename and group reconciliation", async () => {
+describe("model pricing", () => {
+  test("model schedules remain independent through rename", async () => {
     const a = await upsertProvider(provider("owner-a"))
     const b = await upsertProvider(provider("owner-b"))
     const first = await upsertModel(a.id, { name: "First", gatewayModelId: "owner-a/shared", upstreamModel: "shared" })
     const second = await upsertModel(b.id, { name: "Second", gatewayModelId: "owner-b/shared", upstreamModel: "shared" })
     const rates = { inputMicrosPerMillion: 10, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
-    await syncModelPricingGroups()
     await saveModelPricingVersion({ modelId: first.id, rates, contextTiers: [], serviceTiers: [] })
     expect(await getModelOwnedPricingAt({ gatewayModelId: second.gatewayModelId })).toBeUndefined()
     expect(await getModelOwnedPricingAt({ gatewayModelId: "shared" })).toBeUndefined()
     expect(await getModelOwnedPricingAt({ gatewayModelId: first.gatewayModelId, providerModelId: "deleted-document" })).toBeUndefined()
     await saveModelPricingVersion({ modelId: second.id, rates: { ...rates, inputMicrosPerMillion: 20 }, contextTiers: [], serviceTiers: [] })
     await upsertModel(a.id, { originalId: first.id, gatewayModelId: "owner-a/renamed" })
-    await syncModelPricingGroups()
     expect((await getModelOwnedPricingAt({ gatewayModelId: "owner-a/renamed" }))?.inputMicrosPerMillion).toBe(10)
     expect((await getModelOwnedPricingAt({ gatewayModelId: "owner-a/renamed", providerModelId: second.id }))?.inputMicrosPerMillion).toBe(20)
     expect((await getModelOwnedPricingAt({ gatewayModelId: "renamed" }))?.modelId).toBe(first.id)
@@ -162,26 +122,22 @@ describe("model pricing catalog", () => {
   test("tier pricing works for any model and multiplier versions preserve previous rates", async () => {
     const upstream = await upsertProvider(provider("tier-editor"))
     const model = await upsertModel(upstream.id, { name: "Tier editor", gatewayModelId: "tier-editor/model", upstreamModel: "model" })
-    const group = (await syncModelPricingGroups()).find(entry => entry.memberModelIds.includes(model.id))!
     const rates = { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
-    const first = await savePricingVersion({ groupId: group.id, rates, contextTiers: [{ ...rates, id: "long", thresholdTokens: 100, inputMicrosPerMillion: 3_000_000 }], serviceTiers: [{ ...rates, serviceTier: "fast", source: "custom", multiplier: 6, contextTiers: [] }], mode: "new" })
-    expect(first.version.serviceTiers?.[0]).toMatchObject({ inputMicrosPerMillion: 6_000_000, contextTiers: [{ inputMicrosPerMillion: 18_000_000 }] })
-    const second = await savePricingVersion({ groupId: group.id, rates: { ...rates, inputMicrosPerMillion: 2_000_000 }, contextTiers: [], mode: "new" })
-    expect(second.version.serviceTiers?.[0]).toMatchObject({ source: "custom", multiplier: 6, inputMicrosPerMillion: 12_000_000 })
-    expect(first.version.inputMicrosPerMillion).toBe(1_000_000)
-    await saveModelPricingVersion({ modelId: model.id, rates: { ...rates, inputMicrosPerMillion: 2_000_000 }, contextTiers: [], serviceTiers: second.version.serviceTiers || [] })
+    const first = await saveModelPricingVersion({ modelId: model.id, rates, contextTiers: [{ ...rates, id: "long", thresholdTokens: 100, inputMicrosPerMillion: 3_000_000 }], serviceTiers: [{ ...rates, serviceTier: "fast", source: "custom", multiplier: 6, contextTiers: [] }] })
+    expect(first.serviceTiers?.[0]).toMatchObject({ inputMicrosPerMillion: 6_000_000, contextTiers: [{ inputMicrosPerMillion: 18_000_000 }] })
+    const second = await saveModelPricingVersion({ modelId: model.id, rates: { ...rates, inputMicrosPerMillion: 2_000_000 }, contextTiers: [], serviceTiers: first.serviceTiers || [] })
+    expect(second.serviceTiers?.[0]).toMatchObject({ source: "custom", multiplier: 6, inputMicrosPerMillion: 12_000_000 })
+    expect(first.inputMicrosPerMillion).toBe(1_000_000)
     const key = await createApiKey("Anthropic tier")
     const standard = await getBudgetRequestState(key.id, model.gatewayModelId, model.id, { max_tokens: 10 }, 100, "anthropic-messages")
     const fast = await getBudgetRequestState(key.id, model.gatewayModelId, model.id, { max_tokens: 10, speed: "fast" }, 100, "anthropic-messages")
     expect(fast.estimatedCostMicros).toBe(standard.estimatedCostMicros! * 6)
-    await expect(savePricingVersion({ groupId: group.id, rates, contextTiers: [], serviceTiers: [{ ...rates, serviceTier: "fast", multiplier: -1, contextTiers: [] }], mode: "new" })).rejects.toThrow("multiplier")
+    await expect(saveModelPricingVersion({ modelId: model.id, rates, contextTiers: [], serviceTiers: [{ ...rates, serviceTier: "fast", multiplier: -1, contextTiers: [] }] })).rejects.toThrow("multiplier")
   })
   test("reserves and settles requested tier rates when upstream reports Standard", async () => {
     const upstream = await upsertProvider(provider("tiers"))
     const model = await upsertModel(upstream.id, { id: "astra", name: "Astra", gatewayModelId: "tiers/astra", upstreamModel: "astra" })
-    const group = (await syncModelPricingGroups()).find(entry => entry.memberModelIds.includes(model.id))!
     const rates = { inputMicrosPerMillion: 10_000_000, outputMicrosPerMillion: 50_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
-    await savePricingVersion({ groupId: group.id, rates, contextTiers: [], serviceTiers: [{ serviceTier: "priority", ...rates, inputMicrosPerMillion: 20_000_000, outputMicrosPerMillion: 100_000_000, contextTiers: [] }], mode: "new" })
     await saveModelPricingVersion({ modelId: model.id, rates, contextTiers: [], serviceTiers: [{ serviceTier: "priority", ...rates, inputMicrosPerMillion: 20_000_000, outputMicrosPerMillion: 100_000_000, contextTiers: [] }] })
     const key = await createApiKey("Tier budgets")
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 100_000_000, enabled: true })
@@ -197,36 +153,12 @@ describe("model pricing catalog", () => {
     await repriceExactUsageEvent({ eventId: (await listUsageEvents()).at(-1)!.id, modelId: model.id, versionId: version.id })
     expect((await listUsageEvents()).at(-1)).toMatchObject({ requestedServiceTier: "priority", effectiveServiceTier: "default", pricingServiceTier: "priority", costMicros: 450000, pricingConfidence: "assumed" })
   })
-  test("repricing a group without a current version still queues historical repricing", async () => {
-    const entry = await upsertProvider(provider("cx"))
-    await upsertModel(entry.id, { id: "first", name: "First", gatewayModelId: "cx/first", upstreamModel: "first" })
-    const group = (await syncModelPricingGroups())[0]!
-    await expect(savePricingVersion({ groupId: group.id, mode: "replace", rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })).rejects.toThrow("no longer supported")
-  })
-  test("groups matching model names across provider prefixes", async () => {
-    const firstProvider = await upsertProvider(provider("cx"))
-    const secondProvider = await upsertProvider(provider("cxb"))
-    const first = await upsertModel(firstProvider.id, { id: "sol", name: "First label", gatewayModelId: "cx/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const second = await upsertModel(secondProvider.id, { id: "sol", name: "Second label", gatewayModelId: "cxb/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const nested = await upsertModel(firstProvider.id, { id: "poolside/laguna", name: "Laguna", gatewayModelId: "cx/poolside/laguna", upstreamModel: "laguna" })
-    const nestedSibling = await upsertModel(secondProvider.id, { id: "poolside/laguna", name: "Different label", gatewayModelId: "cxb/poolside/laguna", upstreamModel: "laguna" })
-    const deeper = await upsertModel(firstProvider.id, { id: "other/poolside/laguna", name: "Laguna", gatewayModelId: "cx/other/poolside/laguna", upstreamModel: "laguna" })
-    const groups = await syncModelPricingGroups()
-    const group = groups.find((entry) => entry.name === "First label")
-    const nestedGroup = groups.find((entry) => entry.name === "Laguna")
-    expect(group?.kind).toBe("fixed")
-    expect(group?.memberModelIds.sort()).toEqual([first.id, second.id].sort())
-    expect(nestedGroup?.memberModelIds.sort()).toEqual([nested.id, nestedSibling.id].sort())
-    expect(groups.find((entry) => entry.memberModelIds.includes(deeper.id))).toMatchObject({ name: "Laguna" })
-  })
 
-  test("groups usage aliases by pricing group and keeps unmapped models visible", async () => {
+  test("groups usage aliases by model label and keeps unmapped models visible", async () => {
     const firstProvider = await upsertProvider(provider("cx"))
     const secondProvider = await upsertProvider(provider("cxb"))
     const first = await upsertModel(firstProvider.id, { id: "shared", name: "First label", gatewayModelId: "cx/shared", upstreamModel: "shared" })
     const second = await upsertModel(secondProvider.id, { id: "shared", name: "Second label", gatewayModelId: "cxb/shared", upstreamModel: "shared" })
-    const group = (await syncModelPricingGroups()).find((entry) => entry.memberModelIds.includes(first.id))!
-    await updatePricingGroup(group.id, [first.id], undefined, "Shared pricing")
     await upsertAlias({ alias: "shared-alias", name: "Shared alias", targetModelId: first.gatewayModelId })
 
     const key = await createApiKey("Grouped models")
@@ -257,144 +189,17 @@ describe("model pricing catalog", () => {
 
     const payload = await getDashboardPayload({ preset: "all" })
     expect(payload.models).toEqual(expect.arrayContaining([
-      expect.objectContaining({ model: "Shared pricing", requests: 2, costMicros: 200 }),
+      expect.objectContaining({ model: "First label", requests: 2, costMicros: 200 }),
       expect.objectContaining({ model: second.name, requests: 1, costMicros: 50 }),
     ]))
     expect(payload.models.map((model) => model.model)).not.toContain(first.gatewayModelId)
     expect(payload.models.map((model) => model.model)).not.toContain("shared-alias")
-    expect(payload.keys[0].models).toEqual(expect.arrayContaining(["Shared pricing", second.name]))
-  })
-
-  test("does not rewrite unchanged fixed groups during synchronization", async () => {
-    jest.useFakeTimers()
-    jest.setSystemTime(new Date("2026-08-06T00:00:00.000Z"))
-    try {
-      const providerEntry = await upsertProvider(provider("cx"))
-      await upsertModel(providerEntry.id, { id: "stable", name: "Stable", gatewayModelId: "cx/stable", upstreamModel: "stable" })
-      const first = (await syncModelPricingGroups()).find((group) => group.name === "Stable")!
-      jest.advanceTimersByTime(60_000)
-      const second = (await syncModelPricingGroups()).find((group) => group.id === first.id)!
-      expect(second.updatedAt).toBe(first.updatedAt)
-    } finally {
-      jest.useRealTimers()
-    }
-  })
-
-  test("supports fixed-group exclusions and context-aware versions", async () => {
-    const providerEntry = await upsertProvider(provider("cx"))
-    const secondProvider = await upsertProvider(provider("cxb"))
-    const first = await upsertModel(providerEntry.id, { id: "first", name: "First", gatewayModelId: "cx/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const second = await upsertModel(secondProvider.id, { id: "second", name: "Second", gatewayModelId: "cxb/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const group = (await syncModelPricingGroups()).find((entry) => entry.name === "First")!
-    await updatePricingGroup(group.id, [first.id])
-    const result = await savePricingVersion({ groupId: group.id, mode: "new", rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 2_000_000, cacheReadMicrosPerMillion: 100_000, cacheCreationMicrosPerMillion: 200_000 }, contextTiers: [{ id: "long", thresholdTokens: 32_000, inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 4_000_000, cacheReadMicrosPerMillion: 200_000, cacheCreationMicrosPerMillion: 400_000 }] })
-    expect(result.version.contextTiers[0].thresholdTokens).toBe(32_000)
-    const data = await getPricingAdminData()
-    expect(data.ungroupedModels.map((model) => model.id)).toContain(second.id)
-    const pricing = await getPricingForModelAt({ gatewayModelId: first.gatewayModelId, providerModelId: first.id })
-    expect(pricing?.pricingVersionId).toBe(result.version.id)
-  })
-
-  test("allows deleting an empty fixed group but protects fixed groups with models", async () => {
-    const providerEntry = await upsertProvider(provider("cx"))
-    const model = await upsertModel(providerEntry.id, { id: "first", name: "First", gatewayModelId: "cx/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const group = (await syncModelPricingGroups()).find((entry) => entry.memberModelIds.includes(model.id))!
-
-    await expect(deletePricingGroup(group.id)).rejects.toThrow("Only empty fixed pricing groups can be deleted.")
-    await updatePricingGroup(group.id, [])
-    await expect(deletePricingGroup(group.id)).resolves.toBeUndefined()
-    expect((await listPricingGroups()).find((entry) => entry.id === group.id)).toBeUndefined()
-  })
-
-  test("keeps a manually added model in another fixed group after refresh", async () => {
-    const firstProvider = await upsertProvider(provider("cx"))
-    const secondProvider = await upsertProvider(provider("cxb"))
-    const first = await upsertModel(firstProvider.id, { id: "first", name: "First", gatewayModelId: "cx/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const second = await upsertModel(secondProvider.id, { id: "second", name: "Second", gatewayModelId: "cxb/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const other = await upsertModel(firstProvider.id, { id: "other", name: "Other", gatewayModelId: "cx/gpt-4.1", upstreamModel: "gpt-4.1" })
-    const groups = await syncModelPricingGroups()
-    const source = groups.find((group) => group.memberModelIds.includes(second.id))!
-    const target = groups.find((group) => group.memberModelIds.includes(other.id))!
-
-    await updatePricingGroup(source.id, [first.id])
-    expect((await getPricingAdminData()).ungroupedModels.map((model) => model.id)).toContain(second.id)
-    await updatePricingGroup(target.id, [other.id, second.id], undefined, "Shared models")
-    await syncModelPricingGroups()
-
-    const refreshed = await getPricingAdminData()
-    expect(refreshed.groups.find((group) => group.id === target.id)?.memberModelIds).toContain(second.id)
-    expect(refreshed.groups.find((group) => group.id === source.id)?.memberModelIds).not.toContain(second.id)
-    expect(refreshed.groups.find((group) => group.id === target.id)?.name).toBe("Shared models")
-  })
-
-  test("prunes empty fixed groups whose models all belong to other groups", async () => {
-    const providerEntry = await upsertProvider(provider("lcat"))
-    const dotted = await upsertModel(providerEntry.id, { id: "dotted", name: "LongCat 2.5", gatewayModelId: "lcat/longcat-2.5", upstreamModel: "LongCat-2.5" })
-    const dashed = await upsertModel(providerEntry.id, { id: "dashed", name: "LongCat 2.5", gatewayModelId: "lcat/longcat-2-5", upstreamModel: "longcat-2-5" })
-    const groups = await syncModelPricingGroups()
-    const kept = groups.find((group) => group.memberModelIds.includes(dotted.id))!
-    const zombie = groups.find((group) => group.memberModelIds.includes(dashed.id))!
-    await updatePricingGroup(zombie.id, [])
-    await updatePricingGroup(kept.id, [dotted.id, dashed.id])
-    expect((await syncModelPricingGroups()).find((group) => group.id === zombie.id)).toBeUndefined()
-    expect((await syncModelPricingGroups()).find((group) => group.id === kept.id)?.memberModelIds.sort()).toEqual([dotted.id, dashed.id].sort())
-    expect((await listPricingGroups()).find((group) => group.id === zombie.id)).toBeUndefined()
-    expect((await getPricingAdminData()).ungroupedModels.map((model) => model.id)).not.toContain(dashed.id)
-  })
-
-  test("does not keep an empty fixed group for models collected by a custom group", async () => {
-    const providerEntry = await upsertProvider(provider("cx"))
-    const model = await upsertModel(providerEntry.id, { id: "solo", name: "Solo", gatewayModelId: "cx/solo", upstreamModel: "solo" })
-    const fixed = (await syncModelPricingGroups()).find((group) => group.memberModelIds.includes(model.id))!
-    await updatePricingGroup(fixed.id, [])
-    const custom = await createPricingGroup("Collected", [model.id])
-    expect((await syncModelPricingGroups()).find((group) => group.id === fixed.id)).toBeUndefined()
-    await deletePricingGroup(custom.id)
-    expect((await syncModelPricingGroups()).find((group) => group.id === fixed.id)?.memberModelIds).toEqual([model.id])
-  })
-
-  test("keeps a configured empty fixed group when its models move to a custom group", async () => {
-    const providerEntry = await upsertProvider(provider("cx"))
-    const model = await upsertModel(providerEntry.id, { id: "solo", name: "Solo", gatewayModelId: "cx/solo", upstreamModel: "solo" })
-    const fixed = (await syncModelPricingGroups()).find((group) => group.memberModelIds.includes(model.id))!
-    await updatePricingGroup(fixed.id, [model.id], { id: "custom-solo", source: "custom" }, "Configured Solo")
-    await updatePricingGroup(fixed.id, [])
-    const custom = await createPricingGroup("Collected", [model.id])
-    const emptied = (await syncModelPricingGroups()).find((group) => group.id === fixed.id)
-    expect(emptied).toMatchObject({ name: "Configured Solo", canonicalModelId: "custom-solo", canonicalSource: "custom", memberModelIds: [] })
-    await deletePricingGroup(custom.id)
-    const restored = (await syncModelPricingGroups()).find((group) => group.id === fixed.id)
-    expect(restored).toMatchObject({ name: "Configured Solo", canonicalModelId: "custom-solo", canonicalSource: "custom", memberModelIds: [model.id] })
-    expect((await listPricingGroups()).find((group) => group.id === fixed.id)).toMatchObject({ name: "Configured Solo", canonicalModelId: "custom-solo" })
-  })
-
-  test("keeps an emptied fixed group while its excluded models stay ungrouped", async () => {
-    const providerEntry = await upsertProvider(provider("cx"))
-    const model = await upsertModel(providerEntry.id, { id: "solo", name: "Solo", gatewayModelId: "cx/solo", upstreamModel: "solo" })
-    const fixed = (await syncModelPricingGroups()).find((group) => group.memberModelIds.includes(model.id))!
-    await updatePricingGroup(fixed.id, [])
-    const refreshed = (await syncModelPricingGroups()).find((group) => group.id === fixed.id)!
-    expect(refreshed.memberModelIds).toEqual([])
-    expect(refreshed.excludedModelIds).toEqual([model.id])
-    expect((await getPricingAdminData()).ungroupedModels.map((entry) => entry.id)).toContain(model.id)
-  })
-
-  test("persists a custom canonical link without fetching the catalog", async () => {
-    const providerEntry = await upsertProvider(provider("cx"))
-    const model = await upsertModel(providerEntry.id, { id: "first", name: "First", gatewayModelId: "cx/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const group = (await syncModelPricingGroups()).find((entry) => entry.memberModelIds.includes(model.id))!
-    await updatePricingGroup(group.id, [model.id], { id: "vendor/gpt-5.6-sol", source: "custom" })
-    const saved = (await getPricingAdminData()).groups.find((entry) => entry.id === group.id)!
-    expect(saved.canonicalModelId).toBe("vendor/gpt-5.6-sol")
-    expect(saved.canonicalSource).toBe("custom")
-    expect(saved.canonicalModel).toBeNull()
+    expect(payload.keys[0].models).toEqual(expect.arrayContaining(["First label", second.name]))
   })
 
   test("replaces current pricing and reprices matching historical events", async () => {
     const providerEntry = await upsertProvider(provider("cx"))
     const model = await upsertModel(providerEntry.id, { id: "first", name: "First", gatewayModelId: "cx/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const group = (await syncModelPricingGroups()).find((entry) => entry.name === "First")!
-    await savePricingVersion({ groupId: group.id, mode: "new", rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })
     await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
     const completedAt = new Date(Date.now() - 3_600_000).toISOString()
     const key = await createApiKey("Historical")
@@ -417,8 +222,7 @@ describe("model pricing catalog", () => {
   test("repricing removes an inflated complete estimate without inventing exact cache pricing", async () => {
     const providerEntry = await upsertProvider(provider("cx"))
     const model = await upsertModel(providerEntry.id, { id: "astra", name: "Astra", gatewayModelId: "cx/gpt-6-astra", upstreamModel: "gpt-6-astra" })
-    const group = (await syncModelPricingGroups()).find((entry) => entry.name === "Astra")!
-    await savePricingVersion({ groupId: group.id, mode: "new", rates: { inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 50_000_000, cacheReadMicrosPerMillion: 1_000_000, cacheCreationMicrosPerMillion: 12_500_000 }, contextTiers: [] })
+    await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 50_000_000, cacheReadMicrosPerMillion: 1_000_000, cacheCreationMicrosPerMillion: 12_500_000 }, contextTiers: [], serviceTiers: [] })
     const completedAt = new Date().toISOString()
     const key = await createApiKey("Historical Astra")
     await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 1_000_000, enabled: true })
@@ -457,8 +261,7 @@ describe("model pricing catalog", () => {
   test("keeps requests without recorded usage unpriced during repricing", async () => {
     const providerEntry = await upsertProvider(provider("cx"))
     const model = await upsertModel(providerEntry.id, { id: "first", name: "First", gatewayModelId: "cx/gpt-5.6-sol", upstreamModel: "gpt-5.6-sol" })
-    const group = (await syncModelPricingGroups()).find((entry) => entry.name === "First")!
-    await savePricingVersion({ groupId: group.id, mode: "new", rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })
+    await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
     const completedAt = new Date(Date.now() - 3_600_000).toISOString()
     await recordUsageEvent({ id: "missing-usage", gatewayKeyId: "key", providerModelId: model.id, gatewayModelId: model.gatewayModelId, protocol: "openai-chat", startedAt: completedAt, completedAt, status: 200, durationMs: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, costMicros: 0, pricingConfidence: "unpriced", usageAvailable: false })
     const replacement = await saveModelPricingVersion({ modelId: model.id, serviceTiers: [], rates: { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })

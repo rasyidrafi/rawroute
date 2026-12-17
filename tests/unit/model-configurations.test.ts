@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect } from "bun:test"
-import { queryAudit } from "@rawroute/platform/server/audit"
 import { closeLocalDatabase, getDatabase } from "@rawroute/platform/server/database"
-import { runInWorkspace, runWithoutWorkspace } from "@rawroute/platform/server/workspace-context"
+import { runWithoutWorkspace } from "@rawroute/platform/server/workspace-context"
 
-import { saveModelConfigurations, saveModelEditor } from "../../packages/gateway-ai/src/server/model-configurations"
+import { saveModelEditor } from "../../packages/gateway-ai/src/server/model-configurations"
 import { resolveGatewayModel } from "../../packages/gateway-ai/src/server/gateway/model-resolution"
 import { createGatewayUsageEvent, getBudgetRequestState, getPricingForModel, resetAnalyticsForTests } from "../../packages/gateway-ai/src/server/analytics"
-import { getModelPricingGeneration, listModelPricingVersions, listPricingJobs } from "../../packages/gateway-ai/src/server/model-pricing"
+import { listModelPricingVersions, listPricingJobs } from "../../packages/gateway-ai/src/server/model-pricing"
 import { _resetMemoryBackend, listProviderModels, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { testsInWorkspace } from "../helpers/workspace-test"
 
@@ -74,15 +73,15 @@ for (const backend of ["memory", "sqlite"] as const) describe(`${backend} model 
     const provider = await upsertProvider({ name: "Owner", prefix: "owner", baseUrl: "https://example.com", protocol: "openai-chat", authType: "bearer" })
     const a = await upsertModel(provider.id, { name: "A", gatewayModelId: "owner/a", upstreamModel: "a" })
     const b = await upsertModel(provider.id, { name: "B", gatewayModelId: "owner/b", upstreamModel: "b" })
-    const targets = [a, b].map(model => ({ providerId: provider.id, modelId: model.id }))
     expect(await getPricingForModel(a.gatewayModelId, a.id)).toBeUndefined()
     const schedule = { ...pricing, rates: { ...rates, inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000 } }
-    await saveModelConfigurations(targets, { pricing: schedule })
+    await saveModelEditor(provider.id, a.id, {}, { pricing: schedule })
+    await saveModelEditor(provider.id, b.id, {}, { pricing: schedule })
     const state = () => getBudgetRequestState("key", a.gatewayModelId, a.id, { model: a.gatewayModelId, max_tokens: 10 }, 100)
     const before = await state()
     const usage = () => createGatewayUsageEvent({ gatewayKeyId: "key", providerModelId: a.id, gatewayModelId: a.gatewayModelId, protocol: "openai-chat", startedAt: new Date().toISOString(), status: 200, durationMs: 1, metrics: { input: 10, output: 0 } })
     const first = await usage()
-    await saveModelConfigurations([targets[0]], { pricing: { ...schedule, rates: { ...schedule.rates, inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 2_000_000 } } })
+    await saveModelEditor(provider.id, a.id, {}, { pricing: { ...schedule, rates: { ...schedule.rates, inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 2_000_000 } } })
     const after = await state()
     const second = await usage()
     expect(after.estimatedCostMicros).toBeGreaterThan(before.estimatedCostMicros!)
@@ -93,63 +92,8 @@ for (const backend of ["memory", "sqlite"] as const) describe(`${backend} model 
     expect((await getPricingForModel(b.gatewayModelId, b.id))?.inputMicrosPerMillion).toBe(1_000_000)
     expect(await getPricingForModel(a.gatewayModelId, "wrong-id")).toBeUndefined()
   })
-  test("saves selected local models atomically, skips unchanged prices and rolls back invalid last target", async () => {
-    process.env.STORAGE_BACKEND = backend
-    if (backend === "sqlite") process.env.SQLITE_PATH = ":memory:"
-    const provider = await upsertProvider({ name: "Owner", prefix: "owner", baseUrl: "https://example.com", protocol: "openai-chat", authType: "bearer" })
-    const a = await upsertModel(provider.id, { name: "A", gatewayModelId: "owner/a", upstreamModel: "a" })
-    const b = await upsertModel(provider.id, { name: "B", gatewayModelId: "owner/b", upstreamModel: "b" })
-    const targets = [a, b].map(model => ({ providerId: provider.id, modelId: model.id }))
-    const beforeAudit = (await queryAudit({ workspaceId: "model-configurations" })).length
-    await saveModelConfigurations(targets, { catalogReference: { id: "vendor/model", source: "models.dev" }, requestDefaults: { reasoning: { mode: "override", effort: "High" }, payload: { temperature: 0.4 } }, pricing })
-    expect((await queryAudit({ workspaceId: "model-configurations" })).length).toBeGreaterThan(beforeAudit)
-    expect((await listProviderModels(provider.id)).map(model => model.catalogReference?.id)).toEqual(["vendor/model", "vendor/model"])
-    expect((await listProviderModels(provider.id))[0].requestDefaults?.reasoning?.effort).toBe("high")
-    expect((await listModelPricingVersions(a.id)).length).toBe(1)
-    expect((await listModelPricingVersions(b.id)).length).toBe(1)
-    await saveModelConfigurations(targets, { catalogReference: null, pricing })
-    expect((await listProviderModels(provider.id))[0].catalogReference).toBeUndefined()
-    await saveModelConfigurations([targets[0]], { requestDefaults: { payload: { top_p: 0.8 } } })
-    expect((await listProviderModels(provider.id)).find(model => model.id === a.id)?.requestDefaults).toEqual({ reasoning: { mode: "override", effort: "high" }, payload: { top_p: 0.8 } })
-    await saveModelConfigurations([targets[0]], { requestDefaults: null })
-    expect((await listProviderModels(provider.id)).find(model => model.id === a.id)?.requestDefaults).toBeUndefined()
-    expect((await listModelPricingVersions(a.id)).length).toBe(1)
-    await saveModelConfigurations([targets[0]], { pricing: { ...pricing, rates: { ...rates, inputMicrosPerMillion: 3 } } })
-    expect((await listModelPricingVersions(a.id)).length).toBe(2)
-    expect((await listModelPricingVersions(b.id)).length).toBe(1)
-    const beforeModels = await listProviderModels(provider.id)
-    const beforeVersions = await listModelPricingVersions(a.id)
-    const beforeFailureAudit = (await queryAudit({ workspaceId: "model-configurations" })).length
-    const generation = getModelPricingGeneration()
-    await expect(saveModelConfigurations([targets[0], { providerId: provider.id, modelId: "missing" }], { catalogReference: { id: "custom/x", source: "custom" }, pricing: { ...pricing, rates: { ...rates, inputMicrosPerMillion: 9 } } })).rejects.toThrow("not found")
-    expect(await listProviderModels(provider.id)).toEqual(beforeModels)
-    expect(await listModelPricingVersions(a.id)).toEqual(beforeVersions)
-    expect((await queryAudit({ workspaceId: "model-configurations" })).length).toBe(beforeFailureAudit)
-    expect(getModelPricingGeneration()).toBe(generation)
-    if (backend === "sqlite") {
-      getDatabase().run("CREATE TRIGGER reject_model_configuration BEFORE INSERT ON rawroute_documents WHEN NEW.collection_path LIKE '%_audit' BEGIN SELECT RAISE(ABORT, 'audit failure'); END")
-      try {
-        await expect(saveModelConfigurations(targets, { catalogReference: { id: "custom/rollback", source: "custom" }, pricing: { ...pricing, rates: { ...rates, inputMicrosPerMillion: 99 } } })).rejects.toThrow("audit failure")
-      } finally {
-        getDatabase().run("DROP TRIGGER reject_model_configuration")
-      }
-      expect(await listProviderModels(provider.id)).toEqual(beforeModels)
-      expect(await listModelPricingVersions(a.id)).toEqual(beforeVersions)
-      expect((await queryAudit({ workspaceId: "model-configurations" })).length).toBe(beforeFailureAudit)
-      expect(getModelPricingGeneration()).toBe(generation)
-    }
-    await expect(saveModelConfigurations([targets[0], targets[0]], { pricing })).rejects.toThrow("duplicated")
-    await expect(saveModelConfigurations(targets, { requestDefaults: { payload: { extra_body: { service_tier: "fast" } } } })).rejects.toThrow()
-    await expect(saveModelConfigurations(targets, { pricing: { ...pricing, rates: { ...rates, outputMicrosPerMillion: -1 } } })).rejects.toThrow()
-    await expect(saveModelConfigurations(targets, { pricing: { ...pricing, rates: { inputMicrosPerMillion: 1 } as typeof rates } })).rejects.toThrow()
-    await expect(saveModelConfigurations([targets[0], { providerId: "foreign", modelId: b.id }], { catalogReference: null })).rejects.toThrow("not found")
-    await runInWorkspace({ id: "another-workspace" }, async () => {
-      await expect(saveModelConfigurations([targets[0]], { catalogReference: null })).rejects.toThrow("not found")
-    })
-    expect(await listProviderModels(provider.id)).toEqual(beforeModels)
-  })
 })
 
 test("requires workspace scope", async () => {
-  await runWithoutWorkspace(async () => { await expect(saveModelConfigurations([], {})).rejects.toThrow("Workspace scope") })
+  await runWithoutWorkspace(async () => { await expect(saveModelEditor("provider", undefined, {}, {})).rejects.toThrow("Workspace scope") })
 })

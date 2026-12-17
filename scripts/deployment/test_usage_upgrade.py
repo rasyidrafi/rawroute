@@ -109,10 +109,7 @@ class SchemaConversionTests(unittest.TestCase):
     def test_preview_apply_validation_and_intent(self):
         from usage_upgrade import convert_schemas
         calls = []
-        reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": False},
-                        {"required": True}, {"applied": True, "required": False}, {"required": False},
-                        {"required": True}, {"applied": True, "required": False}, {"required": False},
-                        {"required": True}, {"applied": True, "required": False}, {"required": False}, {"required": True}, {"applied": True, "required": False}, {"required": False}])
+        reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": False}] * 6)
         d = SimpleNamespace(m={"transaction": "test", "new_image": "image", "helper": "test-helper"})
         d.save = lambda **changes: d.m.update(changes)
         def run(*args, **_kwargs):
@@ -125,11 +122,12 @@ class SchemaConversionTests(unittest.TestCase):
         for call in calls:
             self.assertEqual(call[call.index("--name") + 1], "test-helper")
             self.assertEqual(call[call.index("--label") + 1], "local.rawroute.redeploy=test")
-        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 5)
+        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 6)
         self.assertIn("migrations/request-log-groups.js", calls[0])
         self.assertIn("migrations/service-tier-pricing.js", calls[3])
         self.assertIn("migrations/model-owned-pricing.js", calls[6])
-        self.assertIn("migrations/model-reasoning-capability.js", calls[9])
+        self.assertIn("migrations/model-pricing-groups-removal.js", calls[9])
+        self.assertIn("migrations/model-reasoning-capability.js", calls[12])
 
     def test_failed_validation_does_not_succeed(self):
         from usage_upgrade import convert_schemas

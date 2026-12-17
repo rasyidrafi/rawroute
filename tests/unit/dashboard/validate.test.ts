@@ -10,7 +10,7 @@ const page: DashboardPageMeta = { ...aiPages.overview }
 
 test("production contributions preserve separate owner, navigation placement and access scope", () => {
   expect(() => validatePageContributions(pageContributions)).not.toThrow()
-  expect(Object.keys(dashboardPages)).toHaveLength(34)
+  expect(Object.keys(dashboardPages)).toHaveLength(33)
   expect(dashboardPages.realtime).toMatchObject({ owner: "ai", app: "ai-gateway", scope: "workspace", path: "/dashboard/ai/realtime" })
   expect(observabilityPages.logs).toMatchObject({ owner: "observability", app: "shared", scope: "workspace" })
   expect(observabilityPages.systemLogs).toMatchObject({ owner: "observability", app: "shared", scope: "global" })
@@ -54,6 +54,7 @@ test("requires a view for every page and rejects dangling view and navigation re
 
 test("route lookup derives parameter matches from canonical owner metadata", () => {
   expect(dashboardPageForPath("/dashboard/ai/pricing")).toBeUndefined()
+  expect(dashboardPageForPath("/dashboard/ai/model-catalog")).toBeUndefined()
   expect(dashboardPageForPath("/dashboard/ai/routing")).toBe("aliases")
   expect(dashboardPageForPath("/dashboard/ai/providers/encoded%2Fid")).toBe("provider")
   expect(dashboardPageForPath("/dashboard/ai/providers/")).toBeUndefined()

@@ -226,7 +226,6 @@ export interface UsageEvent {
   costSource?: "configured-pricing" | "provider-recorded" | "reservation" | "empirical" | "payload-calibrated"
   predictionMethod?: "same-key-model-day-median" | "same-key-model-median" | "same-model-day-median" | "same-model-median" | "same-key-model-p25" | "pooled-model-p25" | "default-model-shrunk-p25" | "openai-codex-payload-calibrated-p50" | "openai-codex-payload-calibrated-p75-reservation"
   predictionSampleCount?: number
-  pricingGroupId?: string
   pricingModelId?: string
   pricingVersionId?: string
   pricingContextTier?: string
@@ -297,35 +296,6 @@ export interface CanonicalModelSummary {
   source: PricingCanonicalSource
 }
 
-export type PricingGroupKind = "fixed" | "custom"
-
-export interface ModelPricingGroup {
-  id: string
-  name: string
-  kind: PricingGroupKind
-  groupKey?: string
-  memberModelIds: string[]
-  excludedModelIds: string[]
-  addedModelIds?: string[]
-  canonicalModelId?: string
-  canonicalSource?: PricingCanonicalSource
-  canonicalModelName?: string
-  canonicalProvider?: string
-  createdAt: string
-  updatedAt: string
-}
-
-export interface ModelPricingVersion extends PricingRates {
-  id: string
-  groupId: string
-  version: number
-  effectiveAt: string
-  createdAt: string
-  updatedAt: string
-  contextTiers: PricingContextTier[]
-  serviceTiers?: PricingServiceTier[]
-}
-
 /** Independent schedule owned by a local model document, not its display group. */
 export interface ModelOwnedPricingVersion extends PricingRates {
   promotion?: CatalogPromotion
@@ -349,7 +319,6 @@ export type PricingJobStatus = "queued" | "running" | "completed" | "failed" | "
 
 export interface PricingJob {
   id: string
-  groupId: string
   versionId: string
   status: PricingJobStatus
   totalEvents: number

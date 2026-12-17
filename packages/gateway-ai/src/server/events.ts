@@ -1,8 +1,4 @@
 export const serverEvents = {
-  "admin.model.pricing.groups.synced": { message: "Model pricing groups synced", source: "admin" },
-  "admin.model.pricing.group.created": { message: "Model pricing group created", source: "admin" },
-  "admin.model.pricing.group.updated": { message: "Model pricing group updated", source: "admin" },
-  "admin.model.pricing.group.deleted": { message: "Model pricing group deleted", source: "admin" },
   "admin.model.pricing.version.saved": { message: "Model pricing version saved", source: "admin" },
   "admin.model.pricing.update.failed": { message: "Model pricing update failed", source: "admin" },
   "admin.alias.saved": { message: "Alias saved", source: "admin" },

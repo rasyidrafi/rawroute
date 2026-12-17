@@ -4,10 +4,14 @@ import { chmodSync, existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { collectionPrefix } from "@rawroute/platform/server/storage-config"
 import { hasServiceTierSchema } from "../service-tier-schema"
-import type { Model, ModelPricingGroup, ModelPricingVersion, PricingJob, UsageEvent } from "../../contracts/domain"
 
 type Row = { path: string; collection_path: string; document_id: string; data: string }
 type Write = Omit<Row, "data"> & { data: string }
+type Model = { id: string; gatewayModelId: string; catalogReference?: Record<string, unknown> }
+type ModelPricingGroup = { id: string; memberModelIds: string[]; canonicalModelId?: string; canonicalSource?: string; canonicalModelName?: string; canonicalProvider?: string }
+type ModelPricingVersion = { id: string; groupId: string; serviceTiers?: unknown[]; [key: string]: unknown }
+type PricingJob = { id: string; groupId: string; versionId: string; status: string; totalEvents: number; processedEvents: number; repricingCheckpoint?: number; [key: string]: unknown }
+type UsageEvent = { gatewayModelId: string; providerModelId?: string; pricingModelId?: string; pricingGroupId?: string; pricingVersionId?: string; sharedUsage?: { role: string } }
 export type ModelOwnedPricingOptions = { apply?: boolean; writersStopped?: boolean; backup?: string }
 
 function marker(database: Database) {

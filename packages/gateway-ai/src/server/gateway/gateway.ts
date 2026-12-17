@@ -627,7 +627,6 @@ export function sharedUsageEventCopies(event: UsageEvent, shared: NonNullable<Re
     costMicros: 0,
     pricingConfidence: event.pricingConfidence === "unpriced" ? "unpriced" : "exact",
     costSource: undefined,
-    pricingGroupId: undefined,
     pricingModelId: undefined,
     pricingVersionId: undefined,
     pricingContextTier: undefined,

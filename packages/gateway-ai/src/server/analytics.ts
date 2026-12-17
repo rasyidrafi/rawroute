@@ -12,7 +12,7 @@ import { localCacheSetIfAbsent } from "@rawroute/platform/server/local-cache"
 import { listAliases, listApiKeys, listDeletedApiKeyNames, listIndexedApiKeyNames, listModels } from "./store"
 import { listCodexAccounts } from "./codex/oauth"
 import { getCodexUsageForAccount } from "./codex/usage"
-import { assertRepricingJobFence, assertRepricingJobFenceMemory, getModelPricingGeneration, getModelOwnedPricingAt as getModernPricingForModelAt, listModelPricingVersions, listPricingGroups, recordRepricingJobProgressMemory, resetModelPricingForTests, type RepricingFence } from "./model-pricing"
+import { assertRepricingJobFence, assertRepricingJobFenceMemory, getModelPricingGeneration, getModelOwnedPricingAt as getModernPricingForModelAt, listModelPricingVersions, recordRepricingJobProgressMemory, resetModelPricingForTests, type RepricingFence } from "./model-pricing"
 import { calculateCostMicros, normalizeUsageMetrics, type UsageMetrics } from "./usage-metrics"
 import { selectServiceTierPricing } from "./service-tier-pricing"
 import { requestServiceTier, serviceTierProfile } from "../contracts/service-tier"
@@ -20,7 +20,7 @@ import { isOpenAiCodexModel, predictPayloadCalibratedCost, type PayloadUsageSamp
 import { addZonedDays, addZonedMonths, formatAppTrendBucket, getAppTimeZone, mondayInAppTimeZone, startOfZonedDay, startOfZonedMonth, startOfZonedYear, startOfZonedHour, zonedDateStringToDate } from "@rawroute/platform/server/timezone"
 import { recordLog } from "./logging"
 import { listSharedModelsForRecipient } from "./model-shares"
-import type { BudgetBeyondLimitsSettings, BudgetBypassSession, BudgetUnlimitedSettings, BudgetWindow, BudgetWindowAnchor, DashboardPayload, DashboardQuery, GatewayKeyBudget, ModelOwnedPricingVersion, ModelPricingVersion, UsageEvent } from "../contracts/domain"
+import type { BudgetBeyondLimitsSettings, BudgetBypassSession, BudgetUnlimitedSettings, BudgetWindow, BudgetWindowAnchor, DashboardPayload, DashboardQuery, GatewayKeyBudget, ModelOwnedPricingVersion, UsageEvent } from "../contracts/domain"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
 
@@ -1514,7 +1514,7 @@ function keyUsageLabel(key: { name?: string } | undefined, keyId: string, indexe
   return keyDisplayLabel(key?.name?.trim() || archived, keyId)
 }
 
-/** Shared display labels for analytics and request history, including groups and aliases. */
+/** Shared display labels for analytics and request history, including aliases. */
 export async function loadDashboardModelLabels() {
   const workspaceId = currentWorkspaceId()
   const cached = dashboardModelLabelCache.get(workspaceId)
@@ -1524,8 +1524,7 @@ export async function loadDashboardModelLabels() {
 
   const publish = capturePublicationGuard(presentationGenerations)
   const promise = (async () => {
-    const [groups, models, aliases, sharedModels] = await Promise.all([
-      listPricingGroups(),
+    const [models, aliases, sharedModels] = await Promise.all([
       listModels(),
       listAliases(),
       listSharedModelsForRecipient(),
@@ -1534,17 +1533,11 @@ export async function loadDashboardModelLabels() {
     for (const model of models) {
       if (!allModels.has(model.id)) allModels.set(model.id, model)
     }
-    const groupByMemberId = new Map<string, string>()
-    for (const group of groups) {
-      const label = group.name.trim()
-      if (!label) continue
-      for (const modelId of group.memberModelIds) groupByMemberId.set(modelId, label)
-    }
 
     const labelsByGatewayModel = new Map<string, string>()
     const upstreamLabels = new Map<string, Set<string>>()
     for (const model of allModels.values()) {
-      const label = groupByMemberId.get(model.id) || groupByMemberId.get(model.gatewayModelId) || model.name.trim() || model.gatewayModelId
+      const label = model.name.trim() || model.gatewayModelId
       labelsByGatewayModel.set(model.gatewayModelId, label)
       const upstreamModel = model.upstreamModel.trim()
       if (!upstreamModel) continue
@@ -1805,7 +1798,7 @@ type RepricedEvent = {
   after: UsageEvent
 }
 
-function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingVersion | ModelOwnedPricingVersion): RepricedEvent {
+function repriceEvent(event: UsageEvent, version: ModelOwnedPricingVersion): RepricedEvent {
   // Old documents do not reliably preserve whether a zero token side was
   // absent or genuinely zero. Only an explicit complete marker (or an event
   // already marked exact by the original provider calculation) is safe to
@@ -1816,9 +1809,8 @@ function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingV
     // for missing token sides. Do not promote those values to an exact bill or
     // overwrite a source-recorded cost during a later pricing sync.
     return {
-      // Keep the catalog association for the admin view, but preserve the
-      // source cost because no token-complete recalculation occurred.
-      after: { ...event, pricingGroupId: groupId, pricingVersionId: version.id },
+      // Preserve the source cost because no token-complete recalculation occurred.
+      after: { ...event, pricingVersionId: version.id },
     }
   }
   const normalized = normalizeUsageMetrics({ input: event.inputTokens, output: event.outputTokens, cached: event.cacheReadTokens, cacheCreation: event.cacheCreationTokens })
@@ -1838,7 +1830,6 @@ function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingV
     costMicros: calculated.costMicros,
     pricingConfidence,
     costSource: calculated.pricingConfidence === "unpriced" ? event.costSource : "configured-pricing",
-    pricingGroupId: groupId,
     pricingVersionId: version.id,
   }
   if (calculated.pricingContextTier) after.pricingContextTier = calculated.pricingContextTier
@@ -1848,20 +1839,18 @@ function repriceEvent(event: UsageEvent, groupId: string, version: ModelPricingV
   return { after }
 }
 
-/** Reprice one frozen workspace-local event. Missing owner evidence is accepted only
- * for targets whose mapping was proven by the offline migration. An optional fence
- * commits the job checkpoint together with the event, and refuses the write when a
- * newer committed request has superseded that job. */
-export async function repriceExactUsageEvent(input: { eventId: string; modelId: string; versionId: string; migrationProven?: boolean; fence?: RepricingFence }): Promise<"updated" | "unchanged" | "shared-consumer"> {
+/** Reprice one frozen workspace-local event. An optional fence commits the job
+ * checkpoint together with the event, and refuses the write when a newer
+ * committed request has superseded that job. */
+export async function repriceExactUsageEvent(input: { eventId: string; modelId: string; versionId: string; fence?: RepricingFence }): Promise<"updated" | "unchanged" | "shared-consumer"> {
   const version = (await listModelPricingVersions(input.modelId)).find(entry => entry.id === input.versionId)
   if (!version) throw new Error("Model pricing version not found.")
   const calculate = (event: UsageEvent | undefined) => {
     if (!event || event.id !== input.eventId) throw new Error("Usage event not found.")
     if (event.sharedUsage?.role === "consumer") return { status: "shared-consumer" as const }
     if ((event.providerModelId && event.providerModelId !== input.modelId) || (event.pricingModelId && event.pricingModelId !== input.modelId)) throw new Error("Usage event model ownership conflicts.")
-    if (!event.providerModelId && !event.pricingModelId && !input.migrationProven) throw new Error("Usage event model ownership missing.")
-    const after = repriceEvent(event, event.pricingGroupId || "", version).after
-    if (!event.pricingGroupId) delete after.pricingGroupId
+    if (!event.providerModelId && !event.pricingModelId) throw new Error("Usage event model ownership missing.")
+    const after = repriceEvent(event, version).after
     after.pricingModelId = input.modelId
     return JSON.stringify(after) === JSON.stringify(event) ? { status: "unchanged" as const } : { status: "updated" as const, after }
   }

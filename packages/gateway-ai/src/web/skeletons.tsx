@@ -1,10 +1,10 @@
 import { RadarCard } from "./components/codex-reset-radar"
 import { ProviderModelLoadingActions, ProviderModelsSkeleton } from "./components/provider-model-layout"
 import { HistoryCard } from "./components/provider-repricing-history"
-import { CombosTableSkeleton, modelsDescription, ModelsTableSkeleton, ModelsToolbar } from "./components/routing-table-layout"
+import { CombosTableSkeleton } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
-import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PencilIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
+import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
 import { Input } from "@rawroute/ui/input"
 import { IntegrationsView } from "./components/integrations-view"
@@ -37,7 +37,6 @@ function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkel
   const content = {
     "endpoint-key": <EndpointKeySkeleton />,
     "providers": <ProvidersSkeleton />,
-    "model-catalog": <LoadingCard title="Models" description={modelsDescription} action={<Button disabled><PlusIcon />New group</Button>}><ModelsToolbar><Input disabled aria-label="Search models and providers" placeholder="Search models and providers" /><Button variant="outline" disabled><PencilIcon />Edit selected (0)</Button></ModelsToolbar><ModelsTableSkeleton /></LoadingCard>,
     "aliases": <AliasesSkeleton />,
     "provider-detail": <ProviderDetailSkeleton codex={false} />,
     "codex-detail": <ProviderDetailSkeleton codex />,

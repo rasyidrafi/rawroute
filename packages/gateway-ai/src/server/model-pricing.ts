@@ -1,10 +1,7 @@
-import { createHash } from "node:crypto"
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
 
-import { findModelsDevCanonicalModels } from "./models-dev"
-import { listModels, listProviderModels, listProviders, memoryModelExists, modelExistsInTransaction } from "./store"
-import type { CanonicalModelSummary, Model, ModelOwnedPricingVersion, ModelPricingGroup, ModelPricingVersion, PricingCanonicalSource, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
-import { isFixedCatalogModel } from "../contracts/catalog"
+import { listModels, listProviderModels, memoryModelExists, modelExistsInTransaction } from "./store"
+import type { ModelOwnedPricingVersion, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
 import { normalizeServiceTier } from "../contracts/service-tier"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
@@ -12,9 +9,8 @@ import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/sto
 import { scheduleWorkspaceTask } from "@rawroute/platform/server/background-tasks"
 
 let localDatabase: SqliteDatabase | undefined
-type ProviderRows = Awaited<ReturnType<typeof listProviders>>
-type RepricingTarget = { eventId: string; modelId: string; migrationProven?: boolean }
-type RepricingManifest = { kind: "model" | "migrated"; frozenCutoff: string; frozenTargets: RepricingTarget[]; frozenVersions: Array<{ modelId: string; versionId: string }> }
+type RepricingTarget = { eventId: string; modelId: string }
+type RepricingManifest = { kind: "model"; frozenCutoff: string; frozenTargets: RepricingTarget[]; frozenVersions: Array<{ modelId: string; versionId: string }> }
 type StoredPricingJob = PricingJob & { repricingCheckpoint?: number }
 export type RepricingFence = { jobId: string; index: number }
 
@@ -25,21 +21,8 @@ export type RepricingFence = { jobId: string; index: number }
 export class RepricingJobFenceError extends Error {
   constructor() { super("Repricing job is no longer active.") }
 }
-type PricingCatalog = {
-  groups: ModelPricingGroup[]
-  versions: ModelPricingVersion[]
-  models: Model[]
-  providers: ProviderRows
-  modelById: Map<string, Model>
-  modelByGatewayId: Map<string, Model>
-  groupByModelId: Map<string, ModelPricingGroup>
-  versionsByGroup: Map<string, ModelPricingVersion[]>
-}
-type PricingAdminData = Awaited<ReturnType<typeof buildPricingAdminData>>
 
 interface PricingWorkspaceState {
-  groups: Map<string, ModelPricingGroup>
-  versions: Map<string, ModelPricingVersion>
   modelVersions: Map<string, ModelOwnedPricingVersion>
   jobs: Map<string, StoredPricingJob>
   manifests: Map<string, RepricingManifest>
@@ -49,16 +32,11 @@ interface PricingWorkspaceState {
   // sequence of small jobs is paced as well as one large job. Process-local:
   // after a restart the budget simply restarts, at the cost of one extra batch.
   repricingPaceBudget: number
-  pricingCatalogCache?: PricingCatalog & { expiresAt: number }
-  pricingCatalogPromise?: Promise<PricingCatalog>
   modelSchedules?: Map<string, ModelOwnedPricingVersion[]>
   modelSchedulesPromise?: Promise<Map<string, ModelOwnedPricingVersion[]>>
-  pricingAdminCache?: { value: PricingAdminData; expiresAt: number }
-  pricingAdminPromise?: Promise<PricingAdminData>
   pricingJobsCache?: { value: PricingJob[]; expiresAt: number }
   pricingJobsPromise?: Promise<PricingJob[]>
   pricingCacheGeneration: number
-  pricingAdminGeneration: number
   pricingJobsGeneration: number
 }
 declare global { var __rawroutePricingMemory: Map<string, PricingWorkspaceState> | undefined }
@@ -80,23 +58,19 @@ function workspaceState() {
     if (!isMemory()) {
       while (states.size >= maximumPricingWorkspaceEntries) {
         const evictable = [...states].find(([, candidate]) => candidate.runningJobs.size === 0
-          && !candidate.pricingCatalogPromise
           && !candidate.modelSchedulesPromise
-          && !candidate.pricingAdminPromise
           && !candidate.pricingJobsPromise
           )
         if (!evictable) break
         states.delete(evictable[0])
       }
     }
-    state = { groups: new Map(), versions: new Map(), modelVersions: new Map(), jobs: new Map(), manifests: new Map(), runningJobs: new Set(), workerGeneration: 0, repricingPaceBudget: 0, pricingCacheGeneration: 0, pricingAdminGeneration: 0, pricingJobsGeneration: 0 }
+    state = { modelVersions: new Map(), jobs: new Map(), manifests: new Map(), runningJobs: new Set(), workerGeneration: 0, repricingPaceBudget: 0, pricingCacheGeneration: 0, pricingJobsGeneration: 0 }
     states.set(workspaceId, state)
   }
   return state
 }
 
-const pricingCatalogTtlMs = 60_000
-const pricingAdminTtlMs = 5_000
 const pricingJobsTtlMs = 2_000
 
 // Conservative pacing for a single workspace's repricing loop: before the
@@ -163,22 +137,22 @@ export function isRepricingPaceHeldForTests() { return repricingPaceRelease !== 
 // claim runs; later jobs continue without the barrier.
 type RepricingClaimGate = { idle: () => void }
 let repricingClaimGateIdle: (() => void) | undefined
-let repricingClaimRelease: (() => void) | undefined
+let repricingClaimGateRelease: (() => void) | undefined
 export function setRepricingClaimGateForTests(gate?: RepricingClaimGate) {
   repricingClaimGateIdle = gate?.idle
-  if (!gate) repricingClaimRelease = undefined
+  if (!gate) repricingClaimGateRelease = undefined
 }
 export function releaseRepricingClaimForTests() {
   repricingClaimGateIdle = undefined
-  const release = repricingClaimRelease
-  repricingClaimRelease = undefined
+  const release = repricingClaimGateRelease
+  repricingClaimGateRelease = undefined
   release?.()
 }
 async function waitAtRepricingClaimGate() {
   const idle = repricingClaimGateIdle
   if (!idle) return
   repricingClaimGateIdle = undefined
-  await new Promise<void>(resolve => { repricingClaimRelease = resolve; idle() })
+  await new Promise<void>(resolve => { repricingClaimGateRelease = resolve; idle() })
 }
 
 export function getModelPricingGeneration() { return workspaceState().pricingCacheGeneration }
@@ -190,67 +164,21 @@ function db() {
   return localDatabase ||= getSqliteDatabase()
 }
 function workspaceRef() { return db().collection(`${prefix()}_workspaces`).doc(currentWorkspaceId()) }
-function groupsRef() { return workspaceRef().collection("modelPricingGroups") }
-function versionsRef() { return workspaceRef().collection("modelPricingVersions") }
 function modelVersionsRef() { return workspaceRef().collection("modelOwnedPricingVersions") }
 function jobsRef() { return workspaceRef().collection("modelPricingJobs") }
 function manifestsRef() { return workspaceRef().collection("modelPricingJobManifests") }
-function ownershipRef() { return workspaceRef().collection("modelPricingEventOwnership") }
-function stableGroupId(key: string) { return `fixed-${createHash("sha1").update(key).digest("hex").slice(0, 20)}` }
-function invalidatePricingAdmin() {
-  const state = workspaceState()
-  state.pricingAdminGeneration += 1
-  state.pricingAdminCache = undefined
-  state.pricingAdminPromise = undefined
-}
+
 function invalidatePricingJobs() {
   const state = workspaceState()
   state.pricingJobsGeneration += 1
   state.pricingJobsCache = undefined
   state.pricingJobsPromise = undefined
-  invalidatePricingAdmin()
 }
 function invalidatePricingCatalog() {
   const state = workspaceState()
   state.pricingCacheGeneration += 1
-  state.pricingCatalogCache = undefined
-  state.pricingCatalogPromise = undefined
   state.modelSchedules = undefined
   state.modelSchedulesPromise = undefined
-  invalidatePricingAdmin()
-}
-
-function modelGroupKey(model: Model, providerPrefixes: Map<string, string>) {
-  const prefix = providerPrefixes.get(model.providerId)?.trim()
-  if (!prefix) return model.gatewayModelId.trim()
-  const prefixPath = `${prefix}/`
-  return model.gatewayModelId.startsWith(prefixPath) ? model.gatewayModelId.slice(prefixPath.length).trim() : model.gatewayModelId.trim()
-}
-
-function modelGroupLabel(model: Model, providerPrefixes: Map<string, string>) {
-  return model.name.trim() || modelGroupKey(model, providerPrefixes)
-}
-
-async function listPricingModels() {
-  return listModels()
-}
-
-type CanonicalLinkInput = { id: string; source: PricingCanonicalSource; name?: string; provider?: string } | null
-
-function applyCanonicalLink(group: ModelPricingGroup, canonical: CanonicalLinkInput | undefined) {
-  if (canonical === undefined) return group
-  const next = { ...group }
-  delete next.canonicalModelId
-  delete next.canonicalSource
-  delete next.canonicalModelName
-  delete next.canonicalProvider
-  if (canonical?.id.trim()) {
-    next.canonicalModelId = canonical.id.trim()
-    next.canonicalSource = canonical.source
-    if (canonical.name?.trim()) next.canonicalModelName = canonical.name.trim()
-    if (canonical.provider?.trim()) next.canonicalProvider = canonical.provider.trim()
-  }
-  return next
 }
 
 function validateRates(rates: PricingRates) {
@@ -269,195 +197,8 @@ function validateTiers(tiers: PricingContextTier[]) {
   return [...tiers].sort((a, b) => a.thresholdTokens - b.thresholdTokens)
 }
 
-async function readGroups() {
-  if (isMemory()) return [...workspaceState().groups.values()]
-  const snapshot = await groupsRef().get()
-  return snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id } as ModelPricingGroup))
-}
-
-async function readVersions(groupId?: string) {
-  if (isMemory()) {
-    const versions = [...workspaceState().versions.values()]
-    return groupId ? versions.filter((version) => version.groupId === groupId) : versions
-  }
-  const reference = groupId ? versionsRef().where("groupId", "==", groupId) : versionsRef()
-  const snapshot = await reference.get()
-  return snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id } as ModelPricingVersion))
-}
-
-async function writeGroupChanges(groups: ModelPricingGroup[], deleteIds: string[] = []) {
-  if (!groups.length && !deleteIds.length) return
-  if (isMemory()) {
-    for (const group of groups) workspaceState().groups.set(group.id, group)
-    for (const id of deleteIds) workspaceState().groups.delete(id)
-    appendMemoryAudit({ action: "config.update", resource: "pricing", workspaceId: currentWorkspaceId(), result: "success" })
-  } else {
-    const operations: Array<{ type: "set"; group: ModelPricingGroup } | { type: "delete"; id: string }> = [
-      ...groups.map((group) => ({ type: "set" as const, group })),
-      ...deleteIds.map((id) => ({ type: "delete" as const, id })),
-    ]
-    for (let offset = 0; offset < operations.length; offset += 450) {
-      const batch = db().batch()
-      for (const operation of operations.slice(offset, offset + 450)) {
-        if (operation.type === "set") batch.set(groupsRef().doc(operation.group.id), operation.group)
-        else batch.delete(groupsRef().doc(operation.id))
-      }
-      await batch.commit()
-    }
-  }
-  invalidatePricingCatalog()
-}
-
-async function writeGroup(group: ModelPricingGroup) { return writeGroupChanges([group]) }
-async function writeGroups(groups: ModelPricingGroup[]) { return writeGroupChanges(groups) }
-
-async function writeVersion(version: ModelPricingVersion) {
-  if (isMemory()) {
-    workspaceState().versions.set(version.id, version)
-    appendMemoryAudit({ action: "config.update", resource: "pricing", workspaceId: currentWorkspaceId(), result: "success" })
-  }
-  else await versionsRef().doc(version.id).set(version)
-  invalidatePricingCatalog()
-}
-
-function sameStringMembers(left: string[] | undefined, right: string[] | undefined) {
-  const leftValues = left || []
-  const rightValues = right || []
-  if (leftValues.length !== rightValues.length) return false
-  const members = new Set(leftValues)
-  if (members.size !== leftValues.length) return false
-  for (const value of rightValues) if (!members.has(value)) return false
-  return true
-}
-
-function samePricingGroupDefinition(left: ModelPricingGroup, right: ModelPricingGroup) {
-  return left.id === right.id
-    && left.name === right.name
-    && left.kind === right.kind
-    && left.groupKey === right.groupKey
-    && left.createdAt === right.createdAt
-    && left.canonicalModelId === right.canonicalModelId
-    && left.canonicalSource === right.canonicalSource
-    && left.canonicalModelName === right.canonicalModelName
-    && left.canonicalProvider === right.canonicalProvider
-    && sameStringMembers(left.memberModelIds, right.memberModelIds)
-    && sameStringMembers(left.excludedModelIds, right.excludedModelIds)
-    && sameStringMembers(left.addedModelIds, right.addedModelIds)
-}
-
-async function reconcileModelPricingGroups(existing: ModelPricingGroup[], models: Model[], providers: ProviderRows) {
-  const providerPrefixes = new Map(providers.map((provider) => [provider.id, provider.prefix]))
-  const existingById = new Map<string, ModelPricingGroup>(existing.map((group) => [group.id, group]))
-  const nextById = new Map(existingById)
-  const customAssigned = new Set<string>()
-  const fixedAddedOwner = new Map<string, string>()
-  for (const group of existing) {
-    if (group.kind === "custom") {
-      for (const modelId of group.memberModelIds) customAssigned.add(modelId)
-    } else {
-      for (const modelId of group.addedModelIds || []) {
-        if (!fixedAddedOwner.has(modelId)) fixedAddedOwner.set(modelId, group.id)
-      }
-    }
-  }
-  const grouped = new Map<string, Model[]>()
-  for (const model of models) {
-    const key = modelGroupKey(model, providerPrefixes)
-    const entries = grouped.get(key)
-    if (entries) entries.push(model)
-    else grouped.set(key, [model])
-  }
-  const validModelIds = new Set(models.map((model) => model.id))
-  const now = new Date().toISOString()
-  const writes: ModelPricingGroup[] = []
-  const deletes: string[] = []
-  for (const [key, groupedModels] of grouped) {
-    const id = stableGroupId(key)
-    const current = existingById.get(id)
-    const availableIds = new Set(groupedModels.map((model) => model.id))
-    const addedModelIds = [...new Set(current?.addedModelIds || [])].filter((modelId) => validModelIds.has(modelId) && !availableIds.has(modelId) && !customAssigned.has(modelId) && (!fixedAddedOwner.has(modelId) || fixedAddedOwner.get(modelId) === id))
-    const excluded = [...new Set([
-      ...(current?.excludedModelIds || []),
-      ...groupedModels.map((model) => model.id).filter((modelId) => customAssigned.has(modelId)),
-      ...groupedModels.map((model) => model.id).filter((modelId) => fixedAddedOwner.has(modelId) && fixedAddedOwner.get(modelId) !== id),
-    ])].filter((modelId) => availableIds.has(modelId))
-    const excludedIds = new Set(excluded)
-    const memberModelIds = [...groupedModels.map((model) => model.id).filter((modelId) => !excludedIds.has(modelId)), ...addedModelIds]
-    // Drop empty fixed groups whose natural models all belong to other groups so
-    // sync never resurrects deleted groups, unless they carry explicit
-    // configuration (a custom name or canonical link).
-    const assignedElsewhere = (modelId: string) => customAssigned.has(modelId) || (fixedAddedOwner.has(modelId) && fixedAddedOwner.get(modelId) !== id)
-    if (!memberModelIds.length && groupedModels.every((model) => assignedElsewhere(model.id))) {
-      if (!current) continue
-      const configured = Boolean(current.canonicalModelId) || current.name.trim() !== modelGroupLabel(groupedModels[0], providerPrefixes)
-      if (!configured) {
-        nextById.delete(id)
-        deletes.push(id)
-        continue
-      }
-    }
-    const candidate: ModelPricingGroup = {
-      ...current,
-      id,
-      name: current?.name?.trim() || modelGroupLabel(groupedModels[0], providerPrefixes),
-      kind: "fixed",
-      groupKey: key,
-      memberModelIds,
-      excludedModelIds: excluded,
-      addedModelIds,
-      createdAt: current?.createdAt || now,
-      updatedAt: current?.updatedAt || now,
-    }
-    if (current && samePricingGroupDefinition(current, candidate)) {
-      nextById.set(id, current)
-      continue
-    }
-    candidate.updatedAt = now
-    nextById.set(id, candidate)
-    writes.push(candidate)
-  }
-  // A fixed group can outlive its final natural model after a rename or
-  // deletion. Its former automatic members must not remain assigned here.
-  const modelsById = new Map(models.map(model => [model.id, model]))
-  for (const current of existing) {
-    if (current.kind !== "fixed" || !current.groupKey || grouped.has(current.groupKey)) continue
-    const addedModelIds = [...new Set(current.addedModelIds || [])].filter(id => validModelIds.has(id) && !customAssigned.has(id) && fixedAddedOwner.get(id) === current.id)
-    const addedIds = new Set(addedModelIds)
-    const excludedModelIds = current.excludedModelIds.filter(id => validModelIds.has(id))
-    const formerModels = current.memberModelIds.flatMap(id => {
-      const model = modelsById.get(id)
-      return model && !addedIds.has(id) ? [model] : []
-    })
-    // Older groups have no label provenance. Only discard an empty group when
-    // its label can still be identified as automatic; otherwise retain it.
-    const automaticLabel = current.name.trim() === current.groupKey || formerModels.some(model => current.name.trim() === modelGroupLabel(model, providerPrefixes))
-    if (!addedModelIds.length && !excludedModelIds.length && !current.canonicalModelId && automaticLabel) {
-      nextById.delete(current.id)
-      deletes.push(current.id)
-      continue
-    }
-    const candidate = { ...current, memberModelIds: addedModelIds, addedModelIds, excludedModelIds }
-    if (!samePricingGroupDefinition(current, candidate)) {
-      candidate.updatedAt = now
-      nextById.set(current.id, candidate)
-      writes.push(candidate)
-    }
-  }
-  await writeGroupChanges(writes, deletes)
-  return [...nextById.values()]
-}
-
-export async function syncModelPricingGroups() {
-  const [models, providers, existing] = await Promise.all([listPricingModels(), listProviders(), readGroups()])
-  const groups = await reconcileModelPricingGroups(existing, models, providers)
-  // Model capabilities can change without changing any group membership.
-  invalidatePricingCatalog()
-  return groups
-}
-
-export async function listPricingGroups() { return (await readGroups()).sort((a, b) => a.name.localeCompare(b.name)) }
-export async function listPricingVersions(groupId?: string) {
-  return (await readVersions(groupId)).filter((version) => !groupId || version.groupId === groupId).sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt))
+async function listPricingModels() {
+  return listModels()
 }
 
 export async function listModelPricingVersions(modelId: string) {
@@ -656,7 +397,7 @@ export async function getModelOwnedPricingAt(model: { gatewayModelId: string; pr
   return modelRatesAt(activePricingVersion(versions, at), at)
 }
 
-export function activePricingVersion<T extends Pick<ModelPricingVersion,"effectiveAt"|"version">>(versions: T[], at = new Date()) {
+export function activePricingVersion<T extends { effectiveAt: string; version: number }>(versions: T[], at = new Date()) {
   const atMs = at.getTime()
   let selected: T | undefined
   let selectedAt = -Infinity
@@ -668,148 +409,6 @@ export function activePricingVersion<T extends Pick<ModelPricingVersion,"effecti
     }
   }
   return selected
-}
-
-async function buildPricingAdminData() {
-  const catalog = await loadPricingCatalog()
-
-  const providerPrefixes = new Map(catalog.providers.map((provider) => [provider.id, provider.prefix]))
-  const canonicalIds = new Set(catalog.groups
-    .filter((group) => group.canonicalSource !== "custom")
-    .map((group) => group.canonicalModelId)
-    .filter((id): id is string => Boolean(id)))
-  const [jobs, canonicalModels] = await Promise.all([
-    listPricingJobs(),
-    canonicalIds.size ? findModelsDevCanonicalModels(canonicalIds).catch(() => []) : Promise.resolve([]),
-  ])
-  const canonicalById = new Map<string, CanonicalModelSummary>()
-  for (const model of canonicalModels) {
-    if (canonicalIds.has(model.id)) canonicalById.set(model.id, model)
-  }
-
-  const modelRows = catalog.models.map((model) => ({ id: model.id, name: model.name, groupKey: modelGroupKey(model, providerPrefixes), gatewayModelId: model.gatewayModelId, upstreamModel: model.upstreamModel, providerId: model.providerId, enabled: model.enabled }))
-  return {
-    groups: catalog.groups.map((group) => {
-      const versions = catalog.versionsByGroup.get(group.id) || []
-      return {
-        ...group,
-        canonicalModel: group.canonicalModelId ? canonicalById.get(group.canonicalModelId) || null : null,
-        versions: [...versions].sort((a, b) => b.version - a.version),
-        currentVersion: activePricingVersion(versions) || null,
-      }
-    }),
-    models: modelRows,
-    ungroupedModels: modelRows.filter((model) => !catalog.groupByModelId.has(model.id)),
-    jobs,
-  }
-}
-
-export async function getPricingAdminData() {
-  const state = workspaceState()
-  const now = Date.now()
-  if (state.pricingAdminCache && state.pricingAdminCache.expiresAt > now) return state.pricingAdminCache.value
-  if (state.pricingAdminPromise) return state.pricingAdminPromise
-
-  const generation = state.pricingAdminGeneration
-  const promise = buildPricingAdminData().then((value) => {
-    if (generation === state.pricingAdminGeneration) state.pricingAdminCache = { value, expiresAt: Date.now() + pricingAdminTtlMs }
-    return value
-  }).finally(() => {
-    if (state.pricingAdminPromise === promise) state.pricingAdminPromise = undefined
-  })
-  state.pricingAdminPromise = promise
-  return promise
-}
-
-export async function createPricingGroup(name: string, modelIds: string[], canonical?: CanonicalLinkInput) {
-  const models = await listPricingModels()
-  const requestedIds = new Set(modelIds)
-  if (models.some((model) => requestedIds.has(model.id) && isFixedCatalogModel(model))) throw new Error("Fixed catalog models keep catalog pricing.")
-  const validIds = new Set(models.map((model) => model.id))
-  const normalizedIds = [...new Set(modelIds)].filter((id) => validIds.has(id))
-  const groups = await listPricingGroups()
-  const assigned = new Set<string>()
-  for (const group of groups) for (const modelId of group.memberModelIds) assigned.add(modelId)
-  if (normalizedIds.some((id) => assigned.has(id))) throw new Error("A model can belong to only one pricing group.")
-  const now = new Date().toISOString()
-  const group = applyCanonicalLink({ id: crypto.randomUUID(), name: name.trim() || models.find((model) => model.id === normalizedIds[0])?.name || "", kind: "custom", memberModelIds: normalizedIds, excludedModelIds: [], createdAt: now, updatedAt: now }, canonical)
-  if (!group.name) throw new Error("Pricing group name is required.")
-  await writeGroup(group)
-  return group
-}
-
-export async function updatePricingGroup(groupId: string, modelIds: string[], canonical?: CanonicalLinkInput, name?: string) {
-  const groups = await listPricingGroups()
-  const current = groups.find((group) => group.id === groupId)
-  if (!current) throw new Error("Pricing group not found.")
-  const [models, providers] = await Promise.all([listPricingModels(), listProviders()])
-  const requestedIds = new Set(modelIds)
-  if (models.some((model) => requestedIds.has(model.id) && isFixedCatalogModel(model))) throw new Error("Fixed catalog models keep catalog pricing.")
-  const providerPrefixes = new Map(providers.map((provider) => [provider.id, provider.prefix]))
-  const validIds = new Set(models.map((model) => model.id))
-  const normalizedIds = [...new Set(modelIds)].filter((id) => validIds.has(id))
-  const normalizedIdSet = new Set(normalizedIds)
-  const otherAssigned = new Set<string>()
-  for (const group of groups) {
-    if (group.id === groupId) continue
-    for (const modelId of group.memberModelIds) otherAssigned.add(modelId)
-  }
-  if (normalizedIds.some((id) => otherAssigned.has(id))) throw new Error("A model can belong to only one pricing group.")
-
-  const naturalIdsByGroup = new Map<string, Set<string>>()
-  for (const model of models) {
-    const naturalGroupId = stableGroupId(modelGroupKey(model, providerPrefixes))
-    let ids = naturalIdsByGroup.get(naturalGroupId)
-    if (!ids) naturalIdsByGroup.set(naturalGroupId, ids = new Set())
-    ids.add(model.id)
-  }
-  const now = new Date().toISOString()
-  const naturalIds = current.kind === "fixed"
-    ? naturalIdsByGroup.get(current.id) || new Set<string>()
-    : new Set<string>()
-  const addedModelIds = current.kind === "fixed" ? normalizedIds.filter((id) => !naturalIds.has(id)) : []
-  const excludedModelIds = current.kind === "fixed" ? [...naturalIds].filter((id) => !normalizedIdSet.has(id)) : []
-  const candidate = applyCanonicalLink({
-    ...current,
-    name: name?.trim() || current.name,
-    memberModelIds: normalizedIds,
-    excludedModelIds,
-    ...(current.kind === "fixed" ? { addedModelIds } : {}),
-    updatedAt: current.updatedAt,
-  }, canonical)
-  const next = samePricingGroupDefinition(current, candidate) ? current : { ...candidate, updatedAt: now }
-  const writes: ModelPricingGroup[] = next === current ? [] : [next]
-
-  // A removed manual assignment can return to its natural fixed group.
-  const releasedIds = new Set(current.memberModelIds.filter((id) => !normalizedIdSet.has(id)))
-  for (const fixed of groups) {
-    if (fixed.kind !== "fixed" || fixed.id === groupId) continue
-    const natural = naturalIdsByGroup.get(fixed.id)
-    if (!natural) continue
-    const nextExcluded = fixed.excludedModelIds.filter((id) => !(releasedIds.has(id) && natural.has(id)))
-    if (nextExcluded.length !== fixed.excludedModelIds.length) writes.push({ ...fixed, excludedModelIds: nextExcluded, updatedAt: now })
-  }
-  await writeGroups(writes)
-  return next
-}
-
-export async function deletePricingGroup(groupId: string) {
-  const groups = await listPricingGroups()
-  const group = groups.find((entry) => entry.id === groupId)
-  if (!group) return
-  if (group.kind === "fixed") {
-    const configuredModelIds = new Set((await listPricingModels()).map((model) => model.id))
-    if (group.memberModelIds.some((modelId) => configuredModelIds.has(modelId))) throw new Error("Only empty fixed pricing groups can be deleted.")
-  }
-  const released = new Set(group.memberModelIds)
-  const now = new Date().toISOString()
-  const writes: ModelPricingGroup[] = []
-  for (const fixed of groups) {
-    if (fixed.kind !== "fixed") continue
-    const excludedModelIds = fixed.excludedModelIds.filter((modelId) => !released.has(modelId))
-    if (excludedModelIds.length !== fixed.excludedModelIds.length) writes.push({ ...fixed, excludedModelIds, updatedAt: now })
-  }
-  await writeGroupChanges(writes, [groupId])
 }
 
 function validateServiceTiers(tiers: PricingServiceTier[], standard: PricingRates, contexts: PricingContextTier[]) {
@@ -830,89 +429,8 @@ function validateServiceTiers(tiers: PricingServiceTier[], standard: PricingRate
   }).sort((a, b) => a.serviceTier.localeCompare(b.serviceTier))
 }
 
-export async function savePricingVersion(input: { groupId: string; rates: PricingRates; contextTiers: PricingContextTier[]; serviceTiers?: PricingServiceTier[]; mode: "new" | "replace" }) {
-  if (input.mode === "replace") throw new Error("Group pricing replacement is no longer supported. Reprice a local model instead.")
-  const group = (await listPricingGroups()).find((entry) => entry.id === input.groupId)
-  if (!group) throw new Error("Pricing group not found.")
-  const members = await listPricingModels()
-  if (group.memberModelIds.some((modelId) => members.some((model) => model.id === modelId && isFixedCatalogModel(model)))) throw new Error("Fixed catalog models keep catalog pricing.")
-  validateRates(input.rates)
-  const contextTiers = validateTiers(input.contextTiers)
-  const versions = await listPricingVersions(group.id)
-  const current = activePricingVersion(versions)
-  const serviceTiers = validateServiceTiers(input.serviceTiers === undefined ? current?.serviceTiers || [] : input.serviceTiers, input.rates, contextTiers)
-  const now = new Date().toISOString()
-  const version: ModelPricingVersion = { id: crypto.randomUUID(), groupId: group.id, version: (versions.reduce((max, entry) => Math.max(max, entry.version), 0) || 0) + 1, effectiveAt: now, createdAt: now, updatedAt: now, ...input.rates, contextTiers, serviceTiers }
-  await writeVersion(version)
-  return { version, job: null as PricingJob | null }
-}
-
-export async function getPricingForModelAt(model: { gatewayModelId: string; providerModelId?: string }, at = new Date()) {
-  const catalog = await loadPricingCatalog()
-  const exact = model.providerModelId ? catalog.modelById.get(model.providerModelId) : catalog.modelByGatewayId.get(model.gatewayModelId)
-  if (model.providerModelId && !exact) return undefined
-  // Some providers expose the upstream model name without the configured
-  // provider prefix (for example `gpt-5.6-luna` while RawRoute stores
-  // `codex/gpt-5.6-luna`). Resolve that spelling only when it maps to one
-  // configured model; ambiguous suffixes must remain unpriced rather than
-  // guessing between providers.
-  const suffixMatches = catalog.models.filter((candidate) => candidate.id !== exact?.id && (
-    candidate.upstreamModel === model.gatewayModelId || candidate.gatewayModelId.endsWith(`/${model.gatewayModelId}`)
-  ))
-  const candidates = exact
-    ? [exact]
-    : suffixMatches.length === 1 ? suffixMatches : []
-  for (const target of candidates) {
-    const group = catalog.groupByModelId.get(target.id)
-    if (!group) continue
-    const version = activePricingVersion(catalog.versionsByGroup.get(group.id) || [], at)
-    if (version) return { ...version, groupId: group.id, pricingGroupId: group.id, pricingVersionId: version.id }
-  }
-  return undefined
-}
-
-function indexPricingCatalog(groups: ModelPricingGroup[], versions: ModelPricingVersion[], models: Model[], providers: ProviderRows): PricingCatalog {
-  const modelById = new Map(models.map((model) => [model.id, model]))
-  const modelByGatewayId = new Map(models.map((model) => [model.gatewayModelId, model]))
-  const groupByModelId = new Map<string, ModelPricingGroup>()
-  for (const group of groups) {
-    for (const modelId of group.memberModelIds) groupByModelId.set(modelId, group)
-  }
-  const versionsByGroup = new Map<string, ModelPricingVersion[]>()
-  for (const version of versions) {
-    const entries = versionsByGroup.get(version.groupId)
-    if (entries) entries.push(version)
-    else versionsByGroup.set(version.groupId, [version])
-  }
-  return { groups, versions, models, providers, modelById, modelByGatewayId, groupByModelId, versionsByGroup }
-}
-
-async function loadPricingCatalog() {
-  const state = workspaceState()
-  if (state.pricingCatalogCache && state.pricingCatalogCache.expiresAt > Date.now()) return state.pricingCatalogCache
-  if (!state.pricingCatalogPromise) {
-    const promise = (async () => {
-      let generation = state.pricingCacheGeneration
-      const [initialGroups, versions, models, providers] = await Promise.all([readGroups(), readVersions(), listPricingModels(), listProviders()])
-      let groups = initialGroups
-      if (!groups.length) {
-        groups = await reconcileModelPricingGroups(groups, models, providers)
-        generation = state.pricingCacheGeneration
-      }
-      return { catalog: indexPricingCatalog(groups, versions, models, providers), generation }
-    })().then(({ catalog, generation }) => {
-      if (generation === state.pricingCacheGeneration) state.pricingCatalogCache = { ...catalog, expiresAt: Date.now() + pricingCatalogTtlMs }
-      return catalog
-    }).finally(() => {
-      if (state.pricingCatalogPromise === promise) state.pricingCatalogPromise = undefined
-    })
-    state.pricingCatalogPromise = promise
-  }
-  return state.pricingCatalogPromise
-}
-
 export function publicPricingJob(job: PricingJob): PricingJob {
-  return { id: job.id, groupId: job.groupId, versionId: job.versionId, ...(job.modelId ? { modelId: job.modelId } : {}), status: job.status, totalEvents: job.totalEvents, processedEvents: job.processedEvents, ...(job.startedAt ? { startedAt: job.startedAt } : {}), ...(job.completedAt ? { completedAt: job.completedAt } : {}), ...(job.error ? { error: job.error } : {}), updatedAt: job.updatedAt }
+  return { id: job.id, versionId: job.versionId, ...(job.modelId ? { modelId: job.modelId } : {}), status: job.status, totalEvents: job.totalEvents, processedEvents: job.processedEvents, ...(job.startedAt ? { startedAt: job.startedAt } : {}), ...(job.completedAt ? { completedAt: job.completedAt } : {}), ...(job.error ? { error: job.error } : {}), updatedAt: job.updatedAt }
 }
 
 export async function listProviderPricingJobs(providerId: string) {
@@ -1023,15 +541,11 @@ export function recordRepricingJobProgressMemory(jobId: string, index: number) {
 }
 
 interface RepricingJobEntry { job: StoredPricingJob; manifest?: RepricingManifest }
-type SupersessionPlan = {
-  superseded: StoredPricingJob[]
-  continuations: Array<{ job: StoredPricingJob; manifest: RepricingManifest }>
-  extraTargets: RepricingTarget[]
-}
 
 function validManifestShape(manifest: unknown): manifest is RepricingManifest {
   if (!manifest || typeof manifest !== "object") return false
   const value = manifest as RepricingManifest
+  if (value.kind !== "model") return false
   if (!Array.isArray(value.frozenTargets) || !Array.isArray(value.frozenVersions) || typeof value.frozenCutoff !== "string" || !Number.isFinite(Date.parse(value.frozenCutoff))) return false
   if (!value.frozenTargets.every(target => typeof target.eventId === "string" && !!target.eventId && typeof target.modelId === "string" && !!target.modelId)) return false
   if (!value.frozenVersions.every(version => typeof version.modelId === "string" && !!version.modelId && typeof version.versionId === "string" && !!version.versionId)) return false
@@ -1040,20 +554,16 @@ function validManifestShape(manifest: unknown): manifest is RepricingManifest {
 }
 
 /** Plan the atomic handoff of active repricing jobs for one model. The newest
- * committed request wins that model; other models in a mixed legacy manifest
- * continue from the old checkpoint with only their unprocessed targets. A
- * continuation keeps the old job's queue timestamp so unaffected jobs keep
- * their relative position; an ambiguous tie fails closed. */
-function planRepricingSupersession(modelId: string, newJob: { id: string; cutoff: string }, entries: RepricingJobEntry[]): SupersessionPlan {
+ * committed request wins that model; older active requests for the same model
+ * are superseded. An ambiguous or malformed manifest fails closed. */
+function planRepricingSupersession(modelId: string, entries: RepricingJobEntry[]): StoredPricingJob[] {
   const updatedAt = new Date().toISOString()
   const superseded: StoredPricingJob[] = []
-  const continuations: SupersessionPlan["continuations"] = []
-  const extraTargets: RepricingTarget[] = []
   for (const { job, manifest } of entries) {
-    if (job.id === newJob.id || !isActiveRepricingJob(job)) continue
+    if (!isActiveRepricingJob(job)) continue
     if (!manifest) {
       // Without the manifest there is no proof of which frozen targets this
-      // job owns, so it cannot be superseded or handed off safely.
+      // job owns, so it cannot be superseded safely.
       if (job.modelId !== undefined && job.modelId !== modelId) continue
       throw new Error("Cannot safely supersede a repricing job without its manifest.")
     }
@@ -1061,76 +571,38 @@ function planRepricingSupersession(modelId: string, newJob: { id: string; cutoff
       if (job.modelId !== undefined && job.modelId !== modelId) continue
       throw new Error("Cannot safely supersede a repricing job with an invalid manifest.")
     }
-    const coversModel = manifest.frozenVersions.some(version => version.modelId === modelId) || manifest.frozenTargets.some(target => target.modelId === modelId)
-    if (!coversModel) {
-      if (job.modelId === modelId) throw new Error("Cannot safely supersede a repricing job whose manifest does not cover its model.")
-      continue
+    if (manifest.frozenVersions.length !== 1 || manifest.frozenTargets.some(target => target.modelId !== manifest.frozenVersions[0]!.modelId)) {
+      if (job.modelId !== undefined && job.modelId !== modelId) continue
+      throw new Error("Cannot safely supersede a mixed model repricing job.")
     }
+    const owner = manifest.frozenVersions[0]!
+    if (job.modelId !== undefined && job.modelId !== owner.modelId) throw new Error("Cannot safely supersede a repricing job whose manifest does not cover its model.")
+    if (owner.modelId !== modelId) continue
+    if (job.modelId !== owner.modelId || job.versionId !== owner.versionId) throw new Error("Cannot safely supersede a repricing job whose manifest does not cover its model.")
     const checkpoint = job.repricingCheckpoint ?? 0
     if (!Number.isInteger(checkpoint) || checkpoint < 0 || checkpoint > manifest.frozenTargets.length) throw new Error("Cannot safely supersede a repricing job with an invalid checkpoint.")
-    if (manifest.kind !== "model" && manifest.kind !== "migrated") throw new Error("Cannot safely supersede an unknown repricing job type.")
-    if (manifest.kind === "model" && manifest.frozenTargets.some(target => target.modelId !== modelId)) throw new Error("Cannot safely supersede a mixed model repricing job.")
-    for (const target of manifest.frozenTargets) if (target.modelId === modelId) extraTargets.push({ eventId: target.eventId, modelId, ...(manifest.kind === "migrated" || target.migrationProven ? { migrationProven: true } : {}) })
-    const remainingTargets = manifest.frozenTargets.slice(checkpoint).filter(target => target.modelId !== modelId)
-    // A running job's updatedAt is its latest progress write, not its original
-    // queue position. A continuation cannot safely inherit that timestamp, so
-    // an affected model must wait for the mixed job to finish rather than risk
-    // handing old-version work to a position after newer requests.
-    if (remainingTargets.length && job.status === "running") throw new Error("This model shares a running repricing job with other models. Wait for it to finish, then retry.")
     superseded.push({ ...job, status: "superseded", completedAt: updatedAt, updatedAt })
-    if (!remainingTargets.length) continue
-    if (manifest.kind !== "migrated" || !job.groupId || !job.versionId) throw new Error("Cannot safely hand off unaffected repricing targets.")
-    const remainingVersions = manifest.frozenVersions.filter(version => remainingTargets.some(target => target.modelId === version.modelId))
-    if (remainingVersions.length !== new Set(remainingTargets.map(target => target.modelId)).size) throw new Error("Cannot safely hand off repricing targets without their pricing versions.")
-    if (typeof job.updatedAt !== "string" || !job.updatedAt) throw new Error("Cannot safely hand off repricing targets without their queue position.")
-    continuations.push({
-      job: { id: crypto.randomUUID(), groupId: job.groupId, versionId: job.versionId, ...(remainingVersions.length === 1 ? { modelId: remainingVersions[0]!.modelId } : {}), status: "queued", totalEvents: remainingTargets.length, processedEvents: 0, repricingCheckpoint: 0, updatedAt: job.updatedAt },
-      manifest: { kind: "migrated", frozenCutoff: manifest.frozenCutoff, frozenTargets: remainingTargets, frozenVersions: remainingVersions },
-    })
   }
-  // A continuation reuses its predecessor's timestamp, which is exact while
-  // that timestamp is unique among the jobs that stay active. With a tie the
-  // replacement id cannot reproduce the predecessor's tie order, so refuse
-  // the handoff instead of silently reordering overlapping work.
-  const supersededIds = new Set(superseded.map(job => job.id))
-  const remainingActive = entries.filter(entry => isActiveRepricingJob(entry.job) && entry.job.id !== newJob.id && !supersededIds.has(entry.job.id))
-  const continuationTimestamps = new Set<string>()
-  for (const continuation of continuations) {
-    const timestamp = continuation.job.updatedAt
-    if (remainingActive.some(entry => entry.job.updatedAt === timestamp) || continuationTimestamps.has(timestamp) || timestamp === newJob.cutoff) throw new Error("Cannot preserve repricing queue order for unaffected targets.")
-    continuationTimestamps.add(timestamp)
-  }
-  return { superseded, continuations, extraTargets }
-}
-
-function mergeRepricingTargets(prepared: RepricingTarget[], extra: RepricingTarget[]) {
-  const byEvent = new Map(prepared.map(target => [target.eventId, target]))
-  for (const target of extra) {
-    const existing = byEvent.get(target.eventId)
-    if (existing) { if (target.migrationProven && !existing.migrationProven) byEvent.set(target.eventId, { ...existing, migrationProven: true }) }
-    else byEvent.set(target.eventId, target)
-  }
-  return [...byEvent.values()]
+  return superseded
 }
 
 /** Stage a model reprice request and atomically supersede active work for that
- * model in memory. Other-model legacy targets continue as a new job. The model
- * and version are revalidated synchronously immediately before the handoff, so
- * an awaited read cannot leave a stale request to commit later. */
+ * model in memory. The model and version are revalidated synchronously
+ * immediately before the handoff, so an awaited read cannot leave a stale
+ * request to commit later. */
 export function stageSupersedingRepricingJobInMemory(modelId: string, versionId: string, prepared: Awaited<ReturnType<typeof prepareRepricingTargets>>, pendingVersions: ModelOwnedPricingVersion[] = []) {
   const state = workspaceState()
   if (!memoryModelExists(modelId)) throw new Error("Local model not found.")
   if (![...state.modelVersions.values()].some(version => version.modelId === modelId && version.id === versionId)
     && !pendingVersions.some(version => version.modelId === modelId && version.id === versionId)) throw new Error("Model pricing version not found.")
   const entries = [...state.jobs.values()].filter(isActiveRepricingJob).map(job => ({ job, manifest: state.manifests.get(job.id) }))
-  const plan = planRepricingSupersession(modelId, prepared, entries)
-  for (const job of plan.superseded) state.jobs.set(job.id, job)
-  for (const continuation of plan.continuations) { state.jobs.set(continuation.job.id, continuation.job); state.manifests.set(continuation.job.id, continuation.manifest) }
-  stageRepricingJob(modelId, versionId, { ...prepared, targets: mergeRepricingTargets(prepared.targets, plan.extraTargets) })
+  const superseded = planRepricingSupersession(modelId, entries)
+  for (const job of superseded) state.jobs.set(job.id, job)
+  stageRepricingJob(modelId, versionId, prepared)
 }
 
-/** Same handoff, in the caller's commit transaction. The new request, the old
- * job's terminal status and any continuation commit together or not at all. */
+/** Same handoff, in the caller's commit transaction. The new request and the
+ * old job's terminal status commit together or not at all. */
 export async function stageSupersedingRepricingJobInTransaction(transaction: Transaction, modelId: string, versionId: string, prepared: Awaited<ReturnType<typeof prepareRepricingTargets>>) {
   // Authoritative validation at the write boundary. The preceding standalone
   // reads are advisory: a concurrent delete or version change must never leave
@@ -1146,10 +618,9 @@ export async function stageSupersedingRepricingJobInTransaction(transaction: Tra
     const manifest = await transaction.get(manifestsRef().doc(job.id))
     return { job, manifest: manifest.exists ? manifest.data() as RepricingManifest : undefined }
   }))
-  const plan = planRepricingSupersession(modelId, prepared, entries)
-  for (const job of plan.superseded) transaction.set(jobsRef().doc(job.id), job)
-  for (const continuation of plan.continuations) { transaction.create(jobsRef().doc(continuation.job.id), continuation.job); transaction.create(manifestsRef().doc(continuation.job.id), continuation.manifest) }
-  stageRepricingJob(modelId, versionId, { ...prepared, targets: mergeRepricingTargets(prepared.targets, plan.extraTargets) }, transaction)
+  const superseded = planRepricingSupersession(modelId, entries)
+  for (const job of superseded) transaction.set(jobsRef().doc(job.id), job)
+  stageRepricingJob(modelId, versionId, prepared, transaction)
 }
 
 export async function createModelRepricingJob(modelId: string, versionId: string) {
@@ -1171,14 +642,13 @@ export async function createModelRepricingJob(modelId: string, versionId: string
 export async function prepareRepricingTargets(modelId: string) {
   const cutoff = new Date().toISOString()
   const { listUsageEvents } = await import("./analytics")
-  const ownership = isMemory() ? new Set<string>() : new Set((await ownershipRef().where("modelId", "==", modelId).get()).docs.map(doc => doc.id))
-  const targets: RepricingTarget[] = (await listUsageEvents(undefined, cutoff)).filter(event => (event.providerModelId === modelId || event.pricingModelId === modelId || ownership.has(event.id)) && event.sharedUsage?.role !== "consumer").map(event => ({ eventId: event.id, modelId, ...(ownership.has(event.id) ? { migrationProven: true } : {}) }))
+  const targets: RepricingTarget[] = (await listUsageEvents(undefined, cutoff)).filter(event => (event.providerModelId === modelId || event.pricingModelId === modelId) && event.sharedUsage?.role !== "consumer").map(event => ({ eventId: event.id, modelId }))
   return { targets, cutoff, id: crypto.randomUUID() }
 }
 
 export function stageRepricingJob(modelId: string, versionId: string, prepared: Awaited<ReturnType<typeof prepareRepricingTargets>>, transaction?: Transaction) {
   const { targets, cutoff, id } = prepared
-  const job: StoredPricingJob = { id, modelId, groupId: "", versionId, status: "queued", totalEvents: targets.length, processedEvents: 0, repricingCheckpoint: 0, updatedAt: cutoff }
+  const job: StoredPricingJob = { id, modelId, versionId, status: "queued", totalEvents: targets.length, processedEvents: 0, repricingCheckpoint: 0, updatedAt: cutoff }
   const manifest: RepricingManifest = { kind: "model", frozenTargets: targets, frozenVersions: [{ modelId, versionId }], frozenCutoff: cutoff }
   if (transaction) { transaction.create(manifestsRef().doc(id), manifest); transaction.create(jobsRef().doc(id), job) }
   else { workspaceState().manifests.set(id, manifest); workspaceState().jobs.set(id, job) }
@@ -1228,9 +698,7 @@ async function runPricingJob(jobId: string, generation?: number) {
     if (!validManifestShape(manifest)) throw new Error("Invalid repricing job manifest.")
     const targets = manifest.frozenTargets
     const versions = manifest.frozenVersions
-    if (manifest.kind === "model" && (versions.length !== 1 || job.modelId !== versions[0]?.modelId || job.versionId !== versions[0]?.versionId || targets.some(target => target.modelId !== job!.modelId))) throw new Error("Invalid model repricing job manifest.")
-    if (manifest.kind !== "model" && manifest.kind !== "migrated") throw new Error("Unknown repricing job type.")
-    if (manifest.kind === "migrated" && (!job.groupId || !job.versionId)) throw new Error("Invalid migrated repricing job.")
+    if (versions.length !== 1 || job.modelId !== versions[0]?.modelId || job.versionId !== versions[0]?.versionId || targets.some(target => target.modelId !== job!.modelId)) throw new Error("Invalid model repricing job manifest.")
     const checkpoint = job.repricingCheckpoint ?? 0
     if (!Number.isInteger(checkpoint) || checkpoint < 0 || checkpoint > targets.length) throw new Error("Invalid repricing checkpoint.")
     await waitAtRepricingClaimGate()
@@ -1256,7 +724,7 @@ async function runPricingJob(jobId: string, generation?: number) {
         await paceRepricingBatch()
       }
       const target = targets[index]!
-      await repriceExactUsageEvent({ ...target, versionId: versionsByModel.get(target.modelId)!, migrationProven: manifest.kind === "migrated" || target.migrationProven === true, fence: { jobId: job.id, index } })
+      await repriceExactUsageEvent({ ...target, versionId: versionsByModel.get(target.modelId)!, fence: { jobId: job.id, index } })
       invalidatePricingJobs()
       state.repricingPaceBudget += 1
     }

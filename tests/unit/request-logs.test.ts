@@ -10,7 +10,6 @@ import type { UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
 import { GET } from "../../packages/gateway-ai/src/server/routes/api/admin/request-logs/index"
 import type { RequestLogsPage } from "../../packages/gateway-ai/src/contracts/request-logs"
 import { createApiKey, deleteApiKey, upsertAlias, upsertCombo, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
-import { syncModelPricingGroups, updatePricingGroup } from "../../packages/gateway-ai/src/server/model-pricing"
 
 initializeAiPersistence()
 process.env.SQLITE_PATH = ":memory:"
@@ -134,12 +133,10 @@ test("request log API limits requests rather than attempts and exposes payload-m
   })
 })
 
-test("request history and filters use resolved group names for gateway, upstream and alias IDs", async () => {
+test("request history and filters use resolved model names for gateway, upstream and alias IDs", async () => {
   await runInWorkspace({ id: "resolved-history-names", storageMode: "scoped" }, async () => {
     const provider = await upsertProvider({ name: "Provider", prefix: "resolved", baseUrl: "https://example.test/v1", protocol: "openai-chat", authType: "none", headers: {}, enabled: true })
     const model = await upsertModel(provider.id, { name: "GPT 6.1 Sol", gatewayModelId: "resolved/gpt-6.1-sol", upstreamModel: "gpt-6.1-sol", enabled: true })
-    const group = (await syncModelPricingGroups()).find(entry => entry.memberModelIds.includes(model.id))!
-    await updatePricingGroup(group.id, group.memberModelIds, undefined, "GPT-6.1 Sol")
     await upsertAlias({ alias: "sol-alias", name: "Alias label", targetModelId: model.gatewayModelId })
     const ids = [model.gatewayModelId, model.upstreamModel, "sol-alias"]
     await upsertCombo({ combo: "sol-route", name: "Sol Route", members: [{ modelId: model.gatewayModelId }] })
@@ -153,7 +150,7 @@ test("request history and filters use resolved group names for gateway, upstream
     expect(response.status).toBe(200)
     const page = await response.json() as RequestLogsPage
     expect(page.events).toHaveLength(3)
-    expect(page.events.every(row => row.modelName === "GPT-6.1 Sol")).toBe(true)
+    expect(page.events.every(row => row.modelName === "GPT 6.1 Sol")).toBe(true)
     expect(page.models).toEqual(empty.models)
     const filtered = await (await GET(new Request(`http://localhost/api/admin/request-logs?${new URLSearchParams({ ...query, model: model.gatewayModelId })}`))).json() as RequestLogsPage
     expect(filtered.events.map(row => row.gatewayModelId).sort()).toEqual(ids.slice(0, 2).sort())

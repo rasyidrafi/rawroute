@@ -178,7 +178,7 @@ test("public analytics use the shared state when no workspace is public", async 
   await expect(page.locator('[data-slot="empty-state"][data-treatment="card"]')).toBeVisible()
 })
 
-test("routing, budgets, pricing, and tools expose specific empty states in Chrome", async ({ page }) => {
+test("routing, budgets, and tools expose specific empty states in Chrome", async ({ page }) => {
   const noTargets = { combos: [], models: [], sharedModels: [] }
   await page.route("**/api/admin/combos", route => route.fulfill({ json: noTargets }))
   await page.route("**/api/admin/budgets", route => route.fulfill({ json: {
@@ -191,11 +191,6 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
     apiKeys: [],
     codexAccounts: [],
   } }))
-  await page.route("**/api/admin/model-editor", route => route.fulfill({ json: { providers: [], models: [], groups: [], prices: {} } }))
-  await page.route("**/api/admin/model-pricing**", route => {
-    const url = new URL(route.request().url())
-    return route.fulfill({ json: url.searchParams.has("catalog") ? { models: [] } : { groups: [], models: [], ungroupedModels: [], jobs: [] } })
-  })
   await page.route("**/api/admin/tool-gateway/status", route => route.fulfill({ json: { state: "available" } }))
 
   await authenticate(page)
@@ -216,13 +211,6 @@ test("routing, budgets, pricing, and tools expose specific empty states in Chrom
   await expect(page.getByRole("heading", { name: "No Unlimited Mode sessions yet" })).toBeVisible()
   await page.getByRole("tab", { name: "Beyond Limits" }).click()
   await expect(page.getByRole("heading", { name: "No enabled models available" })).toHaveCount(1)
-
-  await page.goto("/dashboard/ai/model-catalog")
-  await expect(page.getByText("No models yet.")).toBeVisible()
-  await expect(page.getByText("Repricing history")).toHaveCount(0)
-  await page.getByRole("button", { name: "New group" }).click()
-  await expect(page.getByRole("button", { name: "Save group", exact: true })).toBeDisabled()
-  await page.getByRole("button", { name: "Cancel" }).click()
 
   await page.goto("/dashboard/tools/catalog")
   await expect(page.getByRole("heading", { name: "No workspace-scoped data" })).toBeVisible()

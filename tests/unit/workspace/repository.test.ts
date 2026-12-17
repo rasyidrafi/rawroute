@@ -6,7 +6,7 @@ import { authenticateProxyKey } from "../../../packages/gateway-ai/src/server/au
 import { logs } from "../../../packages/observability/src/server/store"
 import { requestContext } from "../../../packages/observability/src/server/request-context"
 import { recordLog } from "../../../packages/gateway-ai/src/server/logging"
-import { listPricingVersions, savePricingVersion, syncModelPricingGroups } from "../../../packages/gateway-ai/src/server/model-pricing"
+import { saveModelPricingVersion } from "../../../packages/gateway-ai/src/server/model-pricing"
 import { _deleteMemoryApiKeyIndex, _resetMemoryBackend, createApiKey, findIndexedApiKeyByValue, listApiKeys, listModels, listProviders, upsertModel, upsertProvider } from "../../../packages/gateway-ai/src/server/store"
 import { runInWorkspace } from "../../../packages/platform/src/server/workspace-context"
 import { createWorkspace, deleteWorkspace, getWorkspace, listWorkspaces, renameWorkspace, resetWorkspacesForTests } from "../../../packages/platform/src/server/runtime"
@@ -23,14 +23,11 @@ async function configureWorkspacePricing(gatewayModelId: string, upstreamModel: 
     upstreamModel,
     enabled: true,
   })
-  const group = (await syncModelPricingGroups()).find((entry) => entry.memberModelIds.includes(model.id))
-  if (!group) throw new Error(`Missing pricing group for ${gatewayModelId}`)
-  const versions = await listPricingVersions(group.id)
-  await savePricingVersion({
-    groupId: group.id,
-    mode: versions.length ? "replace" : "new",
+  await saveModelPricingVersion({
+    modelId: model.id,
     rates: { inputMicrosPerMillion, outputMicrosPerMillion, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 },
     contextTiers: [],
+    serviceTiers: [],
   })
 }
 

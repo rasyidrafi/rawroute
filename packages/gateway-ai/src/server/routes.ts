@@ -17,7 +17,6 @@ import * as ApiAdminRealtimeByCall from "./routes/api/admin/realtime/by-call/ind
 import * as ApiAdminLimits from "./routes/api/admin/limits/index"
 import * as ApiAdminModelPricingJobsByJob from "./routes/api/admin/model-pricing/jobs/by-job/index"
 import * as ApiAdminModelPricingJobs from "./routes/api/admin/model-pricing/jobs/index"
-import * as ApiAdminModelPricingModels from "./routes/api/admin/model-pricing/models/index"
 import * as ApiAdminModelPricing from "./routes/api/admin/model-pricing/index"
 import * as ApiAdminModelEditor from "./routes/api/admin/model-editor/index"
 import * as ApiAdminModelShares from "./routes/api/admin/model-shares/index"
@@ -77,7 +76,6 @@ export const aiServerRoutes = { id: "ai", routes: [
   apiRoute(ApiAdminLimits, "workspace", "/api/admin/limits"),
   apiRoute(ApiAdminModelPricingJobsByJob, "workspace", "/api/admin/model-pricing/jobs/:jobId"),
   apiRoute(ApiAdminModelPricingJobs, "workspace", "/api/admin/model-pricing/jobs"),
-  apiRoute(ApiAdminModelPricingModels, "workspace", "/api/admin/model-pricing/models"),
   apiRoute(ApiAdminModelPricing, "workspace", "/api/admin/model-pricing"),
   apiRoute(ApiAdminModelEditor, "workspace", "/api/admin/model-editor"),
   apiRoute(ApiAdminModelShares, "workspace", "/api/admin/model-shares"),
