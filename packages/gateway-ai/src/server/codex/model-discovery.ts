@@ -2,9 +2,12 @@ import { mapConcurrent } from "@rawroute/platform/server/concurrency"
 import { localCacheCompareAndDelete, localCacheGet, localCacheSet, localCacheSetIfAbsent } from "@rawroute/platform/server/local-cache"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 
-import type { ProviderApiKey } from "../../contracts/domain"
+import type { CanonicalModelSummary, ProviderApiKey } from "../../contracts/domain"
 import type { CodexDiscoveryStatus } from "../../contracts/codex"
 import { isLiveTarget, builtInCodexModels } from "../../contracts/catalog"
+import { pricing as catalogPricing } from "../catalog-plan"
+import { findModelsDevCanonicalModels } from "../models-dev"
+import { syncModelPricingVersion } from "../model-pricing"
 import { listProviderModels, listProviders, reconcileDiscoveredModel, routingConfigurationRevision } from "../store"
 import { listCodexAccounts } from "./oauth"
 import { fetchCodexAccount, prepareCodexAccount, readCodexAccountRevision } from "./upstream"
@@ -209,6 +212,16 @@ async function refresh(force: boolean, workspaceId: string): Promise<CodexDiscov
       if (model.source === "discovered" && !isLiveTarget(provider, model) && !candidates.has(model.upstreamModel)) candidates.set(model.upstreamModel, { name: model.name, accountIds: [] })
     }
     const existingByGatewayId = new Map(existing.map(model => [model.gatewayModelId, model]))
+    // The backend response is the only availability source. A models.dev
+    // OpenAI entry with the exact slug only fixes the catalog link and its
+    // published pricing; it never adds or removes a discovered model.
+    let catalogById = new Map<string, CanonicalModelSummary>()
+    try {
+      const matches = await findModelsDevCanonicalModels([...candidates.keys()].map(id => `openai/${id}`))
+      catalogById = new Map(matches.filter(entry => entry.provider === "openai").map(entry => [entry.id.slice("openai/".length), entry]))
+    } catch {
+      catalogById = new Map()
+    }
     await mapConcurrent([...candidates], 1, async ([id, observed]) => {
       if (builtInCodexModels.includes(id)) { status.skipped++; return }
       const gatewayModelId = `codex/${id}`
@@ -218,9 +231,13 @@ async function refresh(force: boolean, workspaceId: string): Promise<CodexDiscov
       const retained = model?.discovery?.accountIds.filter(accountId => failed.has(accountId)) || []
       const accountIds = [...new Set([...observed.accountIds, ...retained])].sort()
       const discovery = { lastSeenAt: observed.accountIds.length ? status.attemptedAt : model?.discovery?.lastSeenAt, accountIds, stale: !observed.accountIds.length }
+      const catalog = catalogById.get(id)
+      const fixedCatalogLink = catalog ? { id: catalog.id, source: catalog.source, name: catalog.name, provider: catalog.provider } : undefined
       try {
-        await reconcileDiscoveredModel(provider.id, { gatewayModelId, upstreamModel: id, name: observed.name, discovery })
+        const saved = await reconcileDiscoveredModel(provider.id, { gatewayModelId, upstreamModel: id, name: observed.name, discovery, fixedCatalogLink })
         if (!model) status.added++
+        const schedule = catalog && catalogPricing(catalog)
+        if (schedule) await syncModelPricingVersion({ ...schedule, modelId: saved.id })
       } catch (error) {
         if (error instanceof Error && error.message === "Custom model owns this gateway ID.") status.skipped++
         else throw error

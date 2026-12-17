@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@rawroute/ui/tabs"
 import { AdditionalPayload } from "./additional-payload"
 import {protocolLabels,protocolPaths,type Protocol} from "../../contracts/domain"
 import type { CanonicalModelSummary, Model, Provider } from "../../contracts/domain"
+import { isFixedCatalogModel } from "../../contracts/catalog"
 import type { ModelEditorDetail, ModelEditorSave } from "../../contracts/model-editor"
 import { scheduleValues, initialPricing, importCatalog, PricingEditor, rateFields, type PricingDraft } from "./model-editor-pricing"
 
@@ -36,26 +37,27 @@ function ModelEditorSkeleton({ model, onCancel, lockedProtocol }: { lockedProtoc
     <Tabs defaultValue="catalog" spacing="comfortable">
       <TabsList><TabsTrigger disabled value="catalog">Catalog</TabsTrigger><TabsTrigger disabled value="pricing">Pricing</TabsTrigger><TabsTrigger disabled value="defaults">Request defaults</TabsTrigger></TabsList>
       <TabsContent value="catalog" spacing="stack">
-        {model.source !== "discovered" && <><div className="grid gap-4 sm:grid-cols-2">{field("Model name")}{field("Gateway model ID")}</div>{field("Upstream model ID")}</>}
-        {!lockedProtocol && <div className="grid gap-2"><span className="text-sm font-medium">Upstream protocol</span><Skeleton className="h-9 w-full" /></div>}
-        <div className="space-y-2"><div className="text-sm font-medium">Canonical upstream</div><div className="text-xs text-muted-foreground">Select a models.dev reference. Edit local rates in Pricing.</div><Skeleton className="h-12 w-full" /></div>
-        {model.catalogReference?.source === "models.dev" && <CanonicalPreviewSkeleton />}
+        {(model.source !== "discovered" || isFixedCatalogModel(model)) && <><div className="grid gap-4 sm:grid-cols-2">{field("Model name")}{field("Gateway model ID")}</div>{field("Upstream model ID")}</>}
+        {!lockedProtocol && !isFixedCatalogModel(model) && <div className="grid gap-2"><span className="text-sm font-medium">Upstream protocol</span><Skeleton className="h-9 w-full" /></div>}
+        <div className="space-y-2"><div className="text-sm font-medium">Canonical upstream</div><div className="text-xs text-muted-foreground">{isFixedCatalogModel(model) ? "Fixed to the matched models.dev catalog model. Identity and pricing follow the catalog." : "Select a models.dev reference. Edit local rates in Pricing."}</div><Skeleton className="h-12 w-full" /></div>
+        {(model.catalogReference?.source === "models.dev" || model.fixedCatalogLink?.source === "models.dev") && <CanonicalPreviewSkeleton />}
       </TabsContent>
     </Tabs>
     <DialogFooter><Button variant="outline" className="sm:mr-auto" disabled><HistoryIcon />Reprice…</Button><Button variant="outline" onClick={onCancel}><XIcon />Cancel</Button><Button disabled><SaveIcon />Save</Button></DialogFooter>
   </div>
 }
 
-function linkedCatalogQuery(reference: Model["catalogReference"] | null, selected?: CanonicalModelSummary) {
+function linkedCatalogQuery(reference: Model["catalogReference"] | Model["fixedCatalogLink"] | null, selected?: CanonicalModelSummary) {
   return reference?.source === "models.dev" && reference.id !== selected?.id ? `/api/admin/model-pricing?${new URLSearchParams({ catalog: "models.dev", modelId: reference.id })}` : null
 }
 
-function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provider; detail?: ModelEditorDetail; onCancel: () => void; onSaved: () => Promise<void> }) {
-  const { apiPost } = useDashboardApi()
+type EditorDraftState = ReturnType<typeof useEditorDraftState>
+function useEditorDraftState(provider: Provider, detail?: ModelEditorDetail) {
   const model = detail?.model
   const [protocol,setProtocol] = useState<Protocol | "inherit">(model?.protocolOverride ?? "inherit")
-  const effective = protocol === "inherit" ? provider.protocol : protocol
   const discovered = model?.source === "discovered"
+  const fixedLink = isFixedCatalogModel(model)
+  const fixedReference = fixedLink ? model!.fixedCatalogLink! : null
   const [name, setName] = useState(model?.name || "")
   const [gateway, setGateway] = useState(() => (model?.gatewayModelId || model?.id || "").replace(`${provider.prefix}/`, ""))
   const [upstream, setUpstream] = useState(model?.upstreamModel || "")
@@ -63,19 +65,58 @@ function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provid
   const [reasoning, setReasoning] = useState(model?.requestDefaults?.reasoning ?? null)
   const [tier,setTier]=useState(model?.requestDefaults?.serviceTier ? `tier:${model.requestDefaults.serviceTier}` : "inherit")
   const [payload, setPayload] = useState(model?.requestDefaults?.payload ? JSON.stringify(model.requestDefaults.payload, null, 2) : "")
-  const {pricing,setDraft,selectCatalog,pricingOrigin,catalog,loadingPreview} = usePricingSelection(detail,reference,setReference)
+  const pricingSelection = usePricingSelection(detail, fixedLink ? fixedReference : reference, setReference)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   const [original] = useState(()=>initialPricing(detail))
   const [initialVersionId] = useState(() => detail?.currentVersion?.id ?? null)
-  const changed = pricesDiffer(original,pricing)
-  const submit = (reprice:boolean) => submitModelEditor({provider,model,discovered,name,gateway,upstream,protocol,reference,reasoning,tier,payload,pricing,ratesChanged: changed, ...(reprice ? {repriceFromVersion:initialVersionId}:{}),apiPost,onSaved,setError,setPending})
-  return <form className="grid gap-4" onSubmit={event=>{event.preventDefault();void submit(false)}}><DialogHeader><DialogTitle>{model ? "Configure model" : "Add model"}</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader><Tabs defaultValue="catalog" spacing="comfortable"><TabsList><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="pricing">Pricing</TabsTrigger><TabsTrigger value="defaults">Request defaults</TabsTrigger></TabsList><TabsContent value="catalog" spacing="stack">
-    <IdentityFields {...{ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix: provider.prefix }} />
-    {provider.prefix !== 'codex' && <ProtocolField value={protocol} inherited={provider.protocol} onChange={setProtocol}/>}
-    <CanonicalModelPicker linkedName={reference?.name} loadingPreview={loadingPreview} canonicalModel={catalog ?? null} canonicalModelId={reference?.id || ""} setCanonicalModel={selectCatalog} />
-    <PrefillNotice visible={pricingOrigin.current === "prefill"} />
-    </TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor effective={effective} reference={reference ? `${reference.source} · ${reference.id}` : undefined} loading={loadingPreview} draft={pricing} onChange={setDraft} catalog={catalog} /></TabsContent><TabsContent value="defaults" spacing="stack"><div className="grid gap-3 rounded-lg border p-3"><RequestPolicyFields reasoning={reasoning} tier={tier} tiers={pricing.serviceTiers.map(t=>t.serviceTier)} onReasoning={setReasoning} onTier={v=>setTier(v === 'inherit' ? v : `tier:${v.replace(/^tier:/, '')}`)}/><AdditionalPayload label="Additional request defaults (JSON)" value={payload} onChange={setPayload} hint="Defaults fill fields omitted by the client." /><ModelTest model={model} reasoning={reasoning} tier={tier} payload={payload}/></div></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<EditorActions existing={Boolean(model)} changed={changed} pricing={pricing} pending={pending} onCancel={onCancel} reprice={()=>void submit(true)}/></form>
+  const changed = pricesDiffer(original,pricingSelection.pricing)
+  return { model, protocol, setProtocol, effective: protocol === "inherit" ? provider.protocol : protocol, discovered, fixedLink, fixedReference, name, setName, gateway, setGateway, upstream, setUpstream, reference, reasoning, setReasoning, tier, setTier, payload, setPayload, ...pricingSelection, pending, setPending, error, setError, initialVersionId, changed }
+}
+
+function EditorDraft({ provider, detail, onCancel, onSaved }: { provider: Provider; detail?: ModelEditorDetail; onCancel: () => void; onSaved: () => Promise<void> }) {
+  const { apiPost } = useDashboardApi()
+  const draft: EditorDraftState = useEditorDraftState(provider, detail)
+  const { model, discovered, fixedLink, pricing, setDraft, selectCatalog, pricingOrigin, catalog, loadingPreview, pending, setPending, error, setError, initialVersionId, changed } = draft
+  const submit = (reprice:boolean) => submitModelEditor({provider,model,discovered,fixed: fixedLink,name: draft.name,gateway: draft.gateway,upstream: draft.upstream,protocol: draft.protocol,reference: draft.reference,reasoning: draft.reasoning,tier: draft.tier,payload: draft.payload,pricing,ratesChanged: fixedLink ? false : changed, ...(reprice ? {repriceFromVersion:initialVersionId}:{}),apiPost,onSaved,setError,setPending})
+  const canonicalReference = fixedLink ? draft.fixedReference : draft.reference
+  return <form className="grid gap-4" onSubmit={event=>{event.preventDefault();void submit(false)}}><DialogHeader><DialogTitle>{model ? "Configure model" : "Add model"}</DialogTitle><DialogDescription>Changes apply to future requests.</DialogDescription></DialogHeader><Tabs defaultValue="catalog" spacing="comfortable"><TabsList><TabsTrigger value="catalog">Catalog</TabsTrigger><TabsTrigger value="pricing">Pricing</TabsTrigger><TabsTrigger value="defaults">Request defaults</TabsTrigger></TabsList><TabsContent value="catalog" spacing="stack"><CatalogTab provider={provider} discovered={discovered} fixed={fixedLink} name={draft.name} setName={draft.setName} gateway={draft.gateway} setGateway={draft.setGateway} upstream={draft.upstream} setUpstream={draft.setUpstream} protocol={draft.protocol} setProtocol={draft.setProtocol} canonicalReference={canonicalReference} catalog={catalog} loadingPreview={loadingPreview} selectCatalog={selectCatalog} showPrefill={!fixedLink && pricingOrigin.current === "prefill"} /></TabsContent><TabsContent value="pricing" spacing="stack"><PricingEditor effective={draft.effective} readOnly={fixedLink} reference={canonicalReference ? `${canonicalReference.source} · ${canonicalReference.id}` : undefined} loading={loadingPreview} draft={pricing} onChange={setDraft} catalog={catalog} /></TabsContent><TabsContent value="defaults" spacing="stack"><DefaultsTab model={model} reasoning={draft.reasoning} setReasoning={draft.setReasoning} tier={draft.tier} setTier={draft.setTier} payload={draft.payload} setPayload={draft.setPayload} serviceTiers={pricing.serviceTiers} /></TabsContent></Tabs>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<EditorActions existing={Boolean(model)} changed={changed} pricing={pricing} pending={pending} onCancel={onCancel} reprice={()=>void submit(true)}/></form>
+}
+
+type CatalogTabProps = {
+  provider: Provider; discovered: boolean; fixed: boolean
+  name: string; setName: (value: string) => void
+  gateway: string; setGateway: (value: string) => void
+  upstream: string; setUpstream: (value: string) => void
+  protocol: Protocol | "inherit"; setProtocol: (value: Protocol | "inherit") => void
+  canonicalReference: Model["catalogReference"] | Model["fixedCatalogLink"] | null
+  catalog?: CanonicalModelSummary; loadingPreview: boolean
+  selectCatalog: (item: CanonicalModelSummary | null) => void
+  showPrefill: boolean
+}
+function CatalogTab(props: CatalogTabProps) {
+  const { provider, discovered, fixed, protocol, setProtocol, canonicalReference, catalog, loadingPreview, selectCatalog, showPrefill } = props
+  const showProtocol = provider.prefix !== 'codex' && !fixed
+  return <>
+    <IdentityFields discovered={discovered} fixed={fixed} name={props.name} setName={props.setName} gateway={props.gateway} setGateway={props.setGateway} upstream={props.upstream} setUpstream={props.setUpstream} prefix={provider.prefix} />
+    {showProtocol && <ProtocolField value={protocol} inherited={provider.protocol} onChange={setProtocol} />}
+    <CanonicalModelPicker fixed={fixed} linkedName={canonicalReference?.name} loadingPreview={loadingPreview} canonicalModel={catalog ?? null} canonicalModelId={canonicalReference?.id || ""} setCanonicalModel={selectCatalog} />
+    <PrefillNotice visible={showPrefill} />
+  </>
+}
+
+type DefaultsTabProps = {
+  model?: Model
+  reasoning: NonNullable<NonNullable<Model["requestDefaults"]>["reasoning"]> | null
+  setReasoning: (value: NonNullable<NonNullable<Model["requestDefaults"]>["reasoning"]> | null) => void
+  tier: string
+  setTier: (value: string) => void
+  payload: string
+  setPayload: (value: string) => void
+  serviceTiers: PricingDraft["serviceTiers"]
+}
+function DefaultsTab({ model, reasoning, setReasoning, tier, setTier, payload, setPayload, serviceTiers }: DefaultsTabProps) {
+  return <div className="grid gap-3 rounded-lg border p-3"><RequestPolicyFields reasoning={reasoning} tier={tier} tiers={serviceTiers.map(t=>t.serviceTier)} onReasoning={setReasoning} onTier={v=>setTier(v === 'inherit' ? v : `tier:${v.replace(/^tier:/, '')}`)} /><AdditionalPayload label="Additional request defaults (JSON)" value={payload} onChange={setPayload} hint="Defaults fill fields omitted by the client." /><ModelTest model={model} reasoning={reasoning} tier={tier} payload={payload} /></div>
 }
 
 function PrefillNotice({ visible }: { visible: boolean }) {
@@ -107,19 +148,21 @@ function ProtocolField({value,inherited,onChange}:{value:Protocol|'inherit';inhe
 }
 function pricesDiffer(original:PricingDraft,current:PricingDraft){const before=scheduleValues(original),after=scheduleValues(current);return before.size!==after.size||[...before].some(([k,v])=>after.get(k)!==v)}
 function validPricing(draft:PricingDraft){try{validatePricingDraft(draft);return true}catch{return false}}
-function IdentityFields({ discovered, name, setName, gateway, setGateway, upstream, setUpstream, prefix }: { discovered: boolean; name: string; setName: (value: string) => void; gateway: string; setGateway: (value: string) => void; upstream: string; setUpstream: (value: string) => void; prefix: string }) {
-    return <>{!discovered && <><div className="grid gap-4 sm:grid-cols-2"><FormField label="Model name"><Input aria-label="Model name" value={name} placeholder="GPT-4.1 mini" onChange={event => setName(event.target.value)} required /></FormField><FormField label="Gateway model ID"><div className="flex h-9 overflow-hidden rounded-lg border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"><span className="flex shrink-0 items-center border-r bg-muted px-3 font-mono text-sm text-muted-foreground">{prefix}/</span><Input variant="code" className="h-full" value={gateway} placeholder="fast" onChange={event => setGateway(event.target.value)} required /></div></FormField></div><FormField label="Upstream model ID"><Input value={upstream} placeholder="gpt-4.1-mini" onChange={event => setUpstream(event.target.value)} required /></FormField></>}</>
+function IdentityFields({ discovered, fixed, name, setName, gateway, setGateway, upstream, setUpstream, prefix }: { discovered: boolean; fixed?: boolean; name: string; setName: (value: string) => void; gateway: string; setGateway: (value: string) => void; upstream: string; setUpstream: (value: string) => void; prefix: string }) {
+    if (discovered && !fixed) return null
+    if (fixed) return <><div className="grid gap-4 sm:grid-cols-2"><FormField label="Model name"><Input aria-label="Model name" value={name} disabled /></FormField><FormField label="Gateway model ID"><div className="flex h-9 overflow-hidden rounded-lg border border-input bg-muted/30"><span className="flex shrink-0 items-center border-r bg-muted px-3 font-mono text-sm text-muted-foreground">{prefix}/</span><Input variant="code" className="h-full" value={gateway} disabled /></div></FormField></div><FormField label="Upstream model ID"><Input aria-label="Upstream model ID" value={upstream} disabled /></FormField></>
+    return <><div className="grid gap-4 sm:grid-cols-2"><FormField label="Model name"><Input aria-label="Model name" value={name} placeholder="GPT-4.1 mini" onChange={event => setName(event.target.value)} required /></FormField><FormField label="Gateway model ID"><div className="flex h-9 overflow-hidden rounded-lg border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"><span className="flex shrink-0 items-center border-r bg-muted px-3 font-mono text-sm text-muted-foreground">{prefix}/</span><Input variant="code" className="h-full" value={gateway} placeholder="fast" onChange={event => setGateway(event.target.value)} required /></div></FormField></div><FormField label="Upstream model ID"><Input aria-label="Upstream model ID" value={upstream} placeholder="gpt-4.1-mini" onChange={event => setUpstream(event.target.value)} required /></FormField></>
 }
 
-type SubmitProps = { tier:string; protocol:Protocol|"inherit"; repriceFromVersion?:string|null; provider: Provider; model?: Model; discovered: boolean; name: string; gateway: string; upstream: string; reference: Model["catalogReference"] | null; reasoning: NonNullable<NonNullable<Model["requestDefaults"]>["reasoning"]> | null; payload: string; pricing: PricingDraft; ratesChanged: boolean; apiPost: ReturnType<typeof useDashboardApi>["apiPost"]; onSaved: () => Promise<void>; setError: (value: string) => void; setPending: (value: boolean) => void }
-async function submitModelEditor({ protocol, repriceFromVersion, provider, model, discovered, name, gateway, upstream, reference, reasoning, tier, payload, pricing, ratesChanged, apiPost, onSaved, setError, setPending }: SubmitProps) {
+type SubmitProps = { tier:string; protocol:Protocol|"inherit"; repriceFromVersion?:string|null; provider: Provider; model?: Model; discovered: boolean; fixed?: boolean; name: string; gateway: string; upstream: string; reference: Model["catalogReference"] | null; reasoning: NonNullable<NonNullable<Model["requestDefaults"]>["reasoning"]> | null; payload: string; pricing: PricingDraft; ratesChanged: boolean; apiPost: ReturnType<typeof useDashboardApi>["apiPost"]; onSaved: () => Promise<void>; setError: (value: string) => void; setPending: (value: boolean) => void }
+async function submitModelEditor({ protocol, repriceFromVersion, provider, model, discovered, fixed, name, gateway, upstream, reference, reasoning, tier, payload, pricing, ratesChanged, apiPost, onSaved, setError, setPending }: SubmitProps) {
     setError("")
     try {
       let parsed: unknown = null
       if (payload.trim()) { try { parsed = JSON.parse(payload) } catch { throw new Error("Enter valid JSON for request defaults.") } }
       if (parsed !== null && (typeof parsed !== "object" || Array.isArray(parsed))) throw new Error("Request defaults must be a JSON object.")
-      const patch: ModelEditorSave & { providerId: string } = { providerId: provider.id, repriceFromVersion, ...(model ? { modelId: model.id } : {}), identity: discovered ? {} : { name, gatewayModelId: `${provider.prefix}/${gateway}`, upstreamModel: upstream }, patch: {protocolOverride:protocol==="inherit"?null:protocol, catalogReference: reference, requestDefaults: { reasoning, serviceTier:tier==="inherit"?null:tier.replace(/^tier:/, ""), payload: parsed as Record<string, unknown> | null } } }
-      if (ratesChanged) {
+      const patch: ModelEditorSave & { providerId: string } = { providerId: provider.id, repriceFromVersion, ...(model ? { modelId: model.id } : {}), identity: discovered ? {} : { name, gatewayModelId: `${provider.prefix}/${gateway}`, upstreamModel: upstream }, patch: fixed ? { requestDefaults: { reasoning, serviceTier:tier==="inherit"?null:tier.replace(/^tier:/, ""), payload: parsed as Record<string, unknown> | null } } : {protocolOverride:protocol==="inherit"?null:protocol, catalogReference: reference, requestDefaults: { reasoning, serviceTier:tier==="inherit"?null:tier.replace(/^tier:/, ""), payload: parsed as Record<string, unknown> | null } } }
+      if (!fixed && ratesChanged) {
         validatePricingDraft(pricing)
         patch.patch.pricing = pricing
       }

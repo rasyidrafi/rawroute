@@ -44,7 +44,7 @@ import { protocolLabels, type Model, type Provider, type ProviderApiKey, type Pr
 import { formatAppDate } from "@rawroute/observability/contracts/timezone"
 import type { CodexDiscoveryStatus } from "../../contracts/codex"
 import type { CodexAutoRedeemResponse, CodexAutoRedeemSettings } from "../../contracts/codex"
-import { canRemoveManagedModel, isLiveTarget, modelUnavailable } from "../../contracts/catalog"
+import { canRemoveManagedModel, isFixedCatalogModel, isLiveTarget, modelUnavailable } from "../../contracts/catalog"
 import type { ModelPriceSummary } from "../../contracts/model-editor"
 import { Checkbox } from "@rawroute/ui/checkbox"
 
@@ -156,7 +156,12 @@ function ProviderDetailContent({ providerId, data, mutate, refreshing }: { provi
   const [resetConfirmation, setResetConfirmation] = useState("")
   const [toggleAccount, setToggleAccount] = useState<ProviderApiKey | null>(null)
 
-  const onConnected = useCallback(() => Promise.all([mutate(), refreshCachedResource("/api/admin/providers")]), [mutate, refreshCachedResource])
+  const onConnected = useCallback(async () => {
+    await Promise.all([mutate(), refreshCachedResource("/api/admin/providers")])
+    // A newly connected Codex account owns its model list; discover it now
+    // instead of waiting for the next page load.
+    try { await apiPost(`${providerKey(providerId)}/models/refresh`, {}); await mutate() } catch { /* refresh status is shown on the models card */ }
+  }, [mutate, refreshCachedResource, apiPost, providerId])
   const login = useCodexLogin(onConnected)
 
   const isPending = (key: string) => pending.has(key)
@@ -454,7 +459,8 @@ function ModelStatus({ model, provider }: { model: Model; provider: Provider }) 
 function ProviderModelName({ model }: { model: ProviderModelRowProps["model"] }) {
   const linked = model.source === "linked"
   const linkedDetails = model.linked
-  return <TableCell text="label">{model.name}{linkedDetails?.listed && linkedDetails.subscriberPerk && <SubscriberAllowance perk={linkedDetails.subscriberPerk} />}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{linked && <span role="img" title={linkedDetails?.listed === false ? "Not in catalog" : "Linked to catalog"} aria-label={linkedDetails?.listed === false ? `${model.name} not in catalog` : `${model.name} linked to catalog`} tabIndex={0}>{linkedDetails?.listed === false ? <Link2OffIcon className="ml-2 inline size-3.5 text-muted-foreground" /> : <Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" />}</span>}</TableCell>
+  const fixed = isFixedCatalogModel(model)
+  return <TableCell text="label">{model.name}{linkedDetails?.listed && linkedDetails.subscriberPerk && <SubscriberAllowance perk={linkedDetails.subscriberPerk} />}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{fixed && <span role="img" title={`Fixed link · ${model.fixedCatalogLink!.id}`} aria-label={`${model.name} fixed to ${model.fixedCatalogLink!.id}`} tabIndex={0}><Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" /></span>}{linked && <span role="img" title={linkedDetails?.listed === false ? "Not in catalog" : "Linked to catalog"} aria-label={linkedDetails?.listed === false ? `${model.name} not in catalog` : `${model.name} linked to catalog`} tabIndex={0}>{linkedDetails?.listed === false ? <Link2OffIcon className="ml-2 inline size-3.5 text-muted-foreground" /> : <Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" />}</span>}</TableCell>
 }
 
 function ProviderModelRow(props: ProviderModelRowProps) {
@@ -575,8 +581,10 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
 }
 
 function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetailResponse; mutate: KeyedMutator<ProviderDetailResponse>; refreshing: boolean }) {
-  const { provider, models } = data
+  const { provider, models, apiKeys } = data
   const showProtocol = provider.prefix !== "codex"
+  const isCodex = provider.prefix === "codex"
+  const hasCodexAccount = apiKeys.some(account => account.credentialKind === "codex-oauth")
   const { mutate: refreshCachedResource } = useSWRConfig()
   const modelSelection = useModelSelection(data, mutate)
   const resetModelPage = () => modelSelection.setPage(0)
@@ -594,7 +602,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
         <CardHeader>
           <CardTitle variant="icon"><BoxesIcon className="size-5" />Models</CardTitle>
           <ProviderModelsDescription data={data} />
-          <CardAction><div className="flex flex-wrap gap-2">{showProtocol && <ProviderCatalog providerId={provider.id} refresh={async () => { resetModelPage(); await mutate() }} />}{provider.prefix === "codex" && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}<Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button></div></CardAction>
+          <CardAction><div className="flex flex-wrap gap-2">{showProtocol && <ProviderCatalog providerId={provider.id} refresh={async () => { resetModelPage(); await mutate() }} />}{isCodex && hasCodexAccount && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}{(!isCodex || hasCodexAccount) && <Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button>}</div></CardAction>
         </CardHeader>
         <Dialog open={adding || Boolean(editingModel)} onOpenChange={open => { if (!open) closeEditor() }}>
           <DialogContent>

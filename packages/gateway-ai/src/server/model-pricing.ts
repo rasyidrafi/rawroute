@@ -4,6 +4,7 @@ import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawro
 import { findModelsDevCanonicalModels } from "./models-dev"
 import { listModels, listProviderModels, listProviders, memoryModelExists, modelExistsInTransaction } from "./store"
 import type { CanonicalModelSummary, Model, ModelOwnedPricingVersion, ModelPricingGroup, ModelPricingVersion, PricingCanonicalSource, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
+import { isFixedCatalogModel } from "../contracts/catalog"
 import { normalizeServiceTier } from "../contracts/service-tier"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
@@ -583,7 +584,7 @@ export async function saveChangedModelPricingInTransaction(transaction: Transact
   const versions = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as ModelOwnedPricingVersion))
   const candidate = createModelPricingVersion(input, versions)
   const current = latestModelSchedule(versions)
-  if (current && sameModelSchedule(current, candidate)) return undefined
+  if (current && sameModelSchedule(modelRatesAt(current)!, modelRatesAt(candidate)!)) return undefined
   return saveModelPricingVersionInTransaction(transaction, input, stagedModelId)
 }
 
@@ -618,6 +619,21 @@ export async function saveModelPricingVersion(input: ModelPricingInput) {
     return version
   }
   return db().runTransaction(transaction => saveModelPricingVersionInTransaction(transaction, input), modelPricingCommitted)
+}
+
+/** Persist a model pricing schedule only when it differs from the active one. */
+export async function syncModelPricingVersion(input: ModelPricingInput) {
+  if (isMemory()) {
+    if (!(await listPricingModels()).some(model => model.id === input.modelId)) throw new Error("Model not found.")
+    const versions = [...workspaceState().modelVersions.values()].filter(version => version.modelId === input.modelId)
+    const candidate = createModelPricingVersion(input, versions)
+    const current = latestModelSchedule(versions)
+    if (current && sameModelSchedule(modelRatesAt(current)!, modelRatesAt(candidate)!)) return undefined
+    workspaceState().modelVersions.set(candidate.id, candidate)
+    modelPricingCommitted()
+    return candidate
+  }
+  return db().runTransaction(transaction => saveChangedModelPricingInTransaction(transaction, input), modelPricingCommitted)
 }
 
 export async function configuredModelTiers(modelId:string) {
@@ -707,6 +723,8 @@ export async function getPricingAdminData() {
 
 export async function createPricingGroup(name: string, modelIds: string[], canonical?: CanonicalLinkInput) {
   const models = await listPricingModels()
+  const requestedIds = new Set(modelIds)
+  if (models.some((model) => requestedIds.has(model.id) && isFixedCatalogModel(model))) throw new Error("Fixed catalog models keep catalog pricing.")
   const validIds = new Set(models.map((model) => model.id))
   const normalizedIds = [...new Set(modelIds)].filter((id) => validIds.has(id))
   const groups = await listPricingGroups()
@@ -725,6 +743,8 @@ export async function updatePricingGroup(groupId: string, modelIds: string[], ca
   const current = groups.find((group) => group.id === groupId)
   if (!current) throw new Error("Pricing group not found.")
   const [models, providers] = await Promise.all([listPricingModels(), listProviders()])
+  const requestedIds = new Set(modelIds)
+  if (models.some((model) => requestedIds.has(model.id) && isFixedCatalogModel(model))) throw new Error("Fixed catalog models keep catalog pricing.")
   const providerPrefixes = new Map(providers.map((provider) => [provider.id, provider.prefix]))
   const validIds = new Set(models.map((model) => model.id))
   const normalizedIds = [...new Set(modelIds)].filter((id) => validIds.has(id))
@@ -814,6 +834,8 @@ export async function savePricingVersion(input: { groupId: string; rates: Pricin
   if (input.mode === "replace") throw new Error("Group pricing replacement is no longer supported. Reprice a local model instead.")
   const group = (await listPricingGroups()).find((entry) => entry.id === input.groupId)
   if (!group) throw new Error("Pricing group not found.")
+  const members = await listPricingModels()
+  if (group.memberModelIds.some((modelId) => members.some((model) => model.id === modelId && isFixedCatalogModel(model)))) throw new Error("Fixed catalog models keep catalog pricing.")
   validateRates(input.rates)
   const contextTiers = validateTiers(input.contextTiers)
   const versions = await listPricingVersions(group.id)

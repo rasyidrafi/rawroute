@@ -37,7 +37,7 @@ function Choose({
   )
 }
 const usd = (n: number) => (Number.isFinite(n) ? formatModelRate(n) : "Not set")
-function ContextRows({ rows, set, base }: { rows: PricingContextTier[]; set: (v: PricingContextTier[]) => void; base: PricingRates }) {
+function ContextRows({ rows, set, base, readOnly = false }: { rows: PricingContextTier[]; set: (v: PricingContextTier[]) => void; base: PricingRates; readOnly?: boolean }) {
   return (
     <div className="grid gap-4">
       {rows.map((row) => {
@@ -52,19 +52,20 @@ function ContextRows({ rows, set, base }: { rows: PricingContextTier[]; set: (v:
                   aria-label="Context threshold"
                   placeholder="e.g. 128000"
                   min="1"
+                  disabled={readOnly}
                   value={row.thresholdTokens || ""}
                   onChange={(e) => update({ thresholdTokens: e.target.valueAsNumber })}
                 />
               </label>
-              <Button size="sm" type="button" variant="ghost" onClick={() => set(rows.filter((r) => r.id !== row.id))}><Trash2Icon />
+              {!readOnly && <Button size="sm" type="button" variant="ghost" onClick={() => set(rows.filter((r) => r.id !== row.id))}><Trash2Icon />
                 Remove
-              </Button>
+              </Button>}
             </div>
-            <RateInputs rates={row} prefix={`Context ${row.thresholdTokens}`} onChange={update} />
+            <RateInputs rates={row} prefix={`Context ${row.thresholdTokens}`} onChange={update} readOnly={readOnly} />
           </div>
         )
       })}
-      <Button
+      {!readOnly && <Button
         type="button"
         variant="outline"
         onClick={() =>
@@ -75,7 +76,7 @@ function ContextRows({ rows, set, base }: { rows: PricingContextTier[]; set: (v:
         }
       ><PlusIcon />
         Add threshold
-      </Button>
+      </Button>}
     </div>
   )
 }
@@ -83,13 +84,14 @@ export function TierPanels({
   draft,
   onChange,
   standard,
-  effective, catalogTiers = []
+  effective, catalogTiers = [], readOnly = false
 }: {
   draft: PricingDraft
   onChange: (v: PricingDraft) => void
   standard: ReactNode
   effective: Protocol
   catalogTiers?: string[]
+  readOnly?: boolean
 }) {
   const [tab, setTab] = useState("standard")
   const [adding, setAdding] = useState(false),
@@ -110,7 +112,7 @@ export function TierPanels({
           The highest threshold reached by a request sets its rates. Below the first threshold, standard rates apply.
         </p>
         <div className="text-xs font-medium">USD per million tokens</div>
-        <ContextRows rows={draft.contextTiers} base={draft.rates} set={(contextTiers) => onChange({ ...draft, contextTiers })} />
+        <ContextRows rows={draft.contextTiers} base={draft.rates} set={(contextTiers) => onChange({ ...draft, contextTiers })} readOnly={readOnly} />
       </TabsContent>
       <TabsContent value="service" spacing="stack">
         <p className="text-sm text-muted-foreground">
@@ -126,19 +128,19 @@ export function TierPanels({
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-medium">{serviceTierLabel(t.serviceTier)}</h3>
-                <Button type="button" size="sm" variant="ghost" onClick={() => set(tiers.filter((x) => x !== t))}><Trash2Icon />
+                {!readOnly && <Button type="button" size="sm" variant="ghost" onClick={() => set(tiers.filter((x) => x !== t))}><Trash2Icon />
                   Remove
-                </Button>
+                </Button>}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-2 text-sm">
                   Pricing method
-                  <Choose
+                  {readOnly ? <span className="text-sm text-muted-foreground">{t.multiplier === undefined ? "Set custom rates" : "Multiply base rates"}</span> : <Choose
                     label="Pricing method"
                     value={t.multiplier === undefined ? "custom" : "scale"}
                     items={{ scale: "Multiply base rates", custom: "Set custom rates" }}
                     onChange={(v) => update({ multiplier: v === "scale" ? 1 : undefined })}
-                  />
+                  />}
                 </div>
                 {t.multiplier !== undefined && (
                   <label className="grid gap-2 text-sm">
@@ -149,6 +151,7 @@ export function TierPanels({
                       type="number"
                       min="0"
                       step="any"
+                      disabled={readOnly}
                       value={Number.isFinite(t.multiplier) ? t.multiplier : ""}
                       onChange={(e) => update({ multiplier: e.target.valueAsNumber })}
                     />
@@ -168,7 +171,7 @@ export function TierPanels({
               ) : (
                 <>
                   <p className="text-xs text-muted-foreground">USD per million tokens</p>
-                  <RateInputs rates={t} prefix={serviceTierLabel(t.serviceTier)} onChange={update} />
+                  <RateInputs rates={t} prefix={serviceTierLabel(t.serviceTier)} onChange={update} readOnly={readOnly} />
                   <ContextRows
                     rows={t.contextTiers}
                     base={{
@@ -178,13 +181,14 @@ export function TierPanels({
                       cacheCreationMicrosPerMillion: t.cacheCreationMicrosPerMillion
                     }}
                     set={(contextTiers) => update({ contextTiers })}
+                    readOnly={readOnly}
                   />
                 </>
               )}
             </section>
           )
         })}
-        {adding ? (
+        {readOnly ? null : adding ? (
           <div className="grid gap-2">
             <label className="grid gap-2 text-sm">
               Tier ID
@@ -220,7 +224,7 @@ export function TierPanels({
               Add
             </Button>
           </div>
-        ) : (
+        ) : readOnly ? null : (
           <Button type="button" variant="outline" onClick={() => setAdding(true)}><PlusIcon />
             Add service tier
           </Button>

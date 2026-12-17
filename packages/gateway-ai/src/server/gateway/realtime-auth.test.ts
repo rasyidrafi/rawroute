@@ -49,9 +49,11 @@ test("issues a scoped credential, atomically consumes once, and retains its owne
 })
 
 test("rejects invalid sessions and expiration bounds", async () => {
-  for (const body of [{}, { session: { type: "realtime", model: "other" } }, { session: { type: "other", model: "skydive" } }, { session, expires_after: { anchor: "created_at", seconds: 601 } }, { session, expires_after: { anchor: "created_at", seconds: 0 } }, { session, expires_after: { anchor: "other", seconds: 60 } }]) {
+  for (const body of [{}, { session: { type: "realtime", model: "../invalid" } }, { session: { type: "other", model: "skydive" } }, { session, expires_after: { anchor: "created_at", seconds: 601 } }, { session, expires_after: { anchor: "created_at", seconds: 0 } }, { session, expires_after: { anchor: "other", seconds: 60 } }]) {
     expect((await issue(body)).status).toBe(400)
   }
+  // Standard Realtime model IDs pass through by shape; the upstream validates availability.
+  expect((await issue({ session: { type: "realtime", model: "other", unsupported: true } })).status).toBe(200)
   expect((await issue({ session, expires_after: { anchor: "created_at", seconds: 600 } })).status).toBe(200)
   expect((await issue({ session }, "invalid")).status).toBe(401)
 })
@@ -84,7 +86,9 @@ test("requires an unambiguous bearer and bounds issued session data by bytes", a
   expect((await issueRealtimeSecret(malformed)).status).toBe(401)
   expect((await issue({ session: { ...session, instructions: "😀".repeat(17_000) } })).status).toBe(413)
   expect((await issue({ session: { ...session, platform: "unsupported" } })).status).toBe(400)
-  expect((await issue({ session: { type: "realtime", model: "gpt-realtime", unsupported: true } })).status).toBe(400)
+  // Fixed Live/Skydive sessions reject unknown keys; standard model IDs pass through.
+  expect((await issue({ session: { ...session, unsupported: true } })).status).toBe(400)
+  expect((await issue({ session: { type: "realtime", model: "gpt-realtime", unsupported: true } })).status).toBe(200)
 })
 
 test("one issuer cannot exhaust the shared credential pool", async () => {

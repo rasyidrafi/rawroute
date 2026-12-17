@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import type { ReactNode } from "react"
-import type { Model, ModelPricingGroup, Provider } from "../../src/contracts/domain"
+import type { Model, ModelPricingGroup, Provider, ProviderApiKey } from "../../src/contracts/domain"
 import type { ModelEditorList } from "../../src/contracts/model-editor"
 import type { RequestLogsPage } from "../../src/contracts/request-logs"
 
@@ -268,6 +268,10 @@ test("provider models return to page 1 on toggle, bulk toggle, delete, add, sear
 
 test("codex refresh returns to page 1 while background refreshes keep the page", async () => {
   const provider = makeProvider("codex", "codex")
+  const account: ProviderApiKey = {
+    id: "codex-account", providerId: "codex", name: "Codex account", key: "", credentialKind: "codex-oauth",
+    enabled: true, createdAt,
+  }
   let models = makeModels(27, "codex")
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -276,7 +280,7 @@ test("codex refresh returns to page 1 while background refreshes keep the page",
     if (method === "GET" && url === "/api/admin/providers?accountAdapters=1") return json([])
     if (method === "GET" && url === "/api/admin/oauth-providers/usage") return json({ accounts: {} })
     if (method === "GET" && url === "/api/admin/oauth-providers/auto-redeem/settings") return json({ settings: { expiryEnabled: true, weeklyExhaustionEnabled: false }, accounts: {} })
-    if (method === "GET" && url === "/api/admin/providers/codex") return json({ provider, apiKeys: [], models })
+    if (method === "GET" && url === "/api/admin/providers/codex") return json({ provider, apiKeys: [account], models })
     if (method === "GET" && url === "/api/admin/model-pricing/jobs?providerId=codex") return json({ jobs: [] })
     if (method === "POST" && url === "/api/admin/providers/codex/models/refresh") return json({ added: 0, skipped: 0 })
     return json({ error: { message: `Unexpected ${method} ${url}` } }, 500)

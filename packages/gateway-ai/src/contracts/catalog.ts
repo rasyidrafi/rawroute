@@ -10,6 +10,15 @@ export function canRemoveManagedModel(model: Pick<Model, "source" | "linked" | "
   return model.source === "linked" ? model.linked?.listed === false : modelUnavailable(model)
 }
 
+/** A fixed catalog link locks the catalog identity fields and catalog pricing
+ * while the model is still listed. Once a resync confirms the model is gone
+ * (stale with no accounts) the link no longer applies: the model becomes a
+ * plain editable record that can be edited or deleted. Request defaults are
+ * local and stay editable either way. */
+export function isFixedCatalogModel(model: Pick<Model, "fixedCatalogLink" | "source" | "discovery"> | null | undefined) {
+  return Boolean(model?.fixedCatalogLink?.id) && !modelUnavailable(model!)
+}
+
 function enabledProviderIndex(providers: Provider[]) {
   const index = new Map<string, Provider>()
   for (const provider of providers) if (provider.enabled) index.set(provider.id, provider)

@@ -3,7 +3,7 @@ import type { CanonicalModelSummary, Model, PricingRates, Provider } from "../co
 import { gatewayModelId } from "./model-identifiers"
 import type { ModelPricingInput } from "./model-pricing"
 
-export type CatalogAction = { action: "preview" | "link" | "sync"; providerId: string; autoEnable: boolean } | { action: "toggle"; ids: string[]; enabled: boolean } | { action: "unlink" } | { action: "reset"; modelId: string }
+export type CatalogAction = { action: "preview" | "link" | "sync"; providerId: string; autoEnable: boolean; autoDelete?: boolean } | { action: "settings"; autoEnable: boolean; autoDelete: boolean } | { action: "toggle"; ids: string[]; enabled: boolean } | { action: "unlink" } | { action: "reset"; modelId: string }
 export type CatalogCounts = { added: number; matched: number; custom: number; conflicts: number }
 
 type Change = { model: Model; pricing?: ModelPricingInput }
@@ -17,7 +17,7 @@ function rates(value: Partial<PricingRates>): PricingRates {
   return { inputMicrosPerMillion: value.inputMicrosPerMillion ?? 0, outputMicrosPerMillion: value.outputMicrosPerMillion ?? 0, cacheReadMicrosPerMillion: value.cacheReadMicrosPerMillion ?? 0, cacheCreationMicrosPerMillion: value.cacheCreationMicrosPerMillion ?? 0 }
 }
 
-function pricing(entry: CanonicalModelSummary): ModelPricingInput | undefined {
+export function pricing(entry: CanonicalModelSummary): ModelPricingInput | undefined {
   const input = entry.pricingInput
   if (!input || !Object.keys(input.pricing).length) return undefined
   return {
@@ -35,6 +35,10 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
     const rest = { ...model }
     delete rest.linked
     return { ...rest, source: "custom" }
+  }
+  if (action.action === "settings") {
+    if (!link) throw new Error("Provider has no linked catalog.")
+    return { counts, link: { ...link, autoEnable: action.autoEnable, autoDelete: action.autoDelete }, changes }
   }
   if (action.action === "toggle") {
     const ids = new Set(action.ids)
@@ -100,6 +104,6 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
     if (model.source === "linked" && model.linked) changes.push({ model: { ...model, linked: { ...model.linked, listed: false } } })
     else { counts.custom++; if (switching && originallyLinked.has(model.id)) changes.push({ model }) }
   }
-  if (action.action !== "preview") link = { providerId: action.providerId, autoEnable: action.autoEnable, lastSyncedAt: "" }
+  if (action.action !== "preview") link = { providerId: action.providerId, autoEnable: action.autoEnable, autoDelete: action.autoDelete ?? false, lastSyncedAt: "" }
   return { counts, link, review, changes: action.action === "preview" ? [] : changes }
 }

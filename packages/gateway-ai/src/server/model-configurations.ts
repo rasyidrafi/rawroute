@@ -4,6 +4,7 @@ import { isMemoryBackend } from "@rawroute/platform/server/storage-config"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 
 import { cleanReasoningEffort, normalizeModelDefaultPayload } from "../contracts/combo-reasoning"
+import { isFixedCatalogModel, modelUnavailable } from "../contracts/catalog"
 import { protocolPaths, type Model } from "../contracts/domain"
 import type { ModelConfigurationPatch, ModelConfigurationTarget, ModelEditorIdentity, ReviewedModelConfiguration } from "../contracts/model-editor"
 import { configuredModelTiers, prepareRepricingTargets, stageSupersedingRepricingJobInMemory, stageSupersedingRepricingJobInTransaction, repricingCommitted, activeMemoryModelPricingId, activeModelPricingIdInTransaction, commitMemoryModelPricing, modelPricingCommitted, prepareMemoryModelPricing, saveChangedModelPricingInTransaction } from "./model-pricing"
@@ -69,8 +70,20 @@ function normalizePatch(patch: ModelConfigurationPatch): ModelConfigurationPatch
   return result
 }
 
+/** A fixed catalog link owns the catalog identity and its pricing schedule;
+ * only local request defaults remain editable through the editor. */
+function assertFixedCatalogPatch(model: Model, patch: ModelConfigurationPatch) {
+  if (!isFixedCatalogModel(model)) return
+  if (patch.catalogReference !== undefined || patch.pricing !== undefined || patch.protocolOverride !== undefined)
+    throw new Error("Catalog and pricing follow the fixed catalog link.")
+}
+
 function applyPatch(model: Model, patch: ModelConfigurationPatch): Model {
+  assertFixedCatalogPatch(model, patch)
   const next = { ...model }
+  // Once discovery confirms the model is gone, its stale fixed link no longer
+  // applies: drop it so the record edits (and deletes) like any other model.
+  if (model.fixedCatalogLink && modelUnavailable(model)) delete next.fixedCatalogLink
   if (next.linked && patch.pricing) next.linked = { ...next.linked, followPricing: false }
   if (patch.protocolOverride === null) delete next.protocolOverride
   else if (patch.protocolOverride) next.protocolOverride = patch.protocolOverride
@@ -98,7 +111,7 @@ function applyPatch(model: Model, patch: ModelConfigurationPatch): Model {
 function normalizeIdentity(identity: ModelEditorIdentity, prefix: string, existing?: Model) {
   if (!object(identity)) throw new Error("Model identity is required.")
   keys(identity, ["name", "upstreamModel", "gatewayModelId", "enabled"])
-  if (existing?.source === "discovered" && Object.keys(identity).some(key => key !== "enabled")) throw new Error("Discovered model identity is managed automatically.")
+  if (existing?.source === "discovered" && !modelUnavailable(existing) && Object.keys(identity).some(key => key !== "enabled")) throw new Error("Discovered model identity is managed automatically.")
   const result: Partial<Model> = {}
   for (const field of ["name", "upstreamModel"] as const) {
     const value = identity[field]

@@ -7,7 +7,7 @@ export type AuthType = "bearer" | "x-api-key" | "none"
 export type ProviderCredentialKind = "api-key" | "codex-oauth"
 
 export interface Provider {
-  catalogLink?: { providerId: string; autoEnable: boolean; lastSyncedAt: string }
+  catalogLink?: { providerId: string; autoEnable: boolean; autoDelete?: boolean; lastSyncedAt: string }
   id: string
   name: string
   prefix: string
@@ -72,6 +72,9 @@ export interface Model {
   source?: ModelSource
   linked?: { catalogId: string; listed: boolean; originalName: string; followPricing?: boolean; promotion?: CatalogPromotion; offer?: CatalogOffer; subscriberPerk?: SubscriberPerk }
   discovery?: { lastSeenAt?: string; accountIds: string[]; stale: boolean }
+  /** Fixed link: an exact models.dev match owned by Codex discovery; catalog
+   * fields and pricing follow the catalog, request defaults stay local. */
+  fixedCatalogLink?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
   catalogReference?: { id: string; source: PricingCanonicalSource; name?: string; provider?: string }
   requestDefaults?: { serviceTier?: string; reasoning?: { mode: ComboReasoningMode; effort?: string }; payload?: Record<string, unknown> }
   configuredTiers?: string[]
