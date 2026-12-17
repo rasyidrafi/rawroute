@@ -10,15 +10,30 @@ import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Skeleton } from "@rawroute/ui/skeleton"
 import type { CanonicalModelSummary } from "../../contracts/domain"
 function formatCanonicalRate(v:number|undefined){return v==null?"Not provided":formatModelRate(v)}
-export function CanonicalModelPicker({ canonicalModel, canonicalModelId, linkedName, loadingPreview, setCanonicalModel }: {
+export function CanonicalModelPicker({ canonicalModel, canonicalModelId, linkedName, loadingPreview, setCanonicalModel, fixed = false }: {
   canonicalModel: CanonicalModelSummary | null
   canonicalModelId: string
   linkedName?: string
   loadingPreview?: boolean
   setCanonicalModel: (model: CanonicalModelSummary | null) => void
+  fixed?: boolean
 }) {
   const { apiFetch } = useDashboardApi()
   const catalog = useCanonicalModelCatalog(apiFetch)
+  if (fixed) return <div className="flex flex-col gap-4">
+    <div className="space-y-2">
+      <div className="text-sm font-medium">Canonical upstream</div>
+      <div className="text-xs text-muted-foreground">Fixed to the matched models.dev catalog model. Identity and pricing follow the catalog.</div>
+      <div className="flex min-h-10 w-full items-center justify-between rounded-md border bg-muted/20 px-3 py-2 text-left">
+        <span className="min-w-0">
+          <span className="block truncate font-medium">{canonicalModel?.name || linkedName || canonicalModelId}</span>
+          <span className="block truncate text-xs text-muted-foreground">{canonicalModelId}</span>
+        </span>
+        <Badge variant="secondary">Fixed link</Badge>
+      </div>
+    </div>
+    {canonicalModel ? <CanonicalModelPreview model={canonicalModel} /> : loadingPreview ? <CanonicalPreviewSkeleton /> : null}
+  </div>
   return <div className="flex flex-col gap-4">
     <div className="space-y-2">
       <div className="text-sm font-medium">Canonical upstream</div>

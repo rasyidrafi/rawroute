@@ -11,12 +11,14 @@ export function RateInputs({
   rates,
   onChange,
   prefix,
-  catalogRates
+  catalogRates,
+  readOnly = false
 }: {
   catalogRates?: Partial<PricingRates>
   rates: PricingRates
   onChange: (rates: PricingRates) => void
   prefix: string
+  readOnly?: boolean
 }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -33,6 +35,7 @@ export function RateInputs({
               min="0"
               step="any"
               placeholder="Enter rate"
+              disabled={readOnly}
               value={Number.isFinite(rates[key]) ? rates[key] / 1_000_000 : ""}
               onChange={(event) =>
                 onChange({ ...rates, [key]: event.target.value === "" ? NaN : Math.round(Number(event.target.value) * 1_000_000) })

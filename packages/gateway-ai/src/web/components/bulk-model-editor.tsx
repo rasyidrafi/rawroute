@@ -5,6 +5,7 @@ import { Button } from "@rawroute/ui/button"
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
 import { CanonicalModelPicker } from "./canonical-model-picker"
 import type { CanonicalModelSummary, CatalogPricingInput, Model, Provider } from "../../contracts/domain"
+import { isFixedCatalogModel } from "../../contracts/catalog"
 import type { ModelEditorDetail, ReviewedModelConfiguration } from "../../contracts/model-editor"
 import { catalogChanges, importCatalog, initialPricing, rateFields } from "./model-editor-pricing"
 import { validatePricingDraft } from "./model-editor"
@@ -31,6 +32,7 @@ export function BulkModelEditor({ models, providers, onCancel, onSaved }: { mode
     try {
       if (action === "link" && !link) throw new Error("Choose a catalog model.")
       const entries = await Promise.all(models.map(async model => {
+        if (isFixedCatalogModel(model)) throw new Error(`${model.name}: fixed catalog models cannot be changed in bulk.`)
         const detail = await apiFetch<ModelEditorDetail>(`/api/admin/model-editor?${new URLSearchParams({ providerId: model.providerId, modelId: model.id })}`)
         const reference = detail.model.catalogReference
         const target: ReviewedModelConfiguration = { providerId: model.providerId, modelId: model.id, expected: { catalogReference: reference ? { source: reference.source, id: reference.id } : null, pricingVersionId: detail.currentVersion?.id ?? null }, patch: {} }

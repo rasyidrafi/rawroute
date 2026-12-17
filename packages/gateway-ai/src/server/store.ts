@@ -6,7 +6,7 @@ import { initializeAiPersistence } from "./local-db"
 import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/storage-config"
 
 import { gatewayModelId, cleanAliasId } from "./model-identifiers"
-import { canRemoveManagedModel, isLiveTarget, builtInCodexModels } from "../contracts/catalog"
+import { canRemoveManagedModel, isLiveTarget, builtInCodexModels, isFixedCatalogModel, modelUnavailable } from "../contracts/catalog"
 import { localCacheDelete, localCacheGet, localCacheSet } from "@rawroute/platform/server/local-cache"
 import { planCatalog, type CatalogAction } from "./catalog-plan"
 import type { CanonicalModelSummary, ApiKey, AppData, Model, ModelAlias, ModelCombo, Provider, ProviderApiKey, ProviderApiKeyInput } from "../contracts/domain"
@@ -179,6 +179,7 @@ function modelFromSnapshot(snapshot: DocumentSnapshot, providerId: string): Mode
     source: data.source || "custom",
     linked: data.linked,
     discovery: data.discovery,
+    fixedCatalogLink: data.fixedCatalogLink,
     protocolOverride: data.protocolOverride,
     catalogReference: data.catalogReference,
     requestDefaults: data.requestDefaults,
@@ -250,6 +251,7 @@ function storedModel(model: Model) {
     source: model.source,
     linked: model.linked,
     discovery: model.discovery,
+    fixedCatalogLink: model.fixedCatalogLink,
     protocolOverride: model.protocolOverride,
     catalogReference: model.catalogReference,
     requestDefaults: model.requestDefaults,
@@ -519,7 +521,13 @@ function managedModelInput(existing: Model | undefined, input: Partial<Model>, d
     if (existing && existing.source !== "discovered") throw new Error("Custom model owns this gateway ID.")
     return { ...input, source: "discovered" as const, enabled: existing?.enabled ?? true }
   }
-  if (existing?.source === "discovered") {
+  if (input.fixedCatalogLink !== undefined) {
+    const rest = { ...input }
+    delete rest.fixedCatalogLink
+    input = rest
+  }
+  if (existing?.source === "discovered" && !modelUnavailable(existing)) {
+    if (isFixedCatalogModel(existing) && (input.name !== undefined || input.gatewayModelId !== undefined || input.upstreamModel !== undefined)) throw new Error("Fixed catalog link is managed automatically.")
     if (input.gatewayModelId && input.gatewayModelId !== existing.gatewayModelId || input.upstreamModel && input.upstreamModel !== existing.upstreamModel || input.name && input.name !== existing.name || input.source && input.source !== existing.source || input.discovery) throw new Error("Discovered model identity is managed automatically.")
   }
   return input
@@ -540,7 +548,7 @@ function checkRealtimeMutation(prefix: string, existing: Model | undefined, inpu
 }
 
 /** Internal catalog writer; ownership is checked again inside the transaction. */
-export async function reconcileDiscoveredModel(providerId: string, input: Pick<Model, "gatewayModelId" | "name" | "upstreamModel" | "discovery">) {
+export async function reconcileDiscoveredModel(providerId: string, input: Pick<Model, "gatewayModelId" | "name" | "upstreamModel" | "discovery" | "fixedCatalogLink">) {
   const model = isMemoryBackend() ? memoryUpsertModel(providerId, input, true) : await sqliteUpsertModel(providerId, input, true)
   invalidateRoutingCaches()
   return model
@@ -1752,6 +1760,7 @@ export async function sqliteUpsertModelInTransaction(transaction: Transaction, p
       enabled: input.enabled,
       source: input.source,
       discovery: input.discovery,
+      fixedCatalogLink: input.fixedCatalogLink,
     }) as Partial<Model>
     const model: Model = {
       ...(existing || {}),
@@ -2171,6 +2180,7 @@ function memoryUpsertModel(providerId: string, input: Partial<Model> & { origina
     enabled: input.enabled,
     source: input.source,
     discovery: input.discovery,
+    fixedCatalogLink: input.fixedCatalogLink,
   }) as Partial<Model>
   const model: Model = {
     ...(existing || {}),
@@ -2405,7 +2415,7 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
   const audit = { action: "config.update", resource: "model", result: "success", workspaceId: currentWorkspaceId() } as const
   function prepare(provider: Provider | undefined, models: Model[], reserved: Set<string>) {
     if (!provider || provider.prefix === "codex") throw new Error("Provider not found.")
-    if (action.action === "sync" && (provider.catalogLink?.providerId !== action.providerId || provider.catalogLink.autoEnable !== action.autoEnable)) throw new Error("Catalog link changed. Refresh and retry.")
+    if (action.action === "sync" && (provider.catalogLink?.providerId !== action.providerId || provider.catalogLink.autoEnable !== action.autoEnable || (provider.catalogLink.autoDelete ?? false) !== (action.autoDelete ?? false))) throw new Error("Catalog link changed. Refresh and retry.")
     const plan = planCatalog(provider, models, reserved, action, entries)
     if (action.action === "reset" && !plan.changes.length) throw new Error("Model is no longer listed in this catalog.")
     const now = new Date().toISOString()
@@ -2434,6 +2444,15 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
     const slot = new Map(state.models.get(providerId))
     const plan = prepare(state.providers.get(providerId), [...slot.values()], new Set(state.gatewayIds.keys()))
     if (action.action === "preview") return { ...plan.counts, review: plan.review }
+    if (action.action === "sync" && action.autoDelete) {
+      for (const { model } of plan.changes) {
+        if (model.source !== "linked" || model.linked?.listed !== false || model.enabled || memoryModelRoutingReferences(model) || protectedRealtimeId(model.gatewayModelId || model.id) || isLiveTarget(plan.next, model)) continue
+        slot.delete(model.id)
+        releaseMemoryGatewayId(state, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id))
+        plan.next.modelCount--
+      }
+      plan.changes = plan.changes.filter(({ model }) => slot.has(model.id) || !model.id || model.linked?.listed !== false)
+    }
     const versions = pricing.prepareMemoryModelPricing(plan.changes.flatMap(({ model, pricing }) => pricing ? [{ ...pricing, modelId: model.id }] : []))
     for (const { model } of plan.changes) {
       slot.set(model.id, model)
@@ -2463,6 +2482,19 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
     const plan = prepare(provider, models, reserved)
     if (action.action === "preview") return { ...plan.counts, review: plan.review }
     const existing = new Map(models.map(model => [model.id, model]))
+    if (action.action === "sync" && action.autoDelete) {
+      const deleted = new Set<string>()
+      const candidates = plan.changes.map(({ model }) => model).filter(model => model.source === "linked" && model.linked?.listed === false && !model.enabled && !protectedRealtimeId(model.gatewayModelId || model.id) && !isLiveTarget(plan.next, model))
+      const checks = await Promise.all(candidates.map(async model => ({ model, referenced: await modelRoutingReferencesInTransaction(transaction, model), reservation: await sqliteGatewayIdReservation(transaction, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id)) })))
+      for (const { model, referenced, reservation } of checks) {
+        if (referenced) continue
+        transaction.delete(modelRef(providerId, model.id))
+        releaseSqliteGatewayId(transaction, reservation)
+        plan.next.modelCount--
+        deleted.add(model.id)
+      }
+      plan.changes = plan.changes.filter(({ model }) => !deleted.has(model.id))
+    }
     for (const { model } of plan.changes) {
       const previous = existing.get(model.id)
       if (previous && isDeepStrictEqual(storedModel(previous), storedModel(model))) continue

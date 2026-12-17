@@ -303,3 +303,116 @@ for (const backend of ["memory", "sqlite"] as const) test(`retains model associa
 test("rejects malformed Codex model IDs", () => {
   expect(() => parseCodexModels({ models: [{ slug: "bad id" }] })).toThrow("Invalid")
 })
+
+const modelsDevCatalog = {
+  openai: {
+    name: "OpenAI",
+    models: {
+      "gpt-5.5": {
+        name: "GPT-5.5",
+        family: "gpt",
+        cost: { text: { input: { price: 5, cache: { read: 0.5 } }, output: { price: 30 } } },
+        limit: { context: 1_050_000 },
+      },
+    },
+  },
+}
+
+test("fixed catalog link follows the exact OpenAI match and locks catalog and pricing", async () => {
+  const { saveModelEditor } = await import("../../../packages/gateway-ai/src/server/model-configurations")
+  const { listModelPricingVersions, getModelOwnedPricingAt } = await import("../../../packages/gateway-ai/src/server/model-pricing")
+  const { clearModelsDevCanonicalCache } = await import("../../../packages/gateway-ai/src/server/models-dev")
+  const { isFixedCatalogModel } = await import("../../../packages/gateway-ai/src/contracts/catalog")
+  const originalFetch = globalThis.fetch
+  clearModelsDevCanonicalCache()
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.href === "https://models.dev/experimental/v2.0/api.json") return Response.json(modelsDevCatalog)
+    return originalFetch(input)
+  }) as typeof fetch
+  try {
+    const { provider } = await setup()
+    mocks.upstream.mockResolvedValue(Response.json({ models: [
+      { slug: "gpt-5.5", display_name: "GPT-5.5", visibility: "list", supported_in_api: true },
+      { slug: "future-model", display_name: "Future model", visibility: "list", supported_in_api: true },
+    ] }))
+    expect(await refreshCodexModels(true)).toMatchObject({ added: 2 })
+    const models = await listProviderModels(provider.id)
+    const fixed = models.find(model => model.gatewayModelId === "codex/gpt-5.5")!
+    const unmatched = models.find(model => model.gatewayModelId === "codex/future-model")!
+    expect(fixed.fixedCatalogLink).toMatchObject({ id: "openai/gpt-5.5", source: "models.dev", provider: "openai" })
+    expect(isFixedCatalogModel(fixed)).toBe(true)
+    expect(unmatched.fixedCatalogLink).toBeUndefined()
+    expect(isFixedCatalogModel(unmatched)).toBe(false)
+    // Catalog pricing is persisted as the local version for the fixed model.
+    expect(await getModelOwnedPricingAt({ gatewayModelId: "codex/gpt-5.5" })).toMatchObject({ inputMicrosPerMillion: 5_000_000, outputMicrosPerMillion: 30_000_000 })
+    expect((await listModelPricingVersions(fixed.id)).length).toBeGreaterThan(0)
+    // Second refresh is idempotent: no duplicate pricing versions.
+    expect(await refreshCodexModels(true)).toMatchObject({ added: 0 })
+    expect((await listModelPricingVersions(fixed.id))).toHaveLength(1)
+
+    const customPricing = { rates: { inputMicrosPerMillion: 1, outputMicrosPerMillion: 1, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] }
+    await expect(saveModelEditor(provider.id, fixed.id, {}, { pricing: customPricing })).rejects.toThrow("follow the fixed catalog link")
+    await expect(saveModelEditor(provider.id, fixed.id, {}, { catalogReference: null })).rejects.toThrow("follow the fixed catalog link")
+    await expect(saveModelEditor(provider.id, fixed.id, {}, { catalogReference: { source: "models.dev", id: "openai/gpt-5.5" } })).rejects.toThrow("follow the fixed catalog link")
+    await expect(upsertModel(provider.id, { originalId: fixed.id, name: "Renamed" })).rejects.toThrow("Fixed catalog link")
+    // Request defaults stay editable.
+    const withDefaults = await saveModelEditor(provider.id, fixed.id, {}, { requestDefaults: { payload: { temperature: 0.2 } } })
+    expect(withDefaults.requestDefaults?.payload).toEqual({ temperature: 0.2 })
+    expect(withDefaults.fixedCatalogLink?.id).toBe("openai/gpt-5.5")
+    // Unmatched discovered model: catalog reference and pricing stay editable.
+    await saveModelEditor(provider.id, unmatched.id, {}, { catalogReference: { source: "custom", id: "local/future" }, pricing: customPricing })
+    const refetched = (await listProviderModels(provider.id)).find(model => model.id === unmatched.id)!
+    expect(refetched.catalogReference?.id).toBe("local/future")
+  } finally {
+    globalThis.fetch = originalFetch
+    clearModelsDevCanonicalCache()
+  }
+})
+
+test("custom models stay fully editable and a gone discovered model unlocks and deletes", async () => {
+  const { saveModelEditor } = await import("../../../packages/gateway-ai/src/server/model-configurations")
+  const { clearModelsDevCanonicalCache } = await import("../../../packages/gateway-ai/src/server/models-dev")
+  const { isFixedCatalogModel, canRemoveManagedModel } = await import("../../../packages/gateway-ai/src/contracts/catalog")
+  const originalFetch = globalThis.fetch
+  clearModelsDevCanonicalCache()
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    if (url.href === "https://models.dev/experimental/v2.0/api.json") return Response.json(modelsDevCatalog)
+    return originalFetch(input)
+  }) as typeof fetch
+  try {
+    const { provider } = await setup()
+    mocks.upstream.mockResolvedValue(Response.json({ models: [{ slug: "gpt-5.5", display_name: "GPT-5.5", visibility: "list", supported_in_api: true }] }))
+    await refreshCodexModels(true)
+    const [fixed] = await listProviderModels(provider.id)
+    expect(isFixedCatalogModel(fixed)).toBe(true)
+    expect(canRemoveManagedModel(fixed)).toBe(false)
+    await expect(deleteModel(provider.id, fixed!.id)).rejects.toThrow("still listed")
+
+    // Manual custom model on the same provider remains fully editable.
+    const custom = await upsertModel(provider.id, { gatewayModelId: "codex/manual", name: "Manual", upstreamModel: "manual-upstream", source: "custom" })
+    const editedCustom = await saveModelEditor(provider.id, custom.id, { name: "Manual edited" }, { catalogReference: { source: "custom", id: "local/manual" } })
+    expect(editedCustom.name).toBe("Manual edited")
+    expect(editedCustom.catalogReference?.id).toBe("local/manual")
+
+    // Resync without the slug: the model is gone, fixed link no longer applies.
+    mocks.upstream.mockResolvedValue(Response.json({ models: [{ slug: "other-model", display_name: "Other", visibility: "list", supported_in_api: true }] }))
+    await refreshCodexModels(true)
+    const gone = (await listProviderModels(provider.id)).find(model => model.id === fixed!.id)!
+    expect(gone.discovery).toMatchObject({ stale: true, accountIds: [] })
+    expect(isFixedCatalogModel(gone)).toBe(false)
+    expect(canRemoveManagedModel(gone)).toBe(true)
+    // Metadata and catalog fields are editable again.
+    const edited = await saveModelEditor(provider.id, gone.id, { name: "Renamed gone" }, { catalogReference: { source: "custom", id: "local/gone" } })
+    expect(edited.name).toBe("Renamed gone")
+    expect(edited.fixedCatalogLink).toBeUndefined()
+    expect(edited.catalogReference?.id).toBe("local/gone")
+    // And it can be deleted.
+    await deleteModel(provider.id, gone.id)
+    expect((await listProviderModels(provider.id)).some(model => model.id === gone.id)).toBe(false)
+  } finally {
+    globalThis.fetch = originalFetch
+    clearModelsDevCanonicalCache()
+  }
+})
