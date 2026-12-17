@@ -1,8 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import type { ReactNode } from "react"
-import type { Model, ModelPricingGroup, Provider, ProviderApiKey } from "../../src/contracts/domain"
-import type { ModelEditorList } from "../../src/contracts/model-editor"
+import type { Model, Provider, ProviderApiKey } from "../../src/contracts/domain"
 import type { RequestLogsPage } from "../../src/contracts/request-logs"
 
 GlobalRegistrator.register()
@@ -13,7 +12,6 @@ const { createRoot } = await import("react-dom/client")
 const { MemoryRouter } = await import("react-router")
 const { DashboardApiProvider, DashboardSWRProvider, ShellCompositionProvider } = await import("@rawroute/platform/web")
 const { ProviderDetailView } = await import("../../src/web/components/provider-detail-view")
-const { RoutingModels } = await import("../../src/web/components/routing-models")
 const { RequestLogsView } = await import("../../src/web/components/request-logs-view")
 
 const shellComposition = {
@@ -305,76 +303,6 @@ test("codex refresh returns to page 1 while background refreshes keep the page",
   await waitFor(() => Boolean(pager().textContent?.includes("1–25 of 27 models")), "Refresh models did not return to page 1")
 
   await view.unmount()
-})
-
-test("routing models return to page 1 when groups change or search changes", async () => {
-  const provider = makeProvider()
-  let groups: ModelPricingGroup[] = []
-  const models = makeModels(27)
-  const buildData = (): ModelEditorList => ({ models, providers: [provider], groups, prices: {} })
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input)
-    const method = init?.method ?? "GET"
-    if (method === "POST" && url === "/api/admin/model-pricing") {
-      const body = JSON.parse(String(init?.body)) as { action: string; name?: string; modelIds?: string[]; groupId?: string }
-      if (body.action === "create-group") {
-        groups = [{ id: "g1", name: body.name!, kind: "custom", memberModelIds: body.modelIds ?? [], excludedModelIds: [], createdAt, updatedAt: createdAt }]
-      } else if (body.action === "delete-group") {
-        groups = groups.filter((item) => item.id !== body.groupId)
-      }
-      return json({ ok: true })
-    }
-    return json({ error: { message: `Unexpected ${method} ${url}` } }, 500)
-  }) as typeof fetch
-
-  const container = document.createElement("div")
-  document.body.append(container)
-  const root = createRoot(container)
-  const renderCatalog = () => act(async () => {
-    root.render(
-      <MemoryRouter>
-        <ShellCompositionProvider value={shellComposition}>
-          <DashboardApiProvider workspaceId="default">
-            <DashboardSWRProvider>
-              <RoutingModels data={buildData()} refresh={renderCatalog} />
-            </DashboardSWRProvider>
-          </DashboardApiProvider>
-        </ShellCompositionProvider>
-      </MemoryRouter>,
-    )
-  })
-  await renderCatalog()
-
-  const pager = () => container.querySelector<HTMLElement>('nav[aria-label="Model pagination"]')!
-  await waitFor(() => Boolean(pager()?.textContent?.includes("1–25 of 27 models")), "catalog did not render")
-
-  // Creating a group returns to page 1.
-  await click(buttonWithText(pager(), "Next"))
-  await waitFor(() => Boolean(pager().textContent?.includes("26–27 of 27 models")), "catalog did not advance to page 2")
-  await click(buttonWithText(container, "New group"))
-  await waitFor(() => Boolean(document.querySelector('[data-slot="dialog-content"]')), "new group dialog did not open")
-  const dialog = document.querySelector('[data-slot="dialog-content"]')!
-  await setInputValue(dialog.querySelector<HTMLInputElement>("#model-group-name"), "Priority")
-  await click(buttonWithText(dialog, "Save group"))
-  await waitFor(() => Boolean(pager().textContent?.includes("1–25 of 27 models")), "creating a group did not return to page 1")
-
-  // Deleting a group returns to page 1.
-  await click(buttonWithText(pager(), "Next"))
-  await waitFor(() => Boolean(pager().textContent?.includes("26–27 of 27 models")), "catalog did not advance to page 2 before delete")
-  await click(buttonByLabel(container, "Delete Priority?"))
-  await waitFor(() => Boolean(document.querySelector('[data-slot="alert-dialog-content"]')), "delete group confirmation did not open")
-  await click(buttonWithText(document.querySelector('[data-slot="alert-dialog-content"]')!, "Delete"))
-  await waitFor(() => Boolean(pager().textContent?.includes("1–25 of 27 models")), "deleting a group did not return to page 1")
-
-  // Search returns to page 1.
-  await click(buttonWithText(pager(), "Next"))
-  await waitFor(() => Boolean(pager().textContent?.includes("26–27 of 27 models")), "catalog did not advance to page 2 before search")
-  await setInputValue(container.querySelector<HTMLInputElement>('input[aria-label="Search models and providers"]'), "Model 26")
-  await waitFor(() => Boolean(pager().textContent?.includes("1–1 of 1 models")), "catalog search did not return to page 1")
-
-  await act(async () => { root.unmount() })
-  container.remove()
 })
 
 test("request logs return to page 1 on refresh and filter changes", async () => {

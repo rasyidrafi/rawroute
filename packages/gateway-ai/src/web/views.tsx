@@ -12,7 +12,6 @@ const EndpointKeyView = lazy(() => import("./components/endpoint-key-view").then
 const ProvidersView = lazy(() => import("./components/providers-view").then(module => ({ default: module.ProvidersView })))
 const ProviderDetailView = lazy(() => import("./components/provider-detail-view").then(module => ({ default: module.ProviderDetailView })))
 const AliasesView = lazy(() => import("./components/aliases-view").then(module => ({ default: module.AliasesView })))
-const ModelCatalogView = lazy(() => import("./components/model-catalog-view").then(module => ({ default: module.ModelCatalogView })))
 const OverviewUsageView = lazy(() => import("./components/overview-usage-view").then(module => ({ default: module.OverviewUsageView })))
 const KeyUsageView = lazy(() => import("./components/key-usage-view").then(module => ({ default: module.KeyUsageView })))
 const RealtimeView = lazy(() => import("./components/realtime-view").then(module => ({ default: module.RealtimeView })))
@@ -34,7 +33,6 @@ export const aiViews = {
   codex: <ProviderDetailView providerId="codex" />,
   provider: <ProviderPage />,
   providerApiKey: <ProviderApiKeyDetailView />,
-  modelCatalog: <ModelCatalogView />,
   aliases: <AliasesView />,
   integrations: <IntegrationsView />,
   integrationOpencode: <IntegrationDetailView integration="opencode" />,

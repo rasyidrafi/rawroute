@@ -9,7 +9,7 @@ import { normalizeRoutingFailure, proxyGatewayRequestInWorkspace, setGatewayRetr
 import { resumeGatewayExecutions } from "./admission"
 import { providerCredentialScheduler } from "./provider-credential-scheduler"
 import { listUsageEvents, resetAnalyticsForTests } from "../analytics"
-import { saveModelConfigurations } from "../model-configurations"
+import { saveModelEditor } from "../model-configurations"
 
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 const originalFetch = globalThis.fetch
@@ -102,8 +102,8 @@ test("resolved defaults are isolated per fallback attempt and combo policy wins"
   await runInWorkspace(workspace, async () => {
     const first = await providerModel("Defaults first")
     const second = await providerModel("Defaults second")
-    await saveModelConfigurations([{ providerId: first.provider.id, modelId: first.model.id }], { requestDefaults: { payload: { temperature: 0.2, first_only: true }, reasoning: { mode: "override", effort: "high" } } })
-    await saveModelConfigurations([{ providerId: second.provider.id, modelId: second.model.id }], { requestDefaults: { payload: { temperature: 0.8, second_only: true }, reasoning: { mode: "override", effort: "low" } } })
+    await saveModelEditor(first.provider.id, first.model.id, {}, { requestDefaults: { payload: { temperature: 0.2, first_only: true }, reasoning: { mode: "override", effort: "high" } } })
+    await saveModelEditor(second.provider.id, second.model.id, {}, { requestDefaults: { payload: { temperature: 0.8, second_only: true }, reasoning: { mode: "override", effort: "low" } } })
     await upsertCombo({ combo: "defaults-combo", name: "Defaults", members: [{ modelId: first.modelId }, { modelId: second.modelId, reasoning: { mode: "provider-default" }, customPayload: { temperature: 0.4 } }] })
   })
   const bodies: Record<string, unknown>[] = []
@@ -123,7 +123,7 @@ test("direct, alias, shared and member probe requests use saved owner defaults",
   const [owner, recipient] = await runInWorkspace(workspace, () => Promise.all([createWorkspace("Defaults owner"), createWorkspace("Defaults recipient")]))
   const target = await runInWorkspace(owner, async () => {
     const model = await providerModel("Defaults owner provider")
-    await saveModelConfigurations([{ providerId: model.provider.id, modelId: model.model.id }], { requestDefaults: { payload: { temperature: 0.3 } } })
+    await saveModelEditor(model.provider.id, model.model.id, {}, { requestDefaults: { payload: { temperature: 0.3 } } })
     await upsertAlias({ alias: "defaults-alias", name: "Defaults alias", targetModelId: model.modelId })
     return model
   })

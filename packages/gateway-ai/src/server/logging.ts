@@ -5,7 +5,7 @@ import { createRecorder } from "@rawroute/observability/server/recorder"
 
 // String metadata is limited to operational identifiers and closed-format values.
 // Never accept arbitrary errors, names, URLs, bodies, headers or credential values.
-const identifierFields = new Set(["providerId", "modelId", "memberModelId", "accountId", "apiKeyId", "groupId", "versionId", "comboId", "aliasId", "workspaceId", "redeemRequestId"])
+const identifierFields = new Set(["providerId", "modelId", "memberModelId", "accountId", "apiKeyId", "versionId", "comboId", "aliasId", "workspaceId", "redeemRequestId"])
 const labelFields = new Set(["model", "upstreamModel", "protocol", "upstreamProtocol", "errorCode", "action", "setting", "method", "route", "page", "endedAt", "source", "reason"])
 const numericFields = new Set(["exitCode", "attempt", "restartAttempts", "status", "durationMs", "ttftMs", "inputTokens", "outputTokens", "cachedTokens", "messageCount", "toolCount", "count", "modelCount", "recipientCount", "added", "removed", "updated", "retryAfter", "providers", "keys", "models", "projectedCredentials", "projectedModels", "hourlyRows", "dailyRows", "rollupRows", "boundaryRows"])
 const booleanFields = new Set(["succeeded", "enabled", "autoDeactivateAtWindowEnd", "terminalEvent", "usageKnown", "reordered", "streaming", "promptCacheKey", "supportPromptCacheKey", "expiryEnabled", "weeklyExhaustionEnabled"])

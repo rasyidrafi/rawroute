@@ -5,7 +5,7 @@ import { HistoryCard, repricingHistoryRefreshInterval } from "../../packages/gat
 import type { PricingJob } from "../../packages/gateway-ai/src/contracts/domain"
 
 function job(status: PricingJob["status"]): PricingJob {
-  return { id: "job", groupId: "", versionId: "version", status, totalEvents: 3, processedEvents: 1, updatedAt: "2020-01-01T00:00:00.000Z", modelId: "model" }
+  return { id: "job", versionId: "version", status, totalEvents: 3, processedEvents: 1, updatedAt: "2020-01-01T00:00:00.000Z", modelId: "model" }
 }
 
 test("repricing history labels a superseded request without progress confusion", () => {

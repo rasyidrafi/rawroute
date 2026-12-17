@@ -117,11 +117,11 @@ test("shared owner renders one execution with consumer identity, not an inherite
 })
 
 test("recorded names win over renamed catalog labels and historical routing is not invented", () => {
-  const recorded = { ...event("snapshot"), requestedModel: "A", modelName: "Renamed pricing group", routing: { modelId: "provider/astra", modelName: "GPT-6 Astra", routeName: "Clever" } }
+  const recorded = { ...event("snapshot"), requestedModel: "A", modelName: "Renamed model", routing: { modelId: "provider/astra", modelName: "GPT-6 Astra", routeName: "Clever" } }
   const markup = renderToStaticMarkup(<table><tbody><RequestAttemptRow event={recorded} /></tbody></table>)
   expect(markup).toContain("GPT-6 Astra")
   expect(markup).toContain("(as Clever)")
-  expect(markup).not.toContain("Renamed pricing group")
+  expect(markup).not.toContain("Renamed model")
   expect(markup).not.toContain("Copy payload model")
   expect(markup).not.toContain("Copy resolved model")
   const historical = renderToStaticMarkup(<table><tbody><RequestAttemptRow event={{ ...event("historical"), routing: undefined }} /></tbody></table>)

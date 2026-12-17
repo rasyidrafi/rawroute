@@ -99,7 +99,7 @@ def convert_schemas(deployment, volume, catalog, *, production=True, preview_onl
             return convert_schemas(d, scratch, catalog, production=False)
         finally:
             d.runner.run("docker", "volume", "rm", scratch, timeout=300)
-    for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing", "model-reasoning-capability", "request-policies"):
+    for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing", "model-pricing-groups-removal", "model-reasoning-capability", "request-policies"):
         def invoke(apply=False):
             args = ["docker", "run", "--rm", "--name", d.m["helper"], "--label",
                     f"local.rawroute.redeploy={d.m['transaction']}", "--network", "none", "--user", "0",

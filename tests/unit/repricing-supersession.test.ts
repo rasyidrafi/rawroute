@@ -71,10 +71,6 @@ function event(id: string, modelId: string): UsageEvent {
   return { id, gatewayKeyId: "key", providerModelId: modelId, gatewayModelId: `synthetic/${modelId}`, protocol: "openai-chat", startedAt: "2020-01-01T00:00:00.000Z", completedAt: "2020-01-01T00:00:00.000Z", status: 200, durationMs: 100, inputTokens: 10, outputTokens: 2, cacheReadTokens: 3, cacheCreationTokens: 1, totalTokens: 12, costMicros: 20, pricingConfidence: "exact", usageAvailable: true, usageCompleteness: "complete" }
 }
 
-function proofEvent(id: string): UsageEvent {
-  return { id, gatewayKeyId: "key", gatewayModelId: "proof/model", protocol: "openai-chat", startedAt: "2020-01-01T00:00:00.000Z", completedAt: "2020-01-01T00:00:00.000Z", status: 200, durationMs: 100, inputTokens: 10, outputTokens: 2, cacheReadTokens: 3, cacheCreationTokens: 1, totalTokens: 12, costMicros: 20, pricingConfidence: "exact", usageAvailable: true, usageCompleteness: "complete" }
-}
-
 const baseRates = { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
 
 async function setupModel(name: string, inputMicros: number) {
@@ -96,14 +92,6 @@ function readJob(workspaceId: string, jobId: string) {
   const database = new Database(file, { readonly: true })
   try {
     const row = database.query<{ data: string }, [string, string]>("SELECT data FROM rawroute_documents WHERE collection_path=? AND document_id=?").get(`rawroute_workspaces/${workspaceId}/modelPricingJobs`, jobId)
-    return row && JSON.parse(row.data)
-  } finally { database.close() }
-}
-
-function readManifest(workspaceId: string, jobId: string) {
-  const database = new Database(file, { readonly: true })
-  try {
-    const row = database.query<{ data: string }, [string, string]>("SELECT data FROM rawroute_documents WHERE collection_path=? AND document_id=?").get(`rawroute_workspaces/${workspaceId}/modelPricingJobManifests`, jobId)
     return row && JSON.parse(row.data)
   } finally { database.close() }
 }
@@ -250,53 +238,6 @@ test("a running worker cannot write events or progress after a newer commit", as
   })
 })
 
-test("a live running mixed job blocks new requests instead of overwriting a later rate", async () => {
-  await runInWorkspace({ id: "mixed-running-race", storageMode: "scoped" }, async () => {
-    const a = await setupModel("mixed-race-a", 2_000_000)
-    const b = await setupModel("mixed-race-b", 3_000_000)
-    await recordUsageEvent(event("a0", a.model.id))
-    await recordUsageEvent(event("b0", b.model.id))
-    await recordUsageEvent(event("a1", a.model.id))
-    await recordUsageEvent(event("b1", b.model.id))
-    const originalUpdatedAt = "2020-01-02T00:00:00.000Z"
-    await writeRaw("mixed-running-race", "modelPricingJobManifests", "legacy", {
-      kind: "migrated",
-      frozenCutoff: originalUpdatedAt,
-      frozenTargets: [{ eventId: "a0", modelId: a.model.id }, { eventId: "b0", modelId: b.model.id }, { eventId: "a1", modelId: a.model.id }, { eventId: "b1", modelId: b.model.id }],
-      frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }],
-    })
-    await writeRaw("mixed-running-race", "modelPricingJobs", "legacy", { id: "legacy", groupId: "legacy-group", versionId: "legacy-version", status: "queued", totalEvents: 4, processedEvents: 0, repricingCheckpoint: 0, updatedAt: originalUpdatedAt })
-    const held = waitForGate()
-    runner = runPendingRepricingJobs()
-    expect(await Promise.race([held.then(() => true), runner.then(() => false)])).toBe(true)
-    const paused = readJob("mixed-running-race", "legacy")
-    expect(paused).toMatchObject({ status: "running", repricingCheckpoint: 1 })
-    expect(paused.updatedAt).not.toBe(originalUpdatedAt)
-    const newerB = await saveModelPricingVersion({ modelId: b.model.id, rates: { ...baseRates, inputMicrosPerMillion: 7_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    // The running job's progress timestamp cannot be trusted as its original
-    // queue position, so both affected models wait instead of creating a
-    // continuation that could run after a newer request.
-    await expect(createModelRepricingJob(b.model.id, newerB.id)).rejects.toThrow("shares a running repricing job")
-    await expect(createModelRepricingJob(a.model.id, newerA.id)).rejects.toThrow("shares a running repricing job")
-    expect(readJob("mixed-running-race", "legacy")).toMatchObject({ status: "running", repricingCheckpoint: 1 })
-    releaseRepricingPaceForTests()
-    await runner
-    expect(readJob("mixed-running-race", "legacy").status).toBe("completed")
-    const jobB = await createModelRepricingJob(b.model.id, newerB.id)
-    const jobA = await createModelRepricingJob(a.model.id, newerA.id)
-    await drainBackgroundTasks()
-    await runPendingRepricingJobs()
-    expect(await getPricingJob(jobB.id)).toMatchObject({ status: "completed", processedEvents: 2 })
-    expect(await getPricingJob(jobA.id)).toMatchObject({ status: "completed", processedEvents: 2 })
-    const events = new Map((await listUsageEvents()).map(entry => [entry.id, entry]))
-    expect(events.get("a0")?.pricingVersionId).toBe(newerA.id)
-    expect(events.get("a1")?.pricingVersionId).toBe(newerA.id)
-    expect(events.get("b0")?.pricingVersionId).toBe(newerB.id)
-    expect(events.get("b1")?.pricingVersionId).toBe(newerB.id)
-  })
-})
-
 test("a successful fenced reprice advances the budget window atomically", async () => {
   await runInWorkspace({ id: "supersede-budget-positive", storageMode: "scoped" }, async () => {
     const { model, version } = await setupModel("budget-positive", 2_000_000)
@@ -339,40 +280,29 @@ test("a memory worker stops at a newer commit without stale progress", async () 
 
 test("a stale claim cannot start after a handoff published a newer generation", async () => {
   await runInWorkspace({ id: "supersede-claim-gap", storageMode: "scoped" }, async () => {
-    const a = await setupModel("claim-a", 2_000_000)
     const b = await setupModel("claim-b", 3_000_000)
-    const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
     const newerB = await saveModelPricingVersion({ modelId: b.model.id, rates: { ...baseRates, inputMicrosPerMillion: 7_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    await recordUsageEvent(event("a0", a.model.id))
     await recordUsageEvent(event("b0", b.model.id))
-    // The worker selects this later B request first.
-    await writeRaw("supersede-claim-gap", "modelPricingJobManifests", "claim-later", { kind: "model", frozenCutoff: "2020-01-03T00:00:00.000Z", frozenTargets: [{ eventId: "b0", modelId: b.model.id }], frozenVersions: [{ modelId: b.model.id, versionId: newerB.id }] })
-    await writeRaw("supersede-claim-gap", "modelPricingJobs", "claim-later", { id: "claim-later", modelId: b.model.id, groupId: "", versionId: newerB.id, status: "queued", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-03T00:00:00.000Z" })
+    // The worker selects this queued B request first.
+    await writeRaw("supersede-claim-gap", "modelPricingJobManifests", "claim-later", { kind: "model", frozenCutoff: "2020-01-03T00:00:00.000Z", frozenTargets: [{ eventId: "b0", modelId: b.model.id }], frozenVersions: [{ modelId: b.model.id, versionId: b.version.id }] })
+    await writeRaw("supersede-claim-gap", "modelPricingJobs", "claim-later", { id: "claim-later", modelId: b.model.id, versionId: b.version.id, status: "queued", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-03T00:00:00.000Z" })
     const idle = new Promise<void>(resolve => setRepricingClaimGateForTests({ idle: resolve }))
     runner = runPendingRepricingJobs()
     expect(await Promise.race([idle.then(() => true), runner.then(() => false)])).toBe(true)
-    // The selected job has been read but not claimed. A mixed predecessor is
-    // introduced with an earlier slot, then A supersedes it and publishes a
-    // newer generation in the after-commit callback.
-    await writeRaw("supersede-claim-gap", "modelPricingJobManifests", "mixed", { kind: "migrated", frozenCutoff: "2020-01-02T00:00:00.000Z", frozenTargets: [{ eventId: "a0", modelId: a.model.id }, { eventId: "b0", modelId: b.model.id }], frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }] })
-    await writeRaw("supersede-claim-gap", "modelPricingJobs", "mixed", { id: "mixed", groupId: "legacy-group", versionId: "legacy-version", status: "queued", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
-    const jobA = await createModelRepricingJob(a.model.id, newerA.id)
-    expect(readJob("supersede-claim-gap", "mixed").status).toBe("superseded")
-    const known = new Set(["claim-later", "mixed", jobA.id])
-    const continuation = (await listPricingJobs()).find(job => !known.has(job.id))!
-    expect(continuation.updatedAt).toBe("2020-01-02T00:00:00.000Z")
+    // The selected job has been read but not claimed. A newer B request
+    // supersedes it and publishes a newer generation in the after-commit callback.
+    const jobB = await createModelRepricingJob(b.model.id, newerB.id)
+    expect(readJob("supersede-claim-gap", "claim-later").status).toBe("superseded")
     releaseRepricingClaimForTests()
     await runner
-    expect(await getPricingJob("claim-later")).toMatchObject({ status: "completed", processedEvents: 1 })
-    expect(await getPricingJob(continuation.id)).toMatchObject({ status: "completed", processedEvents: 1 })
-    expect(await getPricingJob(jobA.id)).toMatchObject({ status: "completed", processedEvents: 1 })
+    expect(await getPricingJob("claim-later")).toMatchObject({ status: "superseded", processedEvents: 0 })
+    expect(await getPricingJob(jobB.id)).toMatchObject({ status: "completed", processedEvents: 1 })
     const events = new Map((await listUsageEvents()).map(entry => [entry.id, entry]))
-    expect(events.get("a0")?.pricingVersionId).toBe(newerA.id)
     expect(events.get("b0")?.pricingVersionId).toBe(newerB.id)
   })
 })
 
-test("a handoff re-selects the durable queue before later snapshot jobs run", async () => {
+test("a job enqueued while another is running is re-selected instead of being dropped by the stale snapshot", async () => {
   await runInWorkspace({ id: "supersede-selection", storageMode: "scoped" }, async () => {
     const u = await setupModel("selection-u", 1_000_000)
     const a = await setupModel("selection-a", 2_000_000)
@@ -381,28 +311,20 @@ test("a handoff re-selects the durable queue before later snapshot jobs run", as
     const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
     for (const id of ["u0", "u1", "a0", "b0"]) await recordUsageEvent(event(id, id.startsWith("u") ? u.model.id : id.startsWith("a") ? a.model.id : b.model.id))
     await writeRaw("supersede-selection", "modelPricingJobManifests", "first", { kind: "model", frozenCutoff: "2020-01-01T00:00:00.000Z", frozenTargets: [{ eventId: "u0", modelId: u.model.id }, { eventId: "u1", modelId: u.model.id }], frozenVersions: [{ modelId: u.model.id, versionId: u.version.id }] })
-    await writeRaw("supersede-selection", "modelPricingJobs", "first", { id: "first", modelId: u.model.id, groupId: "", versionId: u.version.id, status: "queued", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-01T00:00:00.000Z" })
-    // Mixed legacy at the original position, and a later overlapping B request.
-    await writeRaw("supersede-selection", "modelPricingJobManifests", "mixed", { kind: "migrated", frozenCutoff: "2020-01-02T00:00:00.000Z", frozenTargets: [{ eventId: "a0", modelId: a.model.id }, { eventId: "b0", modelId: b.model.id }], frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }] })
-    await writeRaw("supersede-selection", "modelPricingJobs", "mixed", { id: "mixed", groupId: "legacy-group", versionId: "legacy-version", status: "queued", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
+    await writeRaw("supersede-selection", "modelPricingJobs", "first", { id: "first", modelId: u.model.id, versionId: u.version.id, status: "queued", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-01T00:00:00.000Z" })
+    // A later overlapping B request is already queued when the worker starts.
     await writeRaw("supersede-selection", "modelPricingJobManifests", "later-b", { kind: "model", frozenCutoff: "2020-01-03T00:00:00.000Z", frozenTargets: [{ eventId: "b0", modelId: b.model.id }], frozenVersions: [{ modelId: b.model.id, versionId: newerB.id }] })
-    await writeRaw("supersede-selection", "modelPricingJobs", "later-b", { id: "later-b", modelId: b.model.id, groupId: "", versionId: newerB.id, status: "queued", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-03T00:00:00.000Z" })
+    await writeRaw("supersede-selection", "modelPricingJobs", "later-b", { id: "later-b", modelId: b.model.id, versionId: newerB.id, status: "queued", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-03T00:00:00.000Z" })
     const held = waitForGate()
     runner = runPendingRepricingJobs()
     expect(await Promise.race([held.then(() => true), runner.then(() => false)])).toBe(true)
     expect(readJob("supersede-selection", "first")).toMatchObject({ status: "running", repricingCheckpoint: 1 })
-    // While the first job is paused, A supersedes the queued mixed job. The
-    // continuation must be selected at its original 2020-01-02 position, not
-    // after the later B request at 2020-01-03.
+    // While the first job is paused, another model request is enqueued and
+    // publishes a new worker generation.
     const jobA = await createModelRepricingJob(a.model.id, newerA.id)
-    expect(readJob("supersede-selection", "mixed").status).toBe("superseded")
-    const known = new Set(["first", "mixed", "later-b", jobA.id])
-    const continuation = (await listPricingJobs()).find(job => !known.has(job.id))!
-    // The continuation has not run yet: it holds the mixed job's original slot.
-    expect(continuation.updatedAt).toBe("2020-01-02T00:00:00.000Z")
     releaseRepricingPaceForTests()
     await runner
-    expect(await getPricingJob(continuation.id)).toMatchObject({ status: "completed", processedEvents: 1 })
+    expect(await getPricingJob("first")).toMatchObject({ status: "completed", processedEvents: 2 })
     expect(await getPricingJob("later-b")).toMatchObject({ status: "completed", processedEvents: 1 })
     expect(await getPricingJob(jobA.id)).toMatchObject({ status: "completed", processedEvents: 1 })
     const events = new Map((await listUsageEvents()).map(entry => [entry.id, entry]))
@@ -411,101 +333,15 @@ test("a handoff re-selects the durable queue before later snapshot jobs run", as
   })
 })
 
-test("mixed legacy manifest hands unaffected unprocessed targets to a continuation", async () => {
-  await runInWorkspace({ id: "supersede-legacy", storageMode: "scoped" }, async () => {
-    const a = await setupModel("legacy-a", 2_000_000)
-    const b = await setupModel("legacy-b", 3_000_000)
-    for (const id of ["a0", "b0", "a1", "b1"]) await recordUsageEvent(event(id, id.startsWith("a") ? a.model.id : b.model.id))
-    const legacyId = "legacy-job"
-    await writeRaw("supersede-legacy", "modelPricingJobManifests", legacyId, {
-      kind: "migrated",
-      frozenCutoff: "2020-01-02T00:00:00.000Z",
-      frozenTargets: [
-        { eventId: "a0", modelId: a.model.id },
-        { eventId: "b0", modelId: b.model.id },
-        { eventId: "a1", modelId: a.model.id },
-        { eventId: "b1", modelId: b.model.id },
-      ],
-      frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }],
-    })
-    await writeRaw("supersede-legacy", "modelPricingJobs", legacyId, { id: legacyId, groupId: "legacy-group", versionId: "legacy-version", status: "queued", totalEvents: 4, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
-    const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    const jobA = await createModelRepricingJob(a.model.id, newerA.id)
-    expect(readJob("supersede-legacy", legacyId).status).toBe("superseded")
-    const jobs = await listPricingJobs()
-    const continuation = jobs.find(job => job.id !== legacyId && job.id !== jobA.id)!
-    expect(continuation).toMatchObject({ modelId: b.model.id, totalEvents: 2 })
-    expect(readManifest("supersede-legacy", continuation.id)).toMatchObject({
-      kind: "migrated",
-      frozenCutoff: "2020-01-02T00:00:00.000Z",
-      frozenTargets: [{ eventId: "b0", modelId: b.model.id }, { eventId: "b1", modelId: b.model.id }],
-      frozenVersions: [{ modelId: b.model.id, versionId: b.version.id }],
-    })
-    expect(readManifest("supersede-legacy", jobA.id).frozenTargets.map((target: { eventId: string }) => target.eventId).sort()).toEqual(["a0", "a1"])
-    await runPendingRepricingJobs()
-    expect(await getPricingJob(jobA.id)).toMatchObject({ status: "completed", processedEvents: 2 })
-    expect(await getPricingJob(continuation.id)).toMatchObject({ status: "completed", processedEvents: 2 })
-    const events = new Map((await listUsageEvents()).map(entry => [entry.id, entry]))
-    expect(events.get("a0")?.pricingVersionId).toBe(newerA.id)
-    expect(events.get("a1")?.pricingVersionId).toBe(newerA.id)
-    expect(events.get("b0")?.pricingVersionId).toBe(b.version.id)
-    expect(events.get("b1")?.pricingVersionId).toBe(b.version.id)
-    expect(readJob("supersede-legacy", legacyId)).toMatchObject({ status: "superseded", repricingCheckpoint: 0 })
-  })
-})
-
-test("unsafe mixed legacy handoff fails closed instead of dropping targets", async () => {
-  await runInWorkspace({ id: "supersede-unsafe", storageMode: "scoped" }, async () => {
-    const a = await setupModel("unsafe-a", 2_000_000)
-    const b = await setupModel("unsafe-b", 3_000_000)
-    await recordUsageEvent(event("a0", a.model.id))
-    await recordUsageEvent(event("b0", b.model.id))
-    await writeRaw("supersede-unsafe", "modelPricingJobManifests", "unsafe-job", {
-      kind: "migrated",
-      frozenCutoff: "2020-01-02T00:00:00.000Z",
-      // The B target has no matching version; a safe handoff is impossible.
-      frozenTargets: [{ eventId: "b0", modelId: b.model.id }],
-      frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }],
-    })
-    await writeRaw("supersede-unsafe", "modelPricingJobs", "unsafe-job", { id: "unsafe-job", groupId: "legacy-group", versionId: "legacy-version", status: "running", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
-    const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    await expect(createModelRepricingJob(a.model.id, newerA.id)).rejects.toThrow("Cannot safely supersede")
-    expect(readJob("supersede-unsafe", "unsafe-job")).toMatchObject({ status: "running", repricingCheckpoint: 0 })
-    expect((await listPricingJobs()).filter(job => job.modelId === a.model.id)).toHaveLength(0)
-  })
-})
-
 test("a same-model job without a manifest rejects the request atomically", async () => {
   await runInWorkspace({ id: "supersede-missing-manifest", storageMode: "scoped" }, async () => {
     const { model, version } = await setupModel("missing-manifest", 2_000_000)
     await recordUsageEvent(event("m0", model.id))
-    await writeRaw("supersede-missing-manifest", "modelPricingJobs", "orphan", { id: "orphan", modelId: model.id, groupId: "", versionId: version.id, status: "queued", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
+    await writeRaw("supersede-missing-manifest", "modelPricingJobs", "orphan", { id: "orphan", modelId: model.id, versionId: version.id, status: "queued", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
     await expect(createModelRepricingJob(model.id, version.id)).rejects.toThrow("without its manifest")
     expect(readJob("supersede-missing-manifest", "orphan")).toMatchObject({ status: "queued", repricingCheckpoint: 0 })
     expect(await listPricingJobs()).toHaveLength(1)
     expect((await listUsageEvents())[0]?.pricingVersionId).toBeUndefined()
-  })
-})
-
-test("a continuation with a tied queue position fails closed", async () => {
-  await runInWorkspace({ id: "supersede-tie", storageMode: "scoped" }, async () => {
-    const a = await setupModel("tie-a", 2_000_000)
-    const b = await setupModel("tie-b", 3_000_000)
-    await recordUsageEvent(event("a0", a.model.id))
-    await recordUsageEvent(event("b0", b.model.id))
-    const updatedAt = "2020-01-02T00:00:00.000Z"
-    await writeRaw("supersede-tie", "modelPricingJobManifests", "legacy", {
-      kind: "migrated",
-      frozenCutoff: updatedAt,
-      frozenTargets: [{ eventId: "a0", modelId: a.model.id }, { eventId: "b0", modelId: b.model.id }],
-      frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }],
-    })
-    await writeRaw("supersede-tie", "modelPricingJobs", "legacy", { id: "legacy", groupId: "legacy-group", versionId: "legacy-version", status: "queued", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt })
-    await writeRaw("supersede-tie", "modelPricingJobs", "unaffected", { id: "unaffected", modelId: b.model.id, groupId: "", versionId: b.version.id, status: "queued", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt })
-    await expect(createModelRepricingJob(a.model.id, a.version.id)).rejects.toThrow("Cannot preserve repricing queue order")
-    expect(readJob("supersede-tie", "legacy")).toMatchObject({ status: "queued", repricingCheckpoint: 0 })
-    expect(readJob("supersede-tie", "unaffected")).toMatchObject({ status: "queued" })
-    expect((await listPricingJobs()).filter(job => job.modelId === a.model.id)).toHaveLength(0)
   })
 })
 
@@ -517,74 +353,6 @@ test("staging validates the model and version at the write boundary", async () =
     await expect(getSqliteDatabase().runTransaction(transaction => stageSupersedingRepricingJobInTransaction(transaction, "missing-model", version.id, prepared))).rejects.toThrow("Local model not found.")
     await expect(getSqliteDatabase().runTransaction(transaction => stageSupersedingRepricingJobInTransaction(transaction, model.id, "missing-version", prepared))).rejects.toThrow("Model pricing version not found.")
     expect(await listPricingJobs()).toHaveLength(0)
-  })
-})
-
-test("legacy handoff keeps proof-only ownership and unaffected rates", async () => {
-  await runInWorkspace({ id: "supersede-proof", storageMode: "scoped" }, async () => {
-    const a = await setupModel("proof-a", 2_000_000)
-    const b = await setupModel("proof-b", 3_000_000)
-    await recordUsageEvent(event("b0", b.model.id))
-    await recordUsageEvent(event("b1", b.model.id))
-    await recordUsageEvent(proofEvent("proof"))
-    await recordUsageEvent(event("a1", a.model.id))
-    await writeRaw("supersede-proof", "modelPricingEventOwnership", "proof", { modelId: a.model.id })
-    const updatedAt = "2020-01-02T00:00:00.000Z"
-    await writeRaw("supersede-proof", "modelPricingJobManifests", "legacy", {
-      kind: "migrated",
-      frozenCutoff: updatedAt,
-      frozenTargets: [
-        { eventId: "b0", modelId: b.model.id },
-        { eventId: "proof", modelId: a.model.id },
-        { eventId: "b1", modelId: b.model.id },
-        { eventId: "a1", modelId: a.model.id },
-      ],
-      frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }],
-    })
-    await writeRaw("supersede-proof", "modelPricingJobs", "legacy", { id: "legacy", groupId: "legacy-group", versionId: "legacy-version", status: "queued", totalEvents: 4, processedEvents: 0, repricingCheckpoint: 0, updatedAt })
-    const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    const jobA = await createModelRepricingJob(a.model.id, newerA.id)
-    const continuation = (await listPricingJobs()).find(job => job.id !== "legacy" && job.id !== jobA.id)!
-    expect(readManifest("supersede-proof", continuation.id).frozenTargets).toEqual([{ eventId: "b0", modelId: b.model.id }, { eventId: "b1", modelId: b.model.id }])
-    const manifestA = readManifest("supersede-proof", jobA.id)
-    expect(manifestA.frozenTargets.map((target: { eventId: string }) => target.eventId).sort()).toEqual(["a1", "proof"])
-    expect(manifestA.frozenTargets.find((target: { eventId: string }) => target.eventId === "proof")?.migrationProven).toBe(true)
-    await runPendingRepricingJobs()
-    const events = new Map((await listUsageEvents()).map(entry => [entry.id, entry]))
-    expect(events.get("proof")).toMatchObject({ pricingModelId: a.model.id, pricingVersionId: newerA.id })
-    expect(events.get("a1")?.pricingVersionId).toBe(newerA.id)
-    expect(events.get("b0")?.pricingVersionId).toBe(b.version.id)
-    expect(events.get("b1")?.pricingVersionId).toBe(b.version.id)
-    expect(readJob("supersede-proof", "legacy")).toMatchObject({ status: "superseded", repricingCheckpoint: 0 })
-  })
-})
-
-test("a running mixed job without remaining unaffected targets leaves processed models untouched", async () => {
-  await runInWorkspace({ id: "supersede-processed", storageMode: "scoped" }, async () => {
-    const a = await setupModel("processed-a", 2_000_000)
-    const b = await setupModel("processed-b", 3_000_000)
-    await recordUsageEvent(event("a0", a.model.id))
-    await recordUsageEvent(event("a1", a.model.id))
-    await recordUsageEvent(event("b0", b.model.id))
-    await repriceExactUsageEvent({ eventId: "b0", modelId: b.model.id, versionId: b.version.id })
-    const updatedAt = "2020-01-02T00:00:00.000Z"
-    await writeRaw("supersede-processed", "modelPricingJobManifests", "legacy", {
-      kind: "migrated",
-      frozenCutoff: updatedAt,
-      frozenTargets: [{ eventId: "b0", modelId: b.model.id }, { eventId: "a0", modelId: a.model.id }, { eventId: "a1", modelId: a.model.id }],
-      frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }],
-    })
-    await writeRaw("supersede-processed", "modelPricingJobs", "legacy", { id: "legacy", groupId: "legacy-group", versionId: "legacy-version", status: "running", totalEvents: 3, processedEvents: 2, repricingCheckpoint: 2, updatedAt: "2021-01-02T00:00:00.000Z" })
-    const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    const jobA = await createModelRepricingJob(a.model.id, newerA.id)
-    expect(readJob("supersede-processed", "legacy").status).toBe("superseded")
-    expect((await listPricingJobs()).filter(job => job.id !== "legacy").map(job => job.id)).toEqual([jobA.id])
-    await runPendingRepricingJobs()
-    const events = new Map((await listUsageEvents()).map(entry => [entry.id, entry]))
-    expect(events.get("b0")?.pricingVersionId).toBe(b.version.id)
-    expect(events.get("a0")?.pricingVersionId).toBe(newerA.id)
-    expect(events.get("a1")?.pricingVersionId).toBe(newerA.id)
-    expect(readJob("supersede-processed", "legacy")).toMatchObject({ status: "superseded", repricingCheckpoint: 2 })
   })
 })
 
@@ -608,36 +376,6 @@ test("a pending replacement survives a real SQLite reopen", async () => {
   })
 })
 
-test("a pending legacy continuation survives a real SQLite reopen", async () => {
-  await runInWorkspace({ id: "reopen-continuation", storageMode: "scoped" }, async () => {
-    const a = await setupModel("reopen-a", 2_000_000)
-    const b = await setupModel("reopen-b", 3_000_000)
-    await recordUsageEvent(event("a0", a.model.id))
-    await recordUsageEvent(event("b0", b.model.id))
-    const updatedAt = "2020-01-02T00:00:00.000Z"
-    await writeRaw("reopen-continuation", "modelPricingJobManifests", "legacy", {
-      kind: "migrated",
-      frozenCutoff: updatedAt,
-      frozenTargets: [{ eventId: "a0", modelId: a.model.id }, { eventId: "b0", modelId: b.model.id }],
-      frozenVersions: [{ modelId: a.model.id, versionId: a.version.id }, { modelId: b.model.id, versionId: b.version.id }],
-    })
-    await writeRaw("reopen-continuation", "modelPricingJobs", "legacy", { id: "legacy", groupId: "legacy-group", versionId: "legacy-version", status: "queued", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt })
-    const newerA = await saveModelPricingVersion({ modelId: a.model.id, rates: { ...baseRates, inputMicrosPerMillion: 9_000_000, outputMicrosPerMillion: 1_000_000 }, contextTiers: [], serviceTiers: [] })
-    const prepared = await prepareRepricingTargets(a.model.id)
-    await getSqliteDatabase().runTransaction(transaction => stageSupersedingRepricingJobInTransaction(transaction, a.model.id, newerA.id, prepared))
-    const continuation = (await listPricingJobs()).find(job => job.id !== "legacy" && job.id !== prepared.id)!
-    expect(continuation.updatedAt).toBe(updatedAt)
-    await closeLocalDatabase()
-    resetModelPricingForTests()
-    await runPendingRepricingJobs()
-    expect(await getPricingJob(prepared.id)).toMatchObject({ status: "completed", processedEvents: 1 })
-    expect(await getPricingJob(continuation.id)).toMatchObject({ status: "completed", processedEvents: 1 })
-    const events = new Map((await listUsageEvents()).map(entry => [entry.id, entry]))
-    expect(events.get("a0")?.pricingVersionId).toBe(newerA.id)
-    expect(events.get("b0")?.pricingVersionId).toBe(b.version.id)
-  })
-})
-
 test("identical model IDs in another workspace are untouched", async () => {
   let modelId = ""
   let versionId = ""
@@ -649,7 +387,7 @@ test("identical model IDs in another workspace are untouched", async () => {
   })
   await runInWorkspace({ id: "same-id-a", storageMode: "scoped" }, async () => {
     await writeRaw("same-id-a", "modelPricingJobManifests", "foreign", { kind: "model", frozenCutoff: "2020-01-02T00:00:00.000Z", frozenTargets: [], frozenVersions: [{ modelId, versionId }] })
-    await writeRaw("same-id-a", "modelPricingJobs", "foreign", { id: "foreign", modelId, groupId: "", versionId, status: "queued", totalEvents: 0, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
+    await writeRaw("same-id-a", "modelPricingJobs", "foreign", { id: "foreign", modelId, versionId, status: "queued", totalEvents: 0, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
   })
   await runInWorkspace({ id: "same-id-b", storageMode: "scoped" }, async () => {
     await createModelRepricingJob(modelId, versionId)
@@ -666,7 +404,7 @@ test("a stale fence rolls back event and budget-window side effects", async () =
     await recordUsageEvent(event("budget-event", model.id))
     await writeRaw("supersede-budget", "budgets", "key", { apiKeyId: "key", weeklyLimitMicros: 1_000_000, enabled: true, updatedAt: "2020-01-01T00:00:00.000Z" })
     await writeRaw("supersede-budget", "budgetWindows", "current", { start: "2020-01-06T00:00:00.000Z", end: "2020-01-13T00:00:00.000Z", anchor: "custom", codexAccountId: null, bypassLimits: false, bypassSessionId: null, bypassAutoDeactivateAtWindowEnd: false, updatedAt: "2020-01-01T00:00:00.000Z" })
-    await writeRaw("supersede-budget", "modelPricingJobs", "stale", { id: "stale", modelId: model.id, groupId: "", versionId: version.id, status: "superseded", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
+    await writeRaw("supersede-budget", "modelPricingJobs", "stale", { id: "stale", modelId: model.id, versionId: version.id, status: "superseded", totalEvents: 1, processedEvents: 0, repricingCheckpoint: 0, updatedAt: "2020-01-02T00:00:00.000Z" })
     const beforeEvent = readDocument("supersede-budget", "usageEvents", "budget-event")
     const beforeWindow = readDocument("supersede-budget", "budgetWindows", "current")
     await expect(repriceExactUsageEvent({ eventId: "budget-event", modelId: model.id, versionId: version.id, fence: { jobId: "stale", index: 0 } })).rejects.toThrow("no longer active")

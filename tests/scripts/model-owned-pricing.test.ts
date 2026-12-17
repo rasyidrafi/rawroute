@@ -161,7 +161,7 @@ test("failed apply rolls back all document writes and marker", () => {
   expect(new Database(`${file}.before-model-owned-pricing`, { readonly: true }).close()).toBeUndefined()
 })
 
-test("legacy and model-owned lookups produce equivalent costs across version and tier boundaries, then diverge only for an edited model", async () => {
+test("migrated model-owned pricing respects version and tier boundaries and edits stay scoped to one model", async () => {
   directory = mkdtempSync(join(tmpdir(), "model-owned-runtime-"))
   const file = join(directory, "db")
   const program = `
@@ -169,7 +169,7 @@ test("legacy and model-owned lookups produce equivalent costs across version and
     import { initializeAiPersistence } from './packages/gateway-ai/src/server/local-db.ts';
     import { ensureLocalDatabase, closeLocalDatabase } from './packages/platform/src/server/database.ts';
     import { runInWorkspace } from './packages/platform/src/server/workspace-context.ts';
-    import { getPricingForModelAt, getModelOwnedPricingAt, saveModelPricingVersion } from './packages/gateway-ai/src/server/model-pricing.ts';
+    import { getModelOwnedPricingAt, saveModelPricingVersion } from './packages/gateway-ai/src/server/model-pricing.ts';
     import { calculateCostMicros, normalizeUsageMetrics } from './packages/gateway-ai/src/server/usage-metrics.ts';
     import { migrateModelOwnedPricing } from './packages/gateway-ai/src/server/maintenance/model-owned-pricing.ts';
     initializeAiPersistence(); await ensureLocalDatabase(); await closeLocalDatabase();
@@ -190,10 +190,10 @@ test("legacy and model-owned lookups produce equivalent costs across version and
       const results=[];
       for (const model of [{gatewayModelId:'p/a',providerModelId:'a'},{gatewayModelId:'q/b',providerModelId:'b'}]) {
         for (const at of ['2019-12-31T23:59:59.999Z','2020-01-01T00:00:00.000Z','2020-12-31T23:59:59.999Z','2021-01-01T00:00:00.000Z']) {
-          const legacy=await getPricingForModelAt(model,new Date(at)); const owned=await getModelOwnedPricingAt(model,new Date(at));
+          const owned=await getModelOwnedPricingAt(model,new Date(at));
           for (const input of [99,100]) for (const tier of ['default','priority']) {
             const usage=normalizeUsageMetrics({input,output:20,cached:0,cacheCreation:0});
-            results.push({at,model:model.providerModelId,input,tier,legacy:calculateCostMicros(usage,legacy,{effectiveServiceTier:tier}),owned:calculateCostMicros(usage,owned,{effectiveServiceTier:tier})});
+            results.push({at,model:model.providerModelId,input,tier,owned:calculateCostMicros(usage,owned,{effectiveServiceTier:tier})});
           }
         }
       }
@@ -209,8 +209,16 @@ test("legacy and model-owned lookups produce equivalent costs across version and
   expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" })
   const result = JSON.parse(stdout)
   expect(result.results).toHaveLength(32)
-  for (const row of result.results) expect(row.owned).toEqual(row.legacy)
-  expect(result.results.find((row: { at: string; input: number; tier: string }) => row.at.startsWith("2020-01-01") && row.input === 100 && row.tier === "priority").owned).toMatchObject({ costMicros: 700, pricingContextTier: "context-100", pricingServiceTier: "priority" })
+  const ownedCost = (at: string, input: number, tier: string) => result.results.find((row: { at: string; model: string; input: number; tier: string }) => row.model === "a" && row.at === at && row.input === input && row.tier === tier).owned
+  expect(ownedCost("2019-12-31T23:59:59.999Z", 99, "default").costMicros).toBe(0)
+  expect(ownedCost("2020-01-01T00:00:00.000Z", 99, "default").costMicros).toBe(139)
+  expect(ownedCost("2020-01-01T00:00:00.000Z", 100, "priority")).toMatchObject({ costMicros: 700, pricingContextTier: "context-100", pricingServiceTier: "priority" })
+  expect(ownedCost("2020-12-31T23:59:59.999Z", 100, "priority").costMicros).toBe(700)
+  expect(ownedCost("2021-01-01T00:00:00.000Z", 100, "priority").costMicros).toBe(1400)
+  for (const row of result.results) {
+    const sibling = result.results.find((entry: { at: string; model: string; input: number; tier: string }) => entry.model === "b" && entry.at === row.at && entry.input === row.input && entry.tier === row.tier)
+    expect(row.owned).toEqual(sibling.owned)
+  }
   expect(result.newA.inputMicrosPerMillion).toBe(9000000)
   expect(result.newB).toEqual(result.oldB)
 })

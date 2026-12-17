@@ -222,29 +222,13 @@ test("system logs retain console geometry through account and log loading", asyn
   sameGeometry(initial, await geometry(page, selector))
 })
 
-test("model catalog route fallback does not display empty results", async ({ page }) => {
-  await authenticate(page)
-  const chunks = readdirSync("dist").filter(file => file.startsWith("chunk-") && file.endsWith(".js") && readFileSync(`dist/${file}`, "utf8").includes("No models yet."))
-  expect(chunks.length).toBeGreaterThan(0)
-  const script = await hold(page, new RegExp(`(?:${chunks.join("|")})$`))
-  await page.goto("/dashboard/ai/model-catalog", { waitUntil: "domcontentloaded" })
-  await script.reached
-  const loading = page.locator('[data-slot="dashboard-content-skeleton"]')
-  await expect(loading.getByRole("table", { name: "Models" })).toBeVisible()
-  await expect(loading.getByText("No models yet.")).toHaveCount(0)
-  await expect(loading.getByText(/Empty groups/)).toHaveCount(0)
-  await expect(loading.getByRole("rowgroup", { name: "Ungrouped" })).toHaveCount(0)
-  script.release()
-  await expect(loading).toHaveCount(0)
-})
-
-for (const route of ["endpoint", "providers", "model-catalog", "aliases", "budgets", "providers/codex"]) {
+for (const route of ["endpoint", "providers", "aliases", "budgets", "providers/codex"]) {
   test(`${route} loading preserves page and card padding on mobile`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 1000 })
     await authenticate(page)
-    const endpoint = route === "aliases" ? "combos" : route === "model-catalog" ? "model-editor" : route === "endpoint" ? "endpoint-key" : route
+    const endpoint = route === "aliases" ? "combos" : route === "endpoint" ? "endpoint-key" : route
     const data = await hold(page, `**/api/admin/${endpoint}`)
-    await page.goto(({ endpoint: "/dashboard/ai/endpoint", providers: "/dashboard/ai/providers", "model-catalog": "/dashboard/ai/model-catalog", aliases: "/dashboard/ai/routing", budgets: "/dashboard/ai/budgets", "providers/codex": "/dashboard/ai/codex-providers" } as Record<string, string>)[route]!)
+    await page.goto(({ endpoint: "/dashboard/ai/endpoint", providers: "/dashboard/ai/providers", aliases: "/dashboard/ai/routing", budgets: "/dashboard/ai/budgets", "providers/codex": "/dashboard/ai/codex-providers" } as Record<string, string>)[route]!)
     await data.reached
     const selector = 'main [data-slot="card-header"]'
     await expect(page.locator(selector).first()).toBeVisible()

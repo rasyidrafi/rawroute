@@ -13,8 +13,7 @@ export function aiDocumentAudit(collection: string, before: DocumentData | undef
     resource = name === "apiKeys" ? parts.length === 3 ? "gateway-key" : "provider-credential"
       : name === "codexCredentials" ? "provider-credential"
       : name === "providers" ? "provider" : name === "models" ? "model" : name === "aliases" ? "alias" : name === "combos" ? "combo"
-      : name === "budgets" || name === "budgetSettings" || name === "budgetWindows" || name === "budgetBypassSessions" ? "budget"
-      : name === "modelPricingGroups" || name === "modelPricingVersions" ? "pricing" : undefined
+      : name === "budgets" || name === "budgetSettings" || name === "budgetWindows" || name === "budgetBypassSessions" ? "budget" : undefined
   } else if (collection === `${collectionPrefix()}_model_shares`) {
     resource = "model-sharing"
     const value = after || before

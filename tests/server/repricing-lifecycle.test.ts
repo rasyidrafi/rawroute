@@ -52,7 +52,7 @@ test("AI startup resumes an interrupted persisted repricing job and shutdown dra
     return { model, version }
   })
   const now = new Date().toISOString()
-  const job = { id: "interrupted", modelId: model.id, groupId: "", versionId: version.id, status: "running", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt: now }
+  const job = { id: "interrupted", modelId: model.id, versionId: version.id, status: "running", totalEvents: 2, processedEvents: 0, repricingCheckpoint: 0, updatedAt: now }
   const manifest = { kind: "model", frozenTargets: ["first", "second"].map(eventId => ({ eventId, modelId: model.id })), frozenVersions: [{ modelId: model.id, versionId: version.id }], frozenCutoff: now }
   const database = getSqliteDatabase()
   await database.runTransaction(async transaction => { transaction.create(database.collection(`rawroute_workspaces/${workspace.id}/modelPricingJobs`).doc(job.id), job); transaction.create(database.collection(`rawroute_workspaces/${workspace.id}/modelPricingJobManifests`).doc(job.id), manifest) })

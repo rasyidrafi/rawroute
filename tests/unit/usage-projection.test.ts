@@ -18,8 +18,7 @@ import { normalizeUsageMetrics } from "../../packages/gateway-ai/src/server/usag
 import { migrateUsageProjection } from "../../scripts/migrations/usage-projection-store"
 import { runInWorkspace } from "../../packages/platform/src/server/workspace-context"
 import { _resetMemoryBackend, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
-import { createModelRepricingJob, getPricingJob, runPendingRepricingJobs, saveModelPricingVersion, savePricingVersion, syncModelPricingGroups, updatePricingGroup } from "../../packages/gateway-ai/src/server/model-pricing"
-import { migrateModelOwnedPricing } from "../../packages/gateway-ai/src/server/maintenance/model-owned-pricing"
+import { createModelRepricingJob, getPricingJob, runPendingRepricingJobs, saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import type { UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
 
 initializeAiPersistence()
@@ -155,8 +154,6 @@ for (const backend of ["memory", "sqlite"] as const) test(`${backend}: actual re
   await scoped("reprice", async () => {
     const provider = await upsertProvider({ name: "Synthetic", prefix: "synthetic", baseUrl: "https://offline.invalid", protocol: "openai-chat", authType: "none", headers: {}, enabled: true })
     const model = await upsertModel(provider.id, { id: "model", name: "Model", gatewayModelId: "synthetic/model", upstreamModel: "model" })
-    const group = (await syncModelPricingGroups()).find(entry => entry.memberModelIds.includes(model.id))!
-    await savePricingVersion({ groupId: group.id, mode: "new", rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })
     for (const status of [200, 500]) await recordUsageEvent(event(`event-${status}`, { gatewayModelId: model.gatewayModelId, providerModelId: model.id, status, costMicros: 0, pricingConfidence: "unpriced", usageCompleteness: "complete", cacheUsageKnown: status === 500 }), null)
     const replacement = await saveModelPricingVersion({ modelId: model.id, serviceTiers: [], rates: { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })
     for (const status of [200, 500]) await repriceExactUsageEvent({ eventId: `event-${status}`, modelId: model.id, versionId: replacement.id })
@@ -187,7 +184,6 @@ for (const backend of ["memory", "sqlite"] as const) test(`${backend}: exact eve
     await expect(repriceExactUsageEvent({ ...target, eventId: "absent" })).rejects.toThrow("not found")
     await expect(repriceExactUsageEvent({ ...target, modelId: sibling.id })).rejects.toThrow("version not found")
     expect(await repriceExactUsageEvent({ ...target, eventId: "consumer" })).toBe("shared-consumer")
-    expect(await repriceExactUsageEvent({ ...target, eventId: "legacy", migrationProven: true })).toBe("updated")
     const events = await listUsageEvents()
     expect(events.find(entry => entry.id === "target")).toMatchObject({ costMicros: 14, pricingModelId: model.id, pricingVersionId: version.id })
     expect(events.find(entry => entry.id === "adjacent")).toEqual(event("adjacent", { providerModelId: sibling.id }))
@@ -195,46 +191,29 @@ for (const backend of ["memory", "sqlite"] as const) test(`${backend}: exact eve
   })
 })
 
-test("offline frozen legacy job recovers after reopen and ignores changed group membership", async () => {
-  await scoped("legacy", async () => {
+test("model job recovers after reopen and reprices only owned history", async () => {
+  await scoped("reopen", async () => {
     const provider = await upsertProvider({ name: "Synthetic", prefix: "synthetic", baseUrl: "https://offline.invalid", protocol: "openai-chat", authType: "none", headers: {}, enabled: true })
     const model = await upsertModel(provider.id, { id: "model", name: "Model", gatewayModelId: "synthetic/model", upstreamModel: "model" })
     const sibling = await upsertModel(provider.id, { id: "sibling", name: "Sibling", gatewayModelId: "synthetic/sibling", upstreamModel: "sibling" })
-    const group = (await syncModelPricingGroups()).find(entry => entry.memberModelIds.includes(model.id))!
-    const version = (await savePricingVersion({ groupId: group.id, mode: "new", rates: { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })).version
-    await recordUsageEvent(event("legacy-target", { gatewayModelId: "model", usageCompleteness: "complete" }))
-    await recordUsageEvent(event("legacy-historic", { gatewayModelId: "synthetic/model", usageCompleteness: "complete", pricingGroupId: group.id, pricingVersionId: version.id }))
-    await recordUsageEvent(event("legacy-new-job-only", { gatewayModelId: "model", completedAt: "1999-01-01T00:00:00.000Z", usageCompleteness: "complete", pricingGroupId: group.id, pricingVersionId: version.id }))
+    const version = await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
+    await recordUsageEvent(event("target", { providerModelId: model.id, gatewayModelId: model.gatewayModelId, usageCompleteness: "complete" }))
     await recordUsageEvent(event("sibling", { providerModelId: sibling.id, gatewayModelId: sibling.gatewayModelId }))
-    await scoped("recipient", () => recordUsageEvent(event("recipient", { costMicros: 0, sharedUsage: { shareId: "s", role: "consumer", peerWorkspaceId: "legacy", peerWorkspaceName: "Owner", sourceGatewayModelId: model.gatewayModelId } })))
+    await recordUsageEvent(event("unowned", { gatewayModelId: model.gatewayModelId }))
+    const job = await createModelRepricingJob(model.id, version.id)
     await closeLocalDatabase()
-    const raw = new Database(file)
-    raw.run("DROP TABLE ai_model_owned_pricing_schema")
-    const collection = "rawroute_workspaces/legacy/modelPricingJobs"
-    raw.run("INSERT INTO rawroute_documents(path,collection_path,document_id,data) VALUES(?,?,?,?)", [`${collection}/job`, collection, "job", JSON.stringify({ id: "job", groupId: group.id, versionId: version.id, status: "running", processedEvents: 1, updatedAt: "2020-01-01T00:00:00.000Z" })])
-    raw.close()
-    migrateModelOwnedPricing(file, { apply: true, writersStopped: true })
     resetAnalyticsForTests()
-    await updatePricingGroup(group.id, [], undefined)
     await runPendingRepricingJobs()
-    expect(await getPricingJob("job")).toMatchObject({ status: "completed", processedEvents: 2 })
-    expect((await getSqliteDatabase().collection("rawroute_workspaces/legacy/modelPricingJobManifests").doc("job").get()).data()?.frozenTargets).toHaveLength(2)
-    expect((await listUsageEvents()).find(entry => entry.id === "legacy-target")).toMatchObject({ costMicros: 14, pricingModelId: model.id })
-    const ownership = await getSqliteDatabase().collection("rawroute_workspaces/legacy/modelPricingEventOwnership").doc("legacy-new-job-only").get()
-    expect(ownership.data()).toEqual({ modelId: model.id, pricingGroupId: group.id, pricingVersionId: version.id })
-    const newVersion = await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 3_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
-    const newJob = await createModelRepricingJob(model.id, newVersion.id)
-    await runPendingRepricingJobs()
-    expect(await getPricingJob(newJob.id)).toMatchObject({ status: "completed", totalEvents: 2, processedEvents: 2 })
+    expect(await getPricingJob(job.id)).toMatchObject({ status: "completed", processedEvents: 1, totalEvents: 1 })
     const events = await listUsageEvents()
-    expect(events.find(entry => entry.id === "legacy-historic")).toMatchObject({ costMicros: 20, pricingModelId: model.id, pricingVersionId: newVersion.id })
+    expect(events.find(entry => entry.id === "target")).toMatchObject({ costMicros: 14, pricingModelId: model.id, pricingVersionId: version.id })
+    expect(events.find(entry => entry.id === "sibling")?.costMicros).toBe(20)
+    expect(events.find(entry => entry.id === "unowned")?.costMicros).toBe(20)
     const buckets = readBuckets()
     await closeLocalDatabase()
     resetAnalyticsForTests()
     await runPendingRepricingJobs()
     expect(readBuckets()).toEqual(buckets)
-    expect((await listUsageEvents()).find(entry => entry.id === "sibling")?.costMicros).toBe(20)
-    expect(await scoped("recipient", async () => (await listUsageEvents()).find(entry => entry.id === "recipient")?.costMicros)).toBe(0)
   })
 })
 
@@ -254,34 +233,6 @@ test("model jobs freeze exact local targets and reject foreign versions", async 
     await runPendingRepricingJobs()
     expect(await getPricingJob(job.id)).toMatchObject({ status: "completed", processedEvents: 1, totalEvents: 1 })
     expect((await listUsageEvents()).find(entry => entry.id === "owned")?.costMicros).toBe(14)
-  })
-})
-
-test("new jobs after offline migration include proven identity-less history without a prior job", async () => {
-  await scoped("historic", async () => {
-    const provider = await upsertProvider({ name: "Synthetic", prefix: "synthetic", baseUrl: "https://offline.invalid", protocol: "openai-chat", authType: "none", headers: {}, enabled: true })
-    const model = await upsertModel(provider.id, { id: "model", name: "Model", gatewayModelId: "synthetic/model", upstreamModel: "model" })
-    const sibling = await upsertModel(provider.id, { id: "sibling", name: "Sibling", gatewayModelId: "synthetic/sibling", upstreamModel: "sibling" })
-    const group = (await syncModelPricingGroups()).find(entry => entry.memberModelIds.includes(model.id))!
-    const version = (await savePricingVersion({ groupId: group.id, mode: "new", rates: { inputMicrosPerMillion: 2_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [] })).version
-    await recordUsageEvent(event("proven", { gatewayModelId: "model", pricingGroupId: group.id, pricingVersionId: version.id }))
-    await recordUsageEvent(event("conflict", { gatewayModelId: "model", pricingGroupId: "other" }))
-    await recordUsageEvent(event("sibling", { providerModelId: sibling.id, gatewayModelId: sibling.gatewayModelId }))
-    await recordUsageEvent(event("consumer", { gatewayModelId: "model", costMicros: 0, sharedUsage: { shareId: "s", role: "consumer", peerWorkspaceId: "owner", peerWorkspaceName: "Owner", sourceGatewayModelId: "model" } }))
-    await closeLocalDatabase()
-    const db = new Database(file); db.run("DROP TABLE ai_model_owned_pricing_schema"); db.close()
-    migrateModelOwnedPricing(file, { apply: true, writersStopped: true })
-    resetAnalyticsForTests()
-    const owned = (await getSqliteDatabase().collection("rawroute_workspaces/historic/modelOwnedPricingVersions").where("modelId", "==", model.id).get()).docs[0]!
-    const job = await createModelRepricingJob(model.id, owned.id)
-    await runPendingRepricingJobs()
-    expect(await getPricingJob(job.id)).toMatchObject({ status: "completed", totalEvents: 1, processedEvents: 1 })
-    const events = await listUsageEvents()
-    expect(events.find(entry => entry.id === "proven")).toMatchObject({ costMicros: 14, pricingGroupId: group.id, pricingModelId: model.id, pricingVersionId: owned.id })
-    expect((await getSqliteDatabase().collection("rawroute_workspaces/historic/modelPricingEventOwnership").doc("proven").get()).data()).toEqual({ modelId: model.id, pricingGroupId: group.id, pricingVersionId: version.id })
-    expect(events.find(entry => entry.id === "conflict")?.costMicros).toBe(20)
-    expect(events.find(entry => entry.id === "sibling")?.costMicros).toBe(20)
-    expect(events.find(entry => entry.id === "consumer")?.costMicros).toBe(0)
   })
 })
 

@@ -2,12 +2,14 @@ import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import type { Model, ModelPricingGroup, ModelPricingVersion } from "@rawroute/gateway-ai/contracts"
 import { buildModelsDevCanonicalModels, createServiceTierSchema, hasServiceTierSchema, MODELS_DEV_URL } from "@rawroute/gateway-ai/server/maintenance/service-tier-pricing"
 import { collectionPrefix } from "@rawroute/platform/server/storage-config"
 
 type Row = { path: string; collection_path: string; document_id: string; data: string }
-type Write = Omit<Row, "data"> & { data: Model | ModelPricingGroup | ModelPricingVersion }
+type Write = Omit<Row, "data"> & { data: unknown }
+type Model = { serviceTierCapability?: unknown; [key: string]: unknown }
+type ModelPricingGroup = { id: string; canonicalModelId?: string; canonicalSource?: string; canonicalProvider?: string; canonicalModelName?: string; [key: string]: unknown }
+type ModelPricingVersion = { id: string; groupId: string; version: number; effectiveAt: string; createdAt: string; updatedAt: string; serviceTiers?: Array<{ source?: string }>; [key: string]: unknown }
 type Options = { apply?: boolean; writersStopped?: boolean; backup?: string }
 
 function plan(rows: Row[], catalog: Record<string, unknown>, prefix: string) {
