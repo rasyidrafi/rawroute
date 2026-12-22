@@ -3,9 +3,10 @@ import { spawnSync } from "node:child_process"
 import { closeLocalDatabase, getDatabase } from "@rawroute/platform/server/database"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { _resetMemoryBackend, deleteProvider, deleteProviderApiKey, getProvider, getProviderCredentialRoutingSnapshot, upsertProvider, upsertProviderApiKey, withProviderCredentialRoutingSnapshot } from "../store"
+import { saveModelEditor } from "../model-configurations"
 import { normalizeRoutingFailure } from "./gateway"
 import type { Protocol } from "../../contracts/domain"
-import type { ResolvedGatewayModel } from "./model-resolution"
+import { resolveGatewayModel, type ResolvedGatewayModel } from "./model-resolution"
 import { createProviderCredentialScheduler, type ProviderCredentialScheduler } from "./provider-credential-scheduler"
 import { prepareProviderRequest, proxyToProvider } from "./transport"
 
@@ -369,6 +370,34 @@ describe("ordinary provider credential transport", () => {
     expect(calls[0]!.authorization).toBe(calls[2]!.authorization)
     expect(calls[3]!.authorization).toBe(calls[4]!.authorization)
     expect(calls[0]!.body).not.toHaveProperty("prompt_cache_key")
+  })
+
+  test("passes Responses through a Chat provider override but rejects a later provider change", async () => {
+    const model = await runInWorkspace(ownerWorkspace, async () => {
+      await upsertProvider({ originalId: providerId, protocol: "openai-chat" })
+      const gatewayModelId = `${resolved.providerPrefix}/ember`
+      await saveModelEditor(providerId, undefined, { gatewayModelId, name: "Ember", upstreamModel: "ember" }, { protocolOverride: "openai-responses" })
+      return resolveGatewayModel(gatewayModelId)
+    })
+    const payload = { model: model.pricingGatewayModelId, input: "hello" }
+    const prepared = prepareProviderRequest(encoder.encode(JSON.stringify(payload)), model, "openai-responses")
+    expect(prepared.converter).toBeUndefined()
+    const urls: string[] = []
+    globalThis.fetch = (async (url, init) => {
+      urls.push(String(url))
+      const body = await new Response(init?.body).json()
+      expect(body).toMatchObject({ model: "ember", input: "hello" })
+      expect(body.messages).toBeUndefined()
+      return jsonResponse("passthrough")
+    }) as typeof fetch
+    const result = await invoke(payload, {}, caller, model)
+    expect(result.response.status).toBe(200)
+    expect((await result.response.json()).id).toBe("passthrough")
+    await runInWorkspace(ownerWorkspace, () => upsertProvider({ originalId: providerId, protocol: "openai-responses" }))
+    const stale = await invoke(payload, {}, caller, model)
+    expect(stale.response.status).toBe(503)
+    expect((await stale.response.json()).error.code).toBe("provider_configuration_changed")
+    expect(urls).toEqual(["https://responses.synthetic.invalid/v1/responses"])
   })
 
   test("preserves each client/upstream protocol conversion path", async () => {

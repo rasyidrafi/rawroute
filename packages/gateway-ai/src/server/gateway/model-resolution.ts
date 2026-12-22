@@ -26,6 +26,7 @@ export interface ResolvedGatewayModel {
   upstream?: {
     baseUrl: string
     protocol: Protocol
+    providerProtocol?: Protocol
     authType: AuthType
     headers: Record<string, string>
     apiKeys: ProviderApiKey[]
@@ -90,6 +91,7 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
     upstream: {
       baseUrl: provider.baseUrl,
       protocol,
+      providerProtocol: provider.protocol,
       authType: provider.authType,
       headers: provider.headers || {},
       apiKeys: await listProviderApiKeys(provider.id),
