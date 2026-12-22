@@ -27,7 +27,7 @@ function scheduleCatalogSync() {
       const link = provider.catalogLink
       if (!link || Date.now() - Date.parse(link.lastSyncedAt) < (bridgeEnabled && bridgeCatalogIds.has(link.providerId) ? 300_000 : syncInterval)) return
       try {
-        await applyProviderCatalog(provider, { action: "sync", providerId: link.providerId, autoEnable: link.autoEnable })
+        await applyProviderCatalog(provider, { action: "sync", providerId: link.providerId, autoEnable: link.autoEnable, autoDelete: link.autoDelete ?? false })
       } catch (error) {
         if (!(error instanceof IncompleteBridgeCatalog)) throw error
       }

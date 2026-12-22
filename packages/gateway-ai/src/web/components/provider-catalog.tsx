@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, ArrowRightIcon, Link2Icon, SearchIcon } from "lucide-react"
-import { useId, useState, type ReactNode } from "react"
+import { useId, useState, type Dispatch, type ReactNode, type SetStateAction } from "react"
 import useSWR from "swr"
 import { toast } from "sonner"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
@@ -12,7 +12,7 @@ import { Input } from "@rawroute/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@rawroute/ui/dialog"
 import { ConfirmAction } from "@rawroute/ui/resource-feedback"
 
-type Catalog = { providers: { id: string; name: string; count: number }[]; link: { providerId: string; autoEnable: boolean; lastSyncedAt: string } | null }
+type Catalog = { providers: { id: string; name: string; count: number }[]; link: { providerId: string; autoEnable: boolean; autoDelete?: boolean; lastSyncedAt: string } | null }
 function SearchPanel({ label, placeholder, search, onSearch, children }: {
   label: string
   placeholder: string
@@ -43,10 +43,10 @@ const groups = [
   ["unlisted", "Not listed"],
 ] as const
 
-function ReviewHeader({ providerName, autoEnable }: { providerName: string; autoEnable: boolean }) {
+function ReviewHeader({ providerName, autoEnable, autoDelete }: { providerName: string; autoEnable: boolean; autoDelete: boolean }) {
   return <DialogHeader>
   <DialogTitle>Review changes</DialogTitle>
-  <DialogDescription>Review the {providerName} catalog. {autoEnable ? "New models will be enabled." : "New models will start disabled."}</DialogDescription>
+  <DialogDescription>Review the {providerName} catalog. {autoEnable ? "New models will be enabled." : "New models will start disabled."}{autoDelete ? " Disabled models removed from the catalog will be deleted on sync." : ""}</DialogDescription>
 </DialogHeader>
 }
 
@@ -106,40 +106,87 @@ function CatalogPicker({ providers, search, setSearch, selected, setSelected, pe
   </SearchPanel>
 }
 
+function successMessage(input: Record<string, unknown>, result: { deleted?: number }) {
+  const deleted = result.deleted ?? 0
+  if (input.action === "unlink") return "Catalog unlinked"
+  if (input.action === "settings") return "Catalog settings saved"
+  if (input.action === "sync") return deleted ? `Catalog synced, removed ${deleted} unlisted ${deleted === 1 ? "model" : "models"}` : "Catalog synced"
+  if (input.action === "prune") return deleted ? `Removed ${deleted} unlisted ${deleted === 1 ? "model" : "models"}` : "No unlisted disabled models to remove"
+  return "Catalog updated"
+}
+
+function CatalogSettingsDialog({ open, setOpen, autoEnable, setAutoEnable, autoDelete, setAutoDelete, pending, message, onSave }: {
+  open: boolean
+  setOpen: (open: boolean) => void
+  autoEnable: boolean
+  setAutoEnable: Dispatch<SetStateAction<boolean>>
+  autoDelete: boolean
+  setAutoDelete: Dispatch<SetStateAction<boolean>>
+  pending: boolean
+  message: string | null
+  onSave: () => void
+}) {
+  return <Dialog open={open} onOpenChange={value => { if (!pending) setOpen(value) }}>
+    <DialogContent showCloseButton={!pending}>
+      <DialogHeader>
+        <DialogTitle>Catalog settings</DialogTitle>
+        <DialogDescription>Choose how linked models update when the catalog syncs.</DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-3">
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox aria-label="Enable new models automatically" disabled={pending} checked={autoEnable} onCheckedChange={setAutoEnable} />
+          <span className="grid gap-1"><span className="font-medium">Enable new models automatically</span><span className="text-muted-foreground">New catalog models start enabled.</span></span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox aria-label="Auto-delete disabled models removed from catalog" disabled={pending} checked={autoDelete} onCheckedChange={setAutoDelete} />
+          <span className="grid gap-1"><span className="font-medium">Auto-delete disabled models removed from catalog</span><span className="text-muted-foreground">Removes disabled linked models no longer in the catalog on sync. Models used by aliases, combos, or shares are kept.</span></span>
+        </label>
+      </div>
+      {message && <p role="alert" className="text-sm text-destructive">{message}</p>}
+      <DialogFooter>
+        <Button variant="outline" disabled={pending} onClick={() => setOpen(false)}>Cancel</Button>
+        <Button disabled={pending} onClick={onSave}>{pending ? <LoadingSpinner /> : null}Save settings</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+}
+
 function useCatalog(providerId: string, refresh: () => Promise<unknown>) {
   const { fetcher, apiPost } = useDashboardApi()
   const key = `/api/admin/providers/${encodeURIComponent(providerId)}/catalog`
   const { data, error, mutate } = useSWR<Catalog>(key, fetcher, { revalidateOnFocus: false })
   const [open, setOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [search, setSearch] = useState("")
   const [selected, setSelected] = useState("")
   const [autoEnable, setAutoEnable] = useState(false)
+  const [autoDelete, setAutoDelete] = useState(false)
   const [review, setReview] = useState<CatalogReview | null>(null)
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   async function action(input: Record<string, unknown>) {
     setPending(true); setMessage(null)
     try {
-      const result = await apiPost<{ review: CatalogReview }>(key, input)
+      const result = await apiPost<{ review: CatalogReview; deleted?: number }>(key, input)
       if (input.action === "preview") setReview(result.review)
-      else { await Promise.all([mutate(), refresh()]); setOpen(false); setReview(null); toast.success(input.action === "unlink" ? "Catalog unlinked" : "Catalog updated") }
+      else { await Promise.all([mutate(), refresh()]); setOpen(false); setSettingsOpen(false); setReview(null); toast.success(successMessage(input, result)) }
       return true
     } catch (cause) { const text = cause instanceof Error ? cause.message : "Catalog request failed"; setMessage(text); toast.error(text); return false }
     finally { setPending(false) }
   }
-  return { data, error, open, setOpen, search, setSearch, selected, setSelected, autoEnable, setAutoEnable, review, setReview, pending, message, setMessage, action }
+  return { data, error, open, setOpen, settingsOpen, setSettingsOpen, search, setSearch, selected, setSelected, autoEnable, setAutoEnable, autoDelete, setAutoDelete, review, setReview, pending, message, setMessage, action }
 }
 
 export function ProviderCatalog({ providerId, refresh }: { providerId: string; refresh: () => Promise<unknown> }) {
-  const { data, error, open, setOpen, search, setSearch, selected, setSelected, autoEnable, setAutoEnable, review, setReview, pending, message, setMessage, action } = useCatalog(providerId, refresh)
+  const { data, error, open, setOpen, settingsOpen, setSettingsOpen, search, setSearch, selected, setSelected, autoEnable, setAutoEnable, autoDelete, setAutoDelete, review, setReview, pending, message, setMessage, action } = useCatalog(providerId, refresh)
   const providerName = data?.providers.find(item => item.id === selected)?.name ?? selected
   return <>
-    {data?.link ? <><Button variant="outline" disabled={pending} onClick={() => void action({ action: "sync" })}>Sync catalog</Button><Button variant="outline" onClick={() => { setSelected(data.link!.providerId); setAutoEnable(data.link!.autoEnable); setReview(null); setSearch(""); setMessage(null); setOpen(true) }}>Change catalog</Button><ConfirmAction title="Unlink catalog?" description="Linked models will become custom models and keep their settings." buttonLabel="Unlink" size="default" pending={pending} onConfirm={() => action({ action: "unlink" })} /></> : <Button variant="outline" disabled={!data} onClick={() => { setSelected(""); setAutoEnable(false); setReview(null); setSearch(""); setMessage(null); setOpen(true) }}><Link2Icon aria-hidden="true" />Link catalog</Button>}
+    {data?.link ? <><Button variant="outline" disabled={pending} onClick={() => void action({ action: "sync" })}>Sync catalog</Button><Button variant="outline" onClick={() => { setSelected(data.link!.providerId); setAutoEnable(data.link!.autoEnable); setAutoDelete(data.link!.autoDelete ?? false); setReview(null); setSearch(""); setMessage(null); setOpen(true) }}>Change catalog</Button><Button variant="outline" onClick={() => { setAutoEnable(data.link!.autoEnable); setAutoDelete(data.link!.autoDelete ?? false); setMessage(null); setSettingsOpen(true) }}>Catalog settings</Button><ConfirmAction title="Remove unlisted models?" description="Deletes disabled linked models that are no longer in the catalog. Models used by aliases, combos, or shares are kept." buttonLabel="Remove unlisted" size="default" pending={pending} onConfirm={() => action({ action: "prune" })} /><ConfirmAction title="Unlink catalog?" description="Linked models will become custom models and keep their settings." buttonLabel="Unlink" size="default" pending={pending} onConfirm={() => action({ action: "unlink" })} /></> : <Button variant="outline" disabled={!data} onClick={() => { setSelected(""); setAutoEnable(false); setAutoDelete(false); setReview(null); setSearch(""); setMessage(null); setOpen(true) }}><Link2Icon aria-hidden="true" />Link catalog</Button>}
     {error && <span role="alert" className="text-sm text-destructive">Catalog unavailable</span>}
     <Dialog open={open} onOpenChange={value => { if (!pending) setOpen(value) }}>
       <DialogContent showCloseButton={!pending}>
         {review ? <>
-          <ReviewHeader providerName={providerName} autoEnable={autoEnable} />
+          <ReviewHeader providerName={providerName} autoEnable={autoEnable} autoDelete={autoDelete} />
           <ReviewModels review={review} />
         </> : <>
           <DialogHeader>
@@ -147,19 +194,23 @@ export function ProviderCatalog({ providerId, refresh }: { providerId: string; r
             <DialogDescription>Choose one provider from models.dev.</DialogDescription>
           </DialogHeader>
           <CatalogPicker providers={data?.providers ?? []} search={search} setSearch={setSearch} selected={selected} setSelected={setSelected} pending={pending} />
-          <label className="flex items-center gap-2 text-sm"><Checkbox disabled={pending} checked={autoEnable} onCheckedChange={setAutoEnable} />Enable new models automatically</label>
+          <div className="grid gap-2">
+            <label className="flex items-center gap-2 text-sm"><Checkbox aria-label="Enable new models automatically" disabled={pending} checked={autoEnable} onCheckedChange={setAutoEnable} />Enable new models automatically</label>
+            <label className="flex items-center gap-2 text-sm"><Checkbox aria-label="Auto-delete disabled models removed from catalog" disabled={pending} checked={autoDelete} onCheckedChange={setAutoDelete} />Auto-delete disabled models removed from catalog</label>
+          </div>
         </>}
         {message && <p role="alert" className="text-sm text-destructive">{message}</p>}
         <DialogFooter>
           {review ? <>
             <Button variant="outline" disabled={pending} onClick={() => { setReview(null); setMessage(null) }}><ArrowLeftIcon />Back</Button>
-            <Button disabled={pending} onClick={() => void action({ action: "link", providerId: selected, autoEnable })}>{pending ? <LoadingSpinner /> : <Link2Icon />}Link catalog</Button>
+            <Button disabled={pending} onClick={() => void action({ action: "link", providerId: selected, autoEnable, autoDelete })}>{pending ? <LoadingSpinner /> : <Link2Icon />}Link catalog</Button>
           </> : <>
             <Button variant="outline" disabled={pending} onClick={() => setOpen(false)}>Cancel</Button>
-            <Button disabled={!selected || pending} onClick={() => void action({ action: "preview", providerId: selected, autoEnable })}>Review changes{pending ? <LoadingSpinner /> : <ArrowRightIcon />}</Button>
+            <Button disabled={!selected || pending} onClick={() => void action({ action: "preview", providerId: selected, autoEnable, autoDelete })}>Review changes{pending ? <LoadingSpinner /> : <ArrowRightIcon />}</Button>
           </>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <CatalogSettingsDialog open={settingsOpen} setOpen={setSettingsOpen} autoEnable={autoEnable} setAutoEnable={setAutoEnable} autoDelete={autoDelete} setAutoDelete={setAutoDelete} pending={pending} message={message} onSave={() => void action({ action: "settings", autoEnable, autoDelete })} />
   </>
 }

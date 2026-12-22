@@ -20,7 +20,7 @@ const { GET, POST } = await import("./routes/api/admin/providers/by-provider/cat
 const params = { providerId: "local" }
 const request = (body: unknown) => new Request("http://localhost", { method: "POST", body: JSON.stringify(body) })
 
-beforeEach(() => { provider = { id: "local", prefix: "local", catalogLink: { providerId: "alpha", autoEnable: false, lastSyncedAt: "now" } }; offline = false; calls.length = 0 })
+beforeEach(() => { provider = { id: "local", prefix: "local", catalogLink: { providerId: "alpha", autoEnable: false, autoDelete: false, lastSyncedAt: "now" } }; offline = false; calls.length = 0 })
 
 test("GET retains the link when the catalog is offline", async () => {
   offline = true
@@ -30,10 +30,33 @@ test("GET retains the link when the catalog is offline", async () => {
 
 test("sync selects the linked provider and unlink works offline", async () => {
   expect((await POST(request({ action: "sync" }), params)).status).toBe(200)
-  expect(calls[0]).toEqual(["local", { action: "sync", providerId: "alpha", autoEnable: false }, [{ id: "alpha/a", provider: "alpha" }]])
+  expect(calls[0]).toEqual(["local", { action: "sync", providerId: "alpha", autoEnable: false, autoDelete: false }, [{ id: "alpha/a", provider: "alpha" }]])
   offline = true
   expect((await POST(request({ action: "unlink" }), params)).status).toBe(200)
   expect(calls[1]).toEqual(["local", { action: "unlink" }, []])
+})
+
+test("settings and sync use saved auto-delete without fetching for settings", async () => {
+  provider = { id: "local", prefix: "local", catalogLink: { providerId: "alpha", autoEnable: true, autoDelete: true, lastSyncedAt: "now" } }
+  offline = true
+  expect((await POST(request({ action: "settings", autoEnable: false, autoDelete: true }), params)).status).toBe(200)
+  expect(calls[0]).toEqual(["local", { action: "settings", autoEnable: false, autoDelete: true }, []])
+  offline = false
+  expect((await POST(request({ action: "sync" }), params)).status).toBe(200)
+  expect(calls[1]).toEqual(["local", { action: "sync", providerId: "alpha", autoEnable: true, autoDelete: true }, [{ id: "alpha/a", provider: "alpha" }]])
+})
+
+test("prune checks the current catalog and rejects malformed settings", async () => {
+  expect((await POST(request({ action: "prune" }), params)).status).toBe(200)
+  expect(calls[0]).toEqual(["local", { action: "prune" }, [{ id: "alpha/a", provider: "alpha" }]])
+  expect((await POST(request({ action: "settings", autoEnable: true }), params)).status).toBe(400)
+  expect((await POST(request({ action: "settings", autoEnable: true, autoDelete: true, extra: true }), params)).status).toBe(400)
+  expect((await POST(request({ action: "link", providerId: "alpha", autoEnable: false, autoDelete: "yes" }), params)).status).toBe(400)
+  expect((await POST(request({ action: "link", providerId: "alpha", autoEnable: false, autoDelete: true }), params)).status).toBe(200)
+  expect(calls[1][1]).toMatchObject({ action: "link", autoDelete: true })
+  provider = { id: "local", prefix: "local" }
+  expect((await POST(request({ action: "settings", autoEnable: true, autoDelete: true }), params)).status).toBe(400)
+  expect((await POST(request({ action: "prune" }), params)).status).toBe(400)
 })
 
 test("rejects invalid actions and Codex providers", async () => {

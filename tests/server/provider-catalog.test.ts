@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { closeLocalDatabase, getDatabase } from "@rawroute/platform/server/database"
 import { createWorkspace, identity, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { _resetMemoryBackend, applyCatalog, deleteModel, getProvider, listProviderModels, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
+import { _resetMemoryBackend, applyCatalog, deleteModel, getProvider, listProviderModels, upsertAlias, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { buildModelsDevCanonicalModels } from "../../packages/gateway-ai/src/server/models-dev"
 import { saveModelEditor } from "../../packages/gateway-ai/src/server/model-configurations"
 
@@ -61,6 +61,55 @@ for (const backend of ["memory", "sqlite"]) test(backend + ": linked catalog per
     expect(await listProviderModels(id)).toContainEqual(expect.objectContaining({ id: restored.id, name: "One", enabled: false, source: "custom" }))
     await deleteModel(id, restored.id)
     await expect(applyCatalog(id, sync, entries)).rejects.toThrow("changed")
+  })
+})
+
+for (const backend of ["memory", "sqlite"]) test(backend + ": catalog settings drive auto-delete on sync and manual prune", async () => {
+  process.env.STORAGE_BACKEND = backend
+  process.env.SQLITE_PATH = ":memory:"
+  _resetMemoryBackend()
+  identity.reset()
+  await identity.readMeta()
+  await resetWorkspacesForTests()
+  const owner = await createWorkspace("Catalog cleanup owner")
+  const entries = buildModelsDevCanonicalModels({ vendor: { models: {
+    keep: { name: "Keep" },
+    drop: { name: "Drop" },
+    aliased: { name: "Aliased" },
+    enabledGone: { name: "Enabled gone" },
+  } } })
+  await runInWorkspace(owner, async () => {
+    const { id } = await upsertProvider({ prefix: "local", name: "Local", baseUrl: "https://example.test", protocol: "openai-chat" })
+    await applyCatalog(id, { action: "link", providerId: "vendor", autoEnable: false, autoDelete: false }, entries)
+    await applyCatalog(id, { action: "settings", autoEnable: true, autoDelete: true }, [])
+    expect((await getProvider(id))?.catalogLink).toMatchObject({ autoEnable: true, autoDelete: true })
+    const linked = await listProviderModels(id)
+    const byCatalogId = (catalogId: string) => linked.find(model => model.linked?.catalogId === catalogId)!
+    const keep = byCatalogId("vendor/keep")
+    const drop = byCatalogId("vendor/drop")
+    const aliased = byCatalogId("vendor/aliased")
+    const enabledGone = byCatalogId("vendor/enabledGone")
+    await applyCatalog(id, { action: "toggle", ids: [aliased.id, enabledGone.id], enabled: true }, [])
+    await upsertAlias({ alias: "aliased-route", name: "Aliased route", targetModelId: aliased.gatewayModelId })
+    const remaining = entries.filter(entry => entry.id === "vendor/keep")
+    const synced = await applyCatalog(id, { action: "sync", providerId: "vendor", autoEnable: true, autoDelete: true }, remaining)
+    expect(synced.deleted).toBe(1)
+    const afterSync = await listProviderModels(id)
+    expect(afterSync.some(model => model.id === drop.id)).toBe(false)
+    expect(afterSync.find(model => model.id === aliased.id)).toMatchObject({ enabled: true, linked: { listed: false } })
+    expect(afterSync.find(model => model.id === enabledGone.id)).toMatchObject({ enabled: true, linked: { listed: false } })
+    expect((await getProvider(id))?.modelCount).toBe(3)
+    await applyCatalog(id, { action: "settings", autoEnable: true, autoDelete: false }, [])
+    await applyCatalog(id, { action: "toggle", ids: [aliased.id, enabledGone.id], enabled: false }, [])
+    const syncedWithoutDelete = await applyCatalog(id, { action: "sync", providerId: "vendor", autoEnable: true, autoDelete: false }, remaining)
+    expect(syncedWithoutDelete.deleted).toBe(0)
+    expect(await listProviderModels(id)).toHaveLength(3)
+    const pruned = await applyCatalog(id, { action: "prune" }, remaining)
+    expect(pruned.deleted).toBe(1)
+    const afterPrune = await listProviderModels(id)
+    expect(afterPrune.map(model => model.id).sort()).toEqual([keep.id, aliased.id].sort())
+    expect(afterPrune.find(model => model.id === aliased.id)).toMatchObject({ enabled: false, linked: { listed: false } })
+    expect((await getProvider(id))?.modelCount).toBe(2)
   })
 })
 

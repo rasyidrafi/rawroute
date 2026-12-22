@@ -2411,7 +2411,8 @@ export async function cleanupAiWorkspace(workspaceId: string) {
 
 // Fetch the external catalog before entering the serialized workspace transaction.
 export async function applyCatalog(providerId: string, action: CatalogAction, entries: CanonicalModelSummary[]) {
-  const pricing = await import("./model-pricing")
+  const [pricing, shares] = await Promise.all([import("./model-pricing"), import("./model-shares")])
+  const prune = action.action === "prune" || (action.action === "sync" && action.autoDelete === true)
   const audit = { action: "config.update", resource: "model", result: "success", workspaceId: currentWorkspaceId() } as const
   function prepare(provider: Provider | undefined, models: Model[], reserved: Set<string>) {
     if (!provider || provider.prefix === "codex") throw new Error("Provider not found.")
@@ -2443,13 +2444,15 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
     const state = ensureMemorySeeded()
     const slot = new Map(state.models.get(providerId))
     const plan = prepare(state.providers.get(providerId), [...slot.values()], new Set(state.gatewayIds.keys()))
-    if (action.action === "preview") return { ...plan.counts, review: plan.review }
-    if (action.action === "sync" && action.autoDelete) {
+    if (action.action === "preview") return { ...plan.counts, deleted: 0, review: plan.review }
+    let deleted = 0
+    if (prune) {
       for (const { model } of plan.changes) {
-        if (model.source !== "linked" || model.linked?.listed !== false || model.enabled || memoryModelRoutingReferences(model) || protectedRealtimeId(model.gatewayModelId || model.id) || isLiveTarget(plan.next, model)) continue
+        if (model.source !== "linked" || model.linked?.listed !== false || model.enabled || memoryModelRoutingReferences(model) || shares.memoryModelHasActiveShare(model.id) || protectedRealtimeId(model.gatewayModelId || model.id) || isLiveTarget(plan.next, model)) continue
         slot.delete(model.id)
         releaseMemoryGatewayId(state, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id))
         plan.next.modelCount--
+        deleted++
       }
       plan.changes = plan.changes.filter(({ model }) => slot.has(model.id) || !model.id || model.linked?.listed !== false)
     }
@@ -2463,7 +2466,7 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
     pricing.commitMemoryModelPricing(versions)
     appendMemoryAudit(audit)
     committed()
-    return plan.counts
+    return { ...plan.counts, deleted }
   }
   return getSqliteDatabase().runTransaction(async transaction => {
     const provider = await providerInTransaction(transaction, providerId)
@@ -2480,20 +2483,29 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
       }
     }
     const plan = prepare(provider, models, reserved)
-    if (action.action === "preview") return { ...plan.counts, review: plan.review }
+    if (action.action === "preview") return { ...plan.counts, deleted: 0, review: plan.review }
     const existing = new Map(models.map(model => [model.id, model]))
-    if (action.action === "sync" && action.autoDelete) {
-      const deleted = new Set<string>()
+    let deleted = 0
+    if (prune) {
+      const deletedIds = new Set<string>()
       const candidates = plan.changes.map(({ model }) => model).filter(model => model.source === "linked" && model.linked?.listed === false && !model.enabled && !protectedRealtimeId(model.gatewayModelId || model.id) && !isLiveTarget(plan.next, model))
-      const checks = await Promise.all(candidates.map(async model => ({ model, referenced: await modelRoutingReferencesInTransaction(transaction, model), reservation: await sqliteGatewayIdReservation(transaction, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id)) })))
+      const checks = await Promise.all(candidates.map(async model => {
+        const [routed, shared, reservation] = await Promise.all([
+          modelRoutingReferencesInTransaction(transaction, model),
+          shares.modelHasActiveShareInTransaction(transaction, model.id),
+          sqliteGatewayIdReservation(transaction, model.gatewayModelId, gatewayIdOwner("model", providerId + ":" + model.id)),
+        ])
+        return { model, referenced: routed || shared, reservation }
+      }))
       for (const { model, referenced, reservation } of checks) {
         if (referenced) continue
         transaction.delete(modelRef(providerId, model.id))
         releaseSqliteGatewayId(transaction, reservation)
         plan.next.modelCount--
-        deleted.add(model.id)
+        deletedIds.add(model.id)
+        deleted++
       }
-      plan.changes = plan.changes.filter(({ model }) => !deleted.has(model.id))
+      plan.changes = plan.changes.filter(({ model }) => !deletedIds.has(model.id))
     }
     for (const { model } of plan.changes) {
       const previous = existing.get(model.id)
@@ -2507,6 +2519,6 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
     transaction.set(providerRef(providerId), storedProvider(plan.next))
     bumpRoutingRevision(transaction)
     stageAudit(transaction, audit)
-    return plan.counts
+    return { ...plan.counts, deleted }
   }, () => { if (action.action !== "preview") committed() })
 }

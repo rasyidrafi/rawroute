@@ -3,7 +3,13 @@ import type { CanonicalModelSummary, Model, PricingRates, Provider } from "../co
 import { gatewayModelId } from "./model-identifiers"
 import type { ModelPricingInput } from "./model-pricing"
 
-export type CatalogAction = { action: "preview" | "link" | "sync"; providerId: string; autoEnable: boolean; autoDelete?: boolean } | { action: "settings"; autoEnable: boolean; autoDelete: boolean } | { action: "toggle"; ids: string[]; enabled: boolean } | { action: "unlink" } | { action: "reset"; modelId: string }
+export type CatalogAction =
+  | { action: "preview" | "link" | "sync"; providerId: string; autoEnable: boolean; autoDelete?: boolean }
+  | { action: "settings"; autoEnable: boolean; autoDelete: boolean }
+  | { action: "prune" }
+  | { action: "toggle"; ids: string[]; enabled: boolean }
+  | { action: "unlink" }
+  | { action: "reset"; modelId: string }
 export type CatalogCounts = { added: number; matched: number; custom: number; conflicts: number }
 
 type Change = { model: Model; pricing?: ModelPricingInput }
@@ -39,6 +45,20 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
   if (action.action === "settings") {
     if (!link) throw new Error("Provider has no linked catalog.")
     return { counts, link: { ...link, autoEnable: action.autoEnable, autoDelete: action.autoDelete }, changes }
+  }
+  if (action.action === "prune" || (action.action === "sync" && action.autoDelete)) {
+    if (!link) throw new Error("Provider has no linked catalog.")
+    if (!entries.length) throw new Error("Catalog provider not found.")
+    const linkedProviderId = link.providerId
+    if (entries.some(entry => entry.provider !== linkedProviderId)) throw new Error("Catalog link changed. Refresh and retry.")
+  }
+  if (action.action === "prune") {
+    const listed = new Set(entries.map(entry => entry.id))
+    for (const model of models) {
+      if (model.source !== "linked" || !model.linked || listed.has(model.linked.catalogId)) continue
+      changes.push({ model: model.linked.listed === false ? model : { ...model, linked: { ...model.linked, listed: false } } })
+    }
+    return { counts, link, changes }
   }
   if (action.action === "toggle") {
     const ids = new Set(action.ids)
@@ -100,6 +120,8 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
   }
   for (const model of working) {
     if (claimed.has(model)) continue
+    // An ambiguous match is a conflict, not a removal from the catalog.
+    if (model.linked && uniqueEntries.has(model.linked.catalogId)) continue
     review?.[model.linked ? "unlisted" : "custom"].push({ name: model.name, upstreamId: model.upstreamModel, gatewayId: model.gatewayModelId })
     if (model.source === "linked" && model.linked) changes.push({ model: { ...model, linked: { ...model.linked, listed: false } } })
     else { counts.custom++; if (switching && originallyLinked.has(model.id)) changes.push({ model }) }

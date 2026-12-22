@@ -23,6 +23,7 @@ describe("catalog planner", () => {
     expect(result.counts).toEqual({ added: 1, matched: 0, custom: 0, conflicts: 1 })
     expect(result.changes[0].model).toMatchObject({ id: "", gatewayModelId: "local/a", enabled: false })
     expect(result.changes[0].pricing?.rates).toMatchObject({ inputMicrosPerMillion: 12, outputMicrosPerMillion: 0 })
+    expect(result.link?.autoDelete).toBe(false)
   })
   test("retains missing linked models and safely detaches on unlink or switching", () => {
     const linked = model({ source: "linked", linked: { catalogId: "remote/a", listed: true, originalName: "A" } })
@@ -32,6 +33,40 @@ describe("catalog planner", () => {
     const switched = planCatalog(current, [linked], new Set(), { ...link, providerId: "other" }, [])
     expect(switched.changes[0].model.source).toBe("custom")
     expect(switched.changes[0].model.linked).toBeUndefined()
+  })
+  test("settings updates link flags without touching models", () => {
+    const linked = model({ source: "linked", linked: { catalogId: "remote/a", listed: true, originalName: "A" } })
+    const current = { ...provider, catalogLink: { providerId: "remote", autoEnable: false, autoDelete: false, lastSyncedAt: "old" } }
+    const result = planCatalog(current, [linked], new Set(), { action: "settings", autoEnable: true, autoDelete: true }, [])
+    expect(result.link).toEqual({ providerId: "remote", autoEnable: true, autoDelete: true, lastSyncedAt: "old" })
+    expect(result.changes).toEqual([])
+    expect(() => planCatalog(provider, [], new Set(), { action: "settings", autoEnable: true, autoDelete: true }, [])).toThrow("no linked catalog")
+  })
+  test("prune targets only linked models missing from the catalog", () => {
+    const linked = model({ id: "listed", source: "linked", linked: { catalogId: "remote/a", listed: true, originalName: "A" } })
+    const removed = model({ id: "removed", source: "linked", linked: { catalogId: "remote/gone", listed: true, originalName: "Gone" } })
+    const unlisted = model({ id: "unlisted", source: "linked", linked: { catalogId: "remote/gone-too", listed: false, originalName: "Gone too" } })
+    const custom = model({ id: "custom", gatewayModelId: "local/a-custom", upstreamModel: "a" })
+    const current = { ...provider, catalogLink: { providerId: "remote", autoEnable: false, autoDelete: false, lastSyncedAt: "old" } }
+    const result = planCatalog(current, [linked, removed, unlisted, custom], new Set(), { action: "prune" }, [entry("a")])
+    expect(result.link).toBe(current.catalogLink)
+    expect(result.changes.map(({ model }) => model.id)).toEqual(["removed", "unlisted"])
+    expect(result.changes[0].model.linked?.listed).toBe(false)
+    expect(() => planCatalog(current, [], new Set(), { action: "prune" }, [])).toThrow("not found")
+  })
+  test("deletion requires a nonempty snapshot of the current catalog", () => {
+    const current = { ...provider, catalogLink: { ...link, autoDelete: true, lastSyncedAt: "old" } }
+    for (const action of [{ action: "prune" }, { ...link, action: "sync", autoDelete: true }] as const) {
+      expect(() => planCatalog(current, [], new Set(), action, [])).toThrow("not found")
+      expect(() => planCatalog(current, [], new Set(), action, [{ ...entry("a"), provider: "previous" }])).toThrow("link changed")
+    }
+  })
+  test("sync never marks conflicting listed models for deletion", () => {
+    const current = { ...provider, catalogLink: { ...link, autoDelete: true, lastSyncedAt: "old" } }
+    const models = ["one", "two"].map(id => model({ id, source: "linked", linked: { catalogId: "remote/a", listed: true, originalName: "A" } }))
+    const result = planCatalog(current, models, new Set(), { ...link, action: "sync", autoDelete: true }, [entry("a")])
+    expect(result.counts.conflicts).toBe(1)
+    expect(result.changes).toEqual([])
   })
   test("ambiguous matches conflict and reset restores catalog fields", () => {
     const result = planCatalog(provider, [model(), model({ id: "two" })], new Set(), link, [entry("a")])
