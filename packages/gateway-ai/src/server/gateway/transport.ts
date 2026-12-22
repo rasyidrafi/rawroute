@@ -566,12 +566,12 @@ function providerHeadersFingerprint(headers: Record<string, string>) {
 function providerConfigurationMatches(provider: Provider, resolved: ResolvedGatewayModel) {
   const upstream = resolved.upstream!
   const promptCacheKey = provider.prefix === "codex"
-    || provider.protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true
+    || upstream.protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true
   return provider.enabled
     && provider.prefix === resolved.providerPrefix
     && provider.baseUrl === upstream.baseUrl
-    && provider.protocol === upstream.protocol
-    && provider.protocol === resolved.upstreamProtocol
+    && provider.protocol === (upstream.providerProtocol ?? upstream.protocol)
+    && upstream.protocol === resolved.upstreamProtocol
     && provider.authType === upstream.authType
     && providerHeadersFingerprint(provider.headers || {}) === providerHeadersFingerprint(upstream.headers)
     && (provider.prefix === "codex") === upstream.codex
