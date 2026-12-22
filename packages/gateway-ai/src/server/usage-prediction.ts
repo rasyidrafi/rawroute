@@ -46,11 +46,9 @@ function clampedQuantile(value: number | undefined, fallback: number) {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, Number(value))) : fallback
 }
 
-function quantile(values: readonly number[], probability: number, allowZero = true) {
-  const sorted = values
-    .filter((value) => Number.isFinite(value) && (allowZero ? value >= 0 : value > 0))
-    .sort((left, right) => left - right)
-  if (!sorted.length) return 0
+// Each caller owns a fresh, non-empty array derived from validated samples.
+function quantile(values: number[], probability: number) {
+  const sorted = values.sort((left, right) => left - right)
   const position = (sorted.length - 1) * probability
   const lower = Math.floor(position)
   const upper = Math.ceil(position)
@@ -89,13 +87,15 @@ function selectedSamples(options: PayloadPredictionOptions) {
   const sameProtocol = valid.filter((sample) => sample.protocol === options.protocol)
   const pool = sameProtocol.length >= minimumSamples ? sameProtocol : valid
   const maximumNeighbors = Math.max(minimumSamples, Math.floor(options.maximumNeighbors || 31))
+  // Quantiles are order-independent; rank by distance only when truncating.
+  if (pool.length <= maximumNeighbors) return pool
   return pool
     .map((sample) => ({
       sample,
       distance: Math.abs(Math.log(sample.requestBodyBytes / options.requestBodyBytes)),
     }))
     .sort((left, right) => left.distance - right.distance)
-    .slice(0, Math.min(maximumNeighbors, pool.length))
+    .slice(0, maximumNeighbors)
     .map(({ sample }) => sample)
 }
 
@@ -108,18 +108,13 @@ export function predictPayloadCalibratedCost(options: PayloadPredictionOptions):
   const cacheReadQuantile = clampedQuantile(options.cacheReadQuantile, options.reservation ? 0.25 : 0.5)
   const cacheCreationQuantile = clampedQuantile(options.cacheCreationQuantile, options.reservation ? 0.75 : 0.5)
   const outputQuantile = clampedQuantile(options.outputQuantile, options.reservation ? 0.75 : 0.5)
-  const inputRate = quantile(samples.map((sample) => sample.inputTokens / sample.requestBodyBytes), inputQuantile, false)
+  const inputRate = quantile(samples.map((sample) => sample.inputTokens / sample.requestBodyBytes), inputQuantile)
   const inputTokens = Math.max(1, Math.round(options.requestBodyBytes * inputRate))
   const cacheReadRatio = quantile(samples.map((sample) => sample.cacheReadTokens / sample.inputTokens), cacheReadQuantile)
   const cacheCreationRatio = quantile(samples.map((sample) => sample.cacheCreationTokens / sample.inputTokens), cacheCreationQuantile)
-  let cacheReadTokens = Math.min(inputTokens, Math.max(0, Math.floor(inputTokens * cacheReadRatio)))
-  let cacheCreationTokens = Math.min(inputTokens - cacheReadTokens, Math.max(0, Math.floor(inputTokens * cacheCreationRatio)))
-  if (cacheReadTokens + cacheCreationTokens > inputTokens) {
-    cacheReadTokens = Math.min(cacheReadTokens, inputTokens)
-    cacheCreationTokens = Math.max(0, inputTokens - cacheReadTokens)
-  }
-  const outputValues = samples.map((sample) => sample.outputTokens)
-  const predictedOutput = outputValues.length ? Math.max(0, Math.round(quantile(outputValues, outputQuantile))) : Math.max(0, Math.floor(options.defaultOutputTokens))
+  const cacheReadTokens = Math.min(inputTokens, Math.max(0, Math.floor(inputTokens * cacheReadRatio)))
+  const cacheCreationTokens = Math.min(inputTokens - cacheReadTokens, Math.max(0, Math.floor(inputTokens * cacheCreationRatio)))
+  const predictedOutput = Math.round(quantile(samples.map((sample) => sample.outputTokens), outputQuantile))
   const outputTokens = validInteger(options.outputLimit || 0, 1) ? Math.min(predictedOutput, options.outputLimit || predictedOutput) : predictedOutput
   const usage = normalizeUsageMetrics({ input: inputTokens, cached: cacheReadTokens, cacheCreation: cacheCreationTokens, output: outputTokens })
   const calculated = calculateCostMicros(usage, options.pricing)

@@ -12,6 +12,20 @@ test("neutral document persistence initializes without gateway schemas or integr
   expect(tables).toEqual(["rawroute_documents"])
 })
 
+test("document and query snapshots isolate nested data from callers and later writes", async () => {
+  const collection = getSqliteDatabase().collection("platform_records")
+  const document = collection.doc("snapshot")
+  await document.set({ items: [{ value: 1 }] })
+  const single = await document.get()
+  const query = await collection.get()
+  await document.set({ items: [{ value: 2 }] })
+  for (const snapshot of [single, query.docs[0]!]) {
+    snapshot.data().items[0].value = 3
+    expect(snapshot.data()).toEqual({ items: [{ value: 1 }] })
+  }
+  expect((await document.get()).data()).toEqual({ items: [{ value: 2 }] })
+})
+
 test("contributed persistence writes share document commit and rollback", async () => {
   installDocumentIntegration({
     initialize(database) { database.run("CREATE TABLE IF NOT EXISTS test_projection (id TEXT PRIMARY KEY, value INTEGER)") },

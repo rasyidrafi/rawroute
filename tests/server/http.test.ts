@@ -180,6 +180,58 @@ test("native routing preserves encoded IDs, static precedence, HEAD, OPTIONS and
   expect(post.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
 })
 
+test("automatic method responses bypass access checks but explicit OPTIONS does not", async () => {
+  const get = mock(() => new Response())
+  const options = mock(() => new Response(null, { status: 202 }))
+  const automatic = apiRoute({ GET: get }, "session")
+  const explicit = apiRoute({ GET: get, OPTIONS: options }, "session")
+  const url = "http://localhost/protected"
+  for (const [method, status] of [["POST", 405], ["OPTIONS", 204]] as const) {
+    const response = await automatic(new Request(url, { method }) as BunRequest<string>)
+    expect(response.status).toBe(status)
+    expect(response.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    expect(response.headers.get("x-request-id")).toBeNull()
+    expect(response.body).toBeNull()
+  }
+  const unauthorized = await explicit(new Request(url, { method: "OPTIONS" }) as BunRequest<string>)
+  expect(unauthorized.status).toBe(401)
+  expect(options).not.toHaveBeenCalled()
+  const cookie = (await createSession(new Request(url))).split(";", 1)[0]
+  const accepted = await explicit(new Request(url, { method: "OPTIONS", headers: { cookie } }) as BunRequest<string>)
+  expect(accepted.status).toBe(202)
+  expect(accepted.headers.get("cache-control")).toBe("private, no-store")
+  expect(accepted.headers.get("x-request-id")).toBeTruthy()
+  expect(options).toHaveBeenCalledTimes(1)
+  expect(get).not.toHaveBeenCalled()
+})
+
+test("implicit HEAD awaits cancellation of the GET body and preserves response metadata", async () => {
+  const cancellation = Promise.withResolvers<void>()
+  const cancel = mock(() => cancellation.promise)
+  const get = mock((request: Request) => new Response(new ReadableStream({ cancel }), {
+    status: 202, statusText: "Queued", headers: { "x-handler-method": request.method },
+  }))
+  const request = new Request("http://localhost/items", { method: "HEAD" }) as BunRequest<string>
+  const route = apiRoute({ GET: get }, "public")
+  const pending = route(request)
+  const finished = mock(() => undefined)
+  void pending.then(finished)
+  try {
+    await Bun.sleep(0)
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(finished).not.toHaveBeenCalled()
+  } finally {
+    cancellation.resolve()
+  }
+  const response = await pending
+  expect(response.body).toBeNull()
+  expect(response.status).toBe(202)
+  expect(response.statusText).toBe("Queued")
+  expect(response.headers.get("x-handler-method")).toBe("HEAD")
+  expect(response.headers.get("x-request-id")).toBeTruthy()
+})
+
 test("concurrent requests and deferred jobs retain their own workspace", async () => {
   const first = await createWorkspace("First")
   const second = await createWorkspace("Second")

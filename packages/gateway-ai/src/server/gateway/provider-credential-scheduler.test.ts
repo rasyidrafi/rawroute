@@ -155,6 +155,67 @@ describe("provider credential capacity scheduler", () => {
     })
   })
 
+  test("cancelled reservations neither create nor redirect session bindings", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const a = key("a")
+    const b = key("b")
+    const input = { ownerWorkspaceId: "owner", providerId: "provider", credentials: [a, b], sessionScopeHash: session("one") }
+    admitted(scheduler.acquire({ ...input, requiredCredentialId: b.id })).cancelBeforeDispatch()
+    const first = admitted(scheduler.acquire(input))
+    expect(first.credential.id).toBe(a.id)
+    first.markDispatched()
+    admitted(scheduler.acquire({ ...input, excludedCredentialIds: [a.id] })).cancelBeforeDispatch()
+    const next = admitted(scheduler.acquire(input))
+    expect(next.credential.id).toBe(a.id)
+    next.release()
+    first.release()
+  })
+
+  test("releasing an older reservation cannot redirect a newer dispatch", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const input = { ownerWorkspaceId: "owner", providerId: "provider", credentials: [key("a"), key("b")], sessionScopeHash: session("one") }
+    const older = admitted(scheduler.acquire(input))
+    const newer = admitted(scheduler.acquire({ ...input, requiredCredentialId: "b" }))
+    newer.markDispatched()
+    newer.release()
+    older.release()
+    const next = admitted(scheduler.acquire(input))
+    expect(next.credential.id).toBe("b")
+    next.release()
+  })
+
+  test("rebindings and expiry update session counts for new callers", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const a = key("a")
+    const b = key("b")
+    const input = { ownerWorkspaceId: "owner", providerId: "provider", credentials: [a, b], sessionScopeHash: session("one") }
+    admitted(scheduler.acquire(input)).release()
+    admitted(scheduler.acquire({ ...input, requiredCredentialId: b.id })).release()
+    now++
+    const next = admitted(scheduler.acquire({ ...input, sessionScopeHash: session("two"), credentials: [a, { ...b, priority: 1 }] }))
+    expect(next.credential.id).toBe(a.id)
+    next.release()
+    now = 15 * 60_000
+    const afterExpiry = admitted(scheduler.acquire({ ...input, sessionScopeHash: session("three") }))
+    expect(afterExpiry.credential.id).toBe(b.id)
+    afterExpiry.release()
+  })
+
+  test("capacity snapshots handle expired history and lowered limits without charging", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const input = { ownerWorkspaceId: "owner", providerId: "provider", credentials: [key("a")] }
+    for (now of [0, 5, 10]) admitted(scheduler.acquire(input)).release()
+    const probe = { ...input, credential: key("a", { rpmLimit: 2 }) }
+    now = 60_000
+    expect(scheduler.isAdmissible(probe)).toBe(false)
+    now += 5
+    expect(scheduler.isAdmissible(probe)).toBe(true)
+    admitted(scheduler.acquire({ ...input, credentials: [probe.credential] })).release()
+    expect(scheduler.isAdmissible(probe)).toBe(false)
+  })
+
   test("orders by saved priority, creation time, and deterministic credential ID", () => {
     const scheduler = createProviderCredentialScheduler({ now: () => 0 })
     const candidates = [

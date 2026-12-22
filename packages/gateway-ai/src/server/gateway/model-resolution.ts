@@ -1,6 +1,6 @@
 import { resolveSharedModelForRecipient } from "../model-shares"
 import { listAliases, listModels, listProviderApiKeys, listProviders } from "../store"
-import type { AuthType, Model, Protocol, ProviderApiKey } from "../../contracts/domain"
+import type { AuthType, Model, Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
 import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { attachWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
 import { getWorkspace } from "@rawroute/platform/server/runtime"
@@ -51,8 +51,40 @@ function modelGatewayId(model: { gatewayModelId?: string; id: string }) {
   return model.gatewayModelId || model.id
 }
 
-function activeModel(model: Awaited<ReturnType<typeof listModels>>[number], provider: Awaited<ReturnType<typeof listProviders>>[number] | undefined) {
-  return Boolean(provider && provider.enabled !== false && model.enabled && !modelUnavailable(model))
+// The store replaces its workspace-scoped arrays on refresh or invalidation.
+// Reuse lookups only while both snapshots match; never cache credentials.
+interface RoutingIndex {
+  providers: Provider[]
+  byProvider: Map<string, Provider>
+  exact: Map<string, Model>
+  shorthand: Map<string, Model | undefined>
+}
+const routingIndexes = new WeakMap<Model[], RoutingIndex>()
+
+function routingIndex(models: Model[], providers: Provider[]): RoutingIndex {
+  const cached = routingIndexes.get(models)
+  if (cached?.providers === providers) return cached
+  const byProvider = new Map(providers.map((provider) => [provider.id, provider]))
+  const exact = new Map<string, Model>()
+  const shorthand = new Map<string, Model | undefined>()
+  for (const model of models) {
+    const provider = byProvider.get(model.providerId)
+    if (!provider || provider.enabled === false || !model.enabled || modelUnavailable(model)) continue
+    const gatewayId = modelGatewayId(model)
+    if (!exact.has(model.id)) exact.set(model.id, model)
+    if (!exact.has(gatewayId)) exact.set(gatewayId, model)
+    const slash = gatewayId.lastIndexOf("/")
+    const suffix = slash < 0 ? undefined : gatewayId.slice(slash + 1)
+    // A single model may match both ways. Only distinct matches are ambiguous.
+    if (suffix !== undefined) shorthand.set(suffix, shorthand.has(suffix) ? undefined : model)
+    const upstream = model.upstreamModel
+    if (upstream !== undefined && upstream !== suffix && !upstream.includes("/")) {
+      shorthand.set(upstream, shorthand.has(upstream) ? undefined : model)
+    }
+  }
+  const index = { providers, byProvider, exact, shorthand }
+  routingIndexes.set(models, index)
+  return index
 }
 
 function modelNotFound(model: string): never {
@@ -60,7 +92,8 @@ function modelNotFound(model: string): never {
 }
 
 export async function resolveRealtimeModel(model: string = liveModel): Promise<ResolvedGatewayModel> {
-  const live = liveProvider(await listProviders(), await listModels(), model)
+  const [providers, models] = await Promise.all([listProviders(), listModels()])
+  const live = liveProvider(providers, models, model)
   if (!live) return modelNotFound(model)
   const { provider, configured } = live
   return {
@@ -102,8 +135,6 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
 
 export async function resolveGatewayModel(model: string, sharedModelId?: string): Promise<ResolvedGatewayModel> {
   const [aliases, models, providers] = await Promise.all([listAliases(), listModels(), listProviders()])
-  const providerIndex = new Map(providers.map((provider) => [provider.id, provider]))
-  const availableModels = models.filter((candidate) => activeModel(candidate, providerIndex.get(candidate.providerId)))
   const alias = aliases.find((entry) => entry.alias === model)
   const shareId = sharedModelId || alias?.sharedModelId
   if (shareId) {
@@ -131,17 +162,13 @@ export async function resolveGatewayModel(model: string, sharedModelId?: string)
     })
   }
 
+  const index = routingIndex(models, providers)
   const target = alias
-    ? availableModels.find((entry) => entry.id === alias.targetModelId || modelGatewayId(entry) === alias.targetModelId)
-    : availableModels.find((entry) => entry.id === model || modelGatewayId(entry) === model)
-      || (() => {
-        if (model.includes("/")) return undefined
-        const suffixMatches = availableModels.filter((entry) => entry.upstreamModel === model || modelGatewayId(entry).endsWith(`/${model}`))
-        return suffixMatches.length === 1 ? suffixMatches[0] : undefined
-      })()
+    ? index.exact.get(alias.targetModelId)
+    : index.exact.get(model) ?? index.shorthand.get(model)
   if (!target) return modelNotFound(model)
 
-  const provider = providerIndex.get(target.providerId)
+  const provider = index.byProvider.get(target.providerId)
   if (!provider || provider.enabled === false) return modelNotFound(model)
   return {
     ...await resolveProvider(provider, target),

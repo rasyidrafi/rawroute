@@ -41,6 +41,26 @@ describe("OpenAI/Codex payload usage prediction", () => {
     })
   })
 
+  test("ignores invalid samples and limits reservation quantiles to the nearest valid neighbors", () => {
+    const options = {
+      gatewayModelId: "gpt-test",
+      requestBodyBytes: 2_000,
+      protocol: "openai-responses" as const,
+      defaultOutputTokens: 1_024,
+      pricing,
+      reservation: true,
+      maximumNeighbors: 3,
+    }
+    const history = [
+      { ...samples[1], inputTokens: 0 },
+      { ...samples[1], requestBodyBytes: 100_000, outputTokens: 10_000 },
+      samples[2], samples[0], samples[1],
+    ]
+    const result = predictPayloadCalibratedCost({ ...options, samples: history })
+    expect(result).toEqual(predictPayloadCalibratedCost({ ...options, samples }))
+    expect(result?.predictedUsage.outputTokens).toBe(250)
+  })
+
   test("uses observed cache-write ratios only when history contains them", () => {
     const result = predictPayloadCalibratedCost({
       gatewayModelId: "gpt-5.6-sol",

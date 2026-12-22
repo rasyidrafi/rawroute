@@ -321,7 +321,9 @@ class LocalDocumentSnapshot<T extends DocumentData = DocumentData> {
   constructor(ref: LocalDocumentReference, value: T | undefined) {
     this.ref = ref
     this.id = ref.id
-    this.value = value === undefined ? undefined : clone(value)
+    // Both read paths transfer a freshly JSON-decoded row to this snapshot.
+    // Only data() exposes it to callers, and still returns a defensive copy.
+    this.value = value
     this.exists = value !== undefined
   }
 

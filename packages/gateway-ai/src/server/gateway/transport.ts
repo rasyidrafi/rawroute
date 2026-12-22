@@ -86,8 +86,8 @@ function rememberProviderResponseCredential(namespace: string, id: string, crede
 function lookupProviderResponseCredential(namespace: string, id: string) {
   if (id.length > PROVIDER_RESPONSE_REFERENCE_ID_LIMIT) return { found: false as const }
   const key = providerResponseReferenceKey(namespace, id)
-  if (!providerResponseCredentialIds.has(key)) return { found: false as const }
-  const credential = providerResponseCredentialIds.get(key)!
+  const credential = providerResponseCredentialIds.get(key)
+  if (!credential) return { found: false as const }
   providerResponseCredentialIds.delete(key)
   providerResponseCredentialIds.set(key, credential)
   return "conflict" in credential
@@ -311,8 +311,6 @@ function upstreamHeaders(request: Request, providerHeaders: Record<string, strin
     if (lower === "x-rawroute-retry-deadline" || lower === "x-rawroute-no-dispatch") continue
     headers.set(name, value)
   }
-  headers.delete("authorization")
-  headers.delete("x-api-key")
   for (const [name, value] of Object.entries(providerHeaders)) headers.set(name, value)
   headers.delete("x-rawroute-combo-terminal")
   headers.delete("x-rawroute-combo-member-unavailable")
@@ -410,101 +408,94 @@ function cancelablePassthrough(source: ReadableStream<Uint8Array>, abort: AbortC
   })
 }
 
-function providerBodyLifetime(source: ReadableStream<Uint8Array>, abort: AbortController, lease?: Extract<ProviderCredentialAdmission, { ok: true }>, observer?: ProviderResponseReferenceObserver) {
+function providerBodyLifetime(source: ReadableStream<Uint8Array>, signal: AbortSignal, abort: AbortController, lease?: Extract<ProviderCredentialAdmission, { ok: true }>, observer?: ProviderResponseReferenceObserver) {
   const reader = source.getReader()
-  let finished = false
-  let cancellation: Promise<void> | undefined
+  let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  let timeoutError: Error | undefined
-  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+  let controller: ReadableStreamDefaultController<Uint8Array>
   const finish = () => {
-    if (finished) return
-    finished = true
-    if (timer) clearTimeout(timer)
+    reader.releaseLock()
     try { observer?.finish() }
     finally { lease?.release() }
   }
-  const cancelUpstream = (reason: unknown) => {
+  const cleanup = () => {
+    stopped = true
+    if (timer) clearTimeout(timer)
+    signal.removeEventListener("abort", onAbort)
+  }
+  const stop = (reason: unknown, errorStream: boolean) => {
+    if (stopped) return
+    cleanup()
     abort.abort(reason)
-    cancellation ??= reader.cancel(reason).then(() => undefined, () => undefined)
-    return cancellation
+    // Cancelling closes the reader immediately. Don't let a provider's
+    // asynchronous cleanup hold the credential lease or stream accounting.
+    void reader.cancel(reason).catch(() => undefined)
+    if (errorStream) controller.error(reason)
+    finish()
   }
-  if (lease) {
-    timer = setTimeout(() => {
-      const reason = new Error("Provider response stream exceeded its maximum lifetime.")
-      timeoutError = reason
-      void cancelUpstream(reason).then(() => {
-        finish()
-        try { streamController?.error(reason) } catch {}
-      })
-    }, PROVIDER_STREAM_LEASE_TIMEOUT_MS)
-    timer.unref()
-  }
+  const onAbort = () => { stop(signal.reason, true) }
   return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      streamController = controller
-      if (timeoutError) {
-        controller.error(timeoutError)
+    start(output) {
+      controller = output
+      if (signal.aborted) {
+        onAbort()
         return
       }
-      try {
-        const next = await reader.read()
-        if (cancellation) await cancellation
-        if (timeoutError) return
-        if (next.done) {
-          finish()
-          controller.close()
-        } else {
-          observer?.write(next.value)
-          controller.enqueue(next.value)
-        }
-      } catch (error) {
-        await cancelUpstream(error)
-        finish()
-        if (!timeoutError) controller.error(error)
+      signal.addEventListener("abort", onAbort, { once: true })
+      if (lease) {
+        timer = setTimeout(() => stop(new Error("Provider response stream exceeded its maximum lifetime."), true), PROVIDER_STREAM_LEASE_TIMEOUT_MS)
+        timer.unref()
       }
     },
-    async cancel(reason) {
-      await cancelUpstream(reason)
-      finish()
+    async pull(output) {
+      try {
+        const next = await reader.read()
+        if (stopped) return
+        if (next.done) {
+          cleanup()
+          output.close()
+          finish()
+        } else {
+          observer?.write(next.value)
+          output.enqueue(next.value)
+        }
+      } catch (error) { stop(error, true) }
     },
+    cancel(reason) { stop(reason, false) },
   })
 }
 
-async function makeUpstreamResponse(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey | undefined, prepared: PreparedProviderRequest, abort: AbortController, caller?: GatewayCaller, retry?: GatewayRetry, target?: string) {
+// Reuse ordinary backing buffers; fetch bodies cannot use SharedArrayBuffer.
+function bodyView(bytes: Uint8Array) {
+  return bytes.buffer instanceof ArrayBuffer ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Buffer.from(bytes)
+}
+
+async function makeCodexUpstreamResponse(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey, prepared: PreparedProviderRequest, abort: AbortController, caller?: GatewayCaller, retry?: GatewayRetry, target?: string) {
   const upstream = resolved.upstream!
-  const body = prepared.body
   const headers = upstreamHeaders(request, upstream.headers, credential, upstream.authType, upstream.protocol)
-  const signal = request.signal ? AbortSignal.any([request.signal, abort.signal]) : abort.signal
-  if (upstream.codex) {
-    if (!credential) throw new Error("No enabled Codex credentials are available.")
-    const loadSession = () => codexSession(resolved, credential)
-    const { transport, sessionState, capture, cacheSession } = codexReplayTransport(request, resolved, credential, prepared, caller, loadSession)
-    if (cacheSession && !headers.get("session-id")) headers.set("session-id", cacheSession)
-    if (retry && target) codexRetrySignals.set(signal, { retry, target })
-    const send = () => transport.request(`/v1/responses${new URL(request.url).search}`, { method: "POST", headers, body: Buffer.from(body), signal, cache: "no-store" })
-    let response = await send()
-    if (response.status === 401 && sessionState?.lastSession?.refreshToken) {
-      if (!retry) await response.body?.cancel().catch(() => undefined)
-      const usedAccessToken = sessionState.lastSession.accessToken
-      try {
-        const current = await loadSession()
-        if (current.accessToken === usedAccessToken) {
-          const { refreshCodexCredentialSession } = await import("../codex/login")
-          await refreshCodexCredentialSession(resolved.providerId!, credential.id)
-        }
-      } catch (error) { if (!retry) throw error; if (target) retry.block(target) }
-      if (!retry || !target) response = await send()
-      else {
-        return response
+  const signal = AbortSignal.any([request.signal, abort.signal])
+  const loadSession = () => codexSession(resolved, credential)
+  const { transport, sessionState, capture, cacheSession } = codexReplayTransport(request, resolved, credential, prepared, caller, loadSession)
+  if (cacheSession && !headers.get("session-id")) headers.set("session-id", cacheSession)
+  if (retry && target) codexRetrySignals.set(signal, { retry, target })
+  const path = `/v1/responses${new URL(request.url).search}`
+  const body = bodyView(prepared.body)
+  const send = () => transport.request(path, { method: "POST", headers, body, signal, cache: "no-store" })
+  let response = await send()
+  if (response.status === 401 && sessionState?.lastSession?.refreshToken) {
+    if (!retry) await response.body?.cancel().catch(() => undefined)
+    const usedAccessToken = sessionState.lastSession.accessToken
+    try {
+      const current = await loadSession()
+      if (current.accessToken === usedAccessToken) {
+        const { refreshCodexCredentialSession } = await import("../codex/login")
+        await refreshCodexCredentialSession(resolved.providerId!, credential.id)
       }
-    }
-    if (capture) codexResponseCaptures.set(response, capture)
-    return response
+    } catch (error) { if (!retry) throw error; if (target) retry.block(target) }
+    if (retry && target) return response
+    response = await send()
   }
-  const response = await fetch(endpointUrl(upstream.baseUrl, upstream.protocol, new URL(request.url).search), {
-    method: "POST", headers, body: Buffer.from(body), signal, cache: "no-store",
-  })
+  if (capture) codexResponseCaptures.set(response, capture)
   return response
 }
 
@@ -530,7 +521,7 @@ function responseFromProviderFailure(failure: ProviderFailure, clientProtocol: P
   if (classifyUpstreamFailure(failure.status, failure.body) === "quota") responseHeadersForFailure.set("x-rawroute-quota-failure", "1")
   if (terminal) responseHeadersForFailure.set("x-rawroute-combo-terminal", "1")
   if (clientProtocol === upstreamProtocol) {
-    return { usage, response: new Response(Buffer.from(failure.body), { status: failure.status, statusText: failure.statusText, headers: responseHeadersForFailure }) }
+    return { usage, response: new Response(bodyView(failure.body), { status: failure.status, statusText: failure.statusText, headers: responseHeadersForFailure }) }
   }
   const headers = responseHeadersForFailure
   headers.set("content-type", "application/json")
@@ -563,6 +554,12 @@ function providerHeadersFingerprint(headers: Record<string, string>) {
   return JSON.stringify(Object.entries(headers).sort(([left], [right]) => left.localeCompare(right)))
 }
 
+function providerHeadersMatch(current: Record<string, string>, prepared: Record<string, string>) {
+  const names = Object.keys(current)
+  return names.length === Object.keys(prepared).length
+    && names.every(name => Object.hasOwn(prepared, name) && current[name] === prepared[name])
+}
+
 function providerConfigurationMatches(provider: Provider, resolved: ResolvedGatewayModel) {
   const upstream = resolved.upstream!
   const promptCacheKey = provider.prefix === "codex"
@@ -573,9 +570,9 @@ function providerConfigurationMatches(provider: Provider, resolved: ResolvedGate
     && provider.protocol === (upstream.providerProtocol ?? upstream.protocol)
     && upstream.protocol === resolved.upstreamProtocol
     && provider.authType === upstream.authType
-    && providerHeadersFingerprint(provider.headers || {}) === providerHeadersFingerprint(upstream.headers)
     && (provider.prefix === "codex") === upstream.codex
     && promptCacheKey === resolved.promptCacheKey
+    && providerHeadersMatch(provider.headers || {}, upstream.headers)
 }
 
 function providerStreamBody(source: ReadableStream<Uint8Array>, prepared: PreparedProviderRequest, clientProtocol: Protocol, abort: AbortController) {
@@ -585,11 +582,11 @@ function providerStreamBody(source: ReadableStream<Uint8Array>, prepared: Prepar
 }
 
 function providerJsonResponse(body: Uint8Array, response: Response, prepared: PreparedProviderRequest, protocol: Protocol, capture?: (payload: Record<string, unknown>) => void): GatewayUpstreamResponse {
-  const headers = responseHeaders(response.headers)
+  const headers = providerResponseHeaders(response.headers)
   const init = { status: response.status, statusText: response.statusText, headers }
   const { payload, usage } = parseProviderResponse(body, serviceTierProfile(protocol))
   if (payload) capture?.(payload)
-  if (!prepared.converter) return { response: new Response(Buffer.from(body), init), usage }
+  if (!prepared.converter) return { response: new Response(bodyView(body), init), usage }
   try {
     const result = convertResponseBody(payload, prepared.converter)
     headers.set("content-type", "application/json")
@@ -631,7 +628,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     const abort = new AbortController()
     const dispatchesBeforeCredential = retry?.count
     let response: Response
-    try { response = await makeUpstreamResponse(request, resolved, credential, converted, abort, caller, retry, target) }
+    try { response = await makeCodexUpstreamResponse(request, resolved, credential, converted, abort, caller, retry, target) }
     catch (error) {
       abort.abort()
       if (request.signal.aborted) throw request.signal.reason
@@ -660,7 +657,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       const failure = providerFailure(response, body, upstream.protocol, onFailure)
       lastFailure = failure
       if (retry && target) {
-        const details = await upstreamFailure(new Response(Buffer.from(body), { headers: failure.headers }))
+        const details = await upstreamFailure(new Response(bodyView(body), { headers: failure.headers }))
         if (details.retrySeconds && !failure.headers.has("retry-after")) failure.headers.set("retry-after", String(details.retrySeconds))
         if (retry.failed(target, response.status, failure.headers, classifyUpstreamFailure(response.status, body))) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
         retry.rememberFailure(responseFromProviderFailure(failure, clientProtocol, upstream.protocol).response)
@@ -680,7 +677,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       const streamUsage = collectStreamUsage(accountingBody, serviceTierProfile(upstream.protocol), converted.chatChoiceCount)
       const observedBody = codexCapture ? observeCodexResponseIds(clientBody, abort, codexCapture) : clientBody
       const outputBody = providerStreamBody(observedBody, converted, clientProtocol, abort)
-      const headers = responseHeaders(response.headers)
+      const headers = providerResponseHeaders(response.headers)
       if (converted.converter || inferredStream) headers.set("content-type", "text/event-stream; charset=utf-8")
       return { response: new Response(outputBody, { status: response.status, statusText: response.statusText, headers }), streamUsage }
     }
@@ -703,7 +700,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
 async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatewayModel, prepared: PreparedProviderRequest, clientProtocol: Protocol, caller: GatewayCaller | undefined, scheduler: ProviderCredentialScheduler, retry?: GatewayRetry, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
   if (!resolved.providerId) return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.") }
-  const body = Buffer.from(prepared.body)
+  const body = bodyView(prepared.body)
   const url = endpointUrl(upstream.baseUrl, upstream.protocol, new URL(request.url).search)
   const baseHeaders = upstreamHeaders(request, upstream.headers, undefined, upstream.authType, upstream.protocol)
   const continuation = responseReferencesForOrdinaryRequest(prepared.payload, clientProtocol, resolved, caller)
@@ -730,7 +727,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
     if (request.signal.aborted) throw request.signal.reason
     if (retry && gatewayDrainSignal().aborted) return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
     type DispatchResult =
-      | { kind: "dispatched"; pending: Promise<Response>; abort: AbortController; credential?: ProviderApiKey; lease?: Extract<ProviderCredentialAdmission, { ok: true }> }
+      | { kind: "dispatched"; pending: Promise<Response>; signal: AbortSignal; abort: AbortController; credential?: ProviderApiKey; lease?: Extract<ProviderCredentialAdmission, { ok: true }> }
       | { kind: "retry" }
       | { kind: "aborted" }
       | { kind: "blocked"; response: Response; usage?: UsageMetrics }
@@ -865,13 +862,13 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           const headers = new Headers(baseHeaders)
           if (credential && upstream.authType === "bearer") headers.set("authorization", `Bearer ${credential.key}`)
           if (credential && upstream.authType === "x-api-key") headers.set("x-api-key", credential.key)
-          const signal = request.signal ? AbortSignal.any([request.signal, abort.signal]) : abort.signal
+          const signal = AbortSignal.any([request.signal, abort.signal])
           const pending = fetch(url, { method: "POST", headers, body, signal, cache: "no-store", redirect: "manual" })
           const key = targetKey(credential)
           if (retry && key) retry.dispatched(key)
           lease?.markDispatched()
           dispatched = true
-          return { kind: "dispatched", pending, abort, credential, lease }
+          return { kind: "dispatched", pending, signal, abort, credential, lease }
         } catch {
           abort.abort()
           if (!dispatched) {
@@ -898,7 +895,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
     }
     if (dispatch.kind === "aborted") throw request.signal.reason
     if (dispatch.kind === "retry") continue
-    const { abort, credential, lease } = dispatch
+    const { signal, abort, credential, lease } = dispatch
     let response: Response
     try { response = await dispatch.pending }
     catch {
@@ -917,7 +914,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
       lastFailure = failure
       const key = targetKey(credential)
       if (retry && key) {
-        const details = await upstreamFailure(new Response(Buffer.from(responseBody), { headers: failure.headers }))
+        const details = await upstreamFailure(new Response(bodyView(responseBody), { headers: failure.headers }))
         if (details.retrySeconds && !failure.headers.has("retry-after")) failure.headers.set("retry-after", String(details.retrySeconds))
         if (retry.failed(key, response.status, failure.headers, classifyUpstreamFailure(response.status, responseBody))) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
         retry.rememberFailure(responseFromProviderFailure(failure, clientProtocol, upstream.protocol).response)
@@ -942,11 +939,11 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         const observer = responseCaptureEnabled
           ? createProviderResponseReferenceObserver(namespace!, referenceCredential)
           : undefined
-        const lifetimeBody = providerBodyLifetime(response.body, abort, lease, observer)
+        const lifetimeBody = providerBodyLifetime(response.body, signal, abort, lease, observer)
         const [clientBody, accountingBody] = lifetimeBody.tee()
         const streamUsage = collectStreamUsage(accountingBody, serviceTierProfile(upstream.protocol), prepared.chatChoiceCount)
         const outputBody = providerStreamBody(clientBody, prepared, clientProtocol, abort)
-        const headers = responseHeaders(response.headers)
+        const headers = providerResponseHeaders(response.headers)
         if (prepared.converter) headers.set("content-type", "text/event-stream; charset=utf-8")
         return { response: new Response(outputBody, { status: response.status, statusText: response.statusText, headers }), streamUsage }
       } catch {

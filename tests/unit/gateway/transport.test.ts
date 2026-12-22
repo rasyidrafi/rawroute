@@ -193,6 +193,17 @@ test("requires a JSON object for provider conversion", () => {
   }
 })
 
+test("forwards only the bytes in a prepared request view", async () => {
+  const target = resolved("openai-responses")
+  const body = clientRequest("openai-responses")
+  const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses")
+  const backing = new Uint8Array(prepared.body.byteLength + 2).fill(0xff)
+  backing.set(prepared.body, 1)
+  const result = await proxyToProvider(requestFor("openai-responses", body), target, { ...prepared, body: backing.subarray(1, -1) }, "openai-responses")
+  expect(result.response.status).toBe(200)
+  expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toBe(new TextDecoder().decode(prepared.body))
+})
+
 test("converts Chat requests with source-specific options", async () => {
   const target = resolved("anthropic-messages")
   const body = { ...clientRequest("openai-chat"), seed: 7, service_tier: "priority" }
@@ -322,6 +333,45 @@ test("downstream cancellation aborts the upstream stream", async () => {
   await result.response.body?.cancel("client disconnected")
   expect(aborted).toBe(true)
   await result.streamUsage
+})
+
+test("strips upstream routing markers from successful JSON and SSE responses", async () => {
+  const target = resolved("openai-responses")
+  for (const stream of [false, true]) {
+    const body = clientRequest("openai-responses", "client-model", stream)
+    const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses")
+    const wire = stream ? sourceStream("openai-responses") : JSON.stringify(upstreamResponse("openai-responses"))
+    fetchMock.mockResolvedValueOnce(new Response(wire, { headers: {
+      "content-type": stream ? "text/event-stream" : "application/octet-stream",
+      "x-rawroute-combo-terminal": "1",
+      "x-rawroute-no-dispatch": "1",
+    } }))
+    const result = await proxyToProvider(requestFor("openai-responses", body), target, prepared, "openai-responses")
+    expect(result.response.headers.get("x-rawroute-combo-terminal")).toBeNull()
+    expect(result.response.headers.get("x-rawroute-no-dispatch")).toBeNull()
+    expect(await result.response.text()).toBe(wire)
+    await result.streamUsage
+  }
+})
+
+test("a request abort settles an unread stream without waiting for upstream cancellation", async () => {
+  const target = resolved("openai-responses")
+  const body = clientRequest("openai-responses", "client-model", true)
+  const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses")
+  const abort = new AbortController()
+  let upstreamCancelled: unknown
+  fetchMock.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+    cancel(reason) {
+      upstreamCancelled = reason
+      return new Promise<void>(() => {})
+    },
+  }), { headers: { "content-type": "text/event-stream" } }))
+  const request = new Request(requestFor("openai-responses", body), { signal: abort.signal })
+  const result = await proxyToProvider(request, target, prepared, "openai-responses")
+  abort.abort(new Error("client disconnected"))
+  await expect(result.response.text()).rejects.toThrow("client disconnected")
+  await expect(result.streamUsage).resolves.toMatchObject({ completedNormally: false })
+  expect(upstreamCancelled).toBe(abort.signal.reason)
 })
 
 test("converts upstream stream errors to the requested client protocol", async () => {

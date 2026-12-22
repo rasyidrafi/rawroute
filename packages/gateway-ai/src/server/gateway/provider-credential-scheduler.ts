@@ -1,4 +1,4 @@
-import { clearTimeout, setTimeout } from "node:timers"
+import { setTimeout } from "node:timers"
 import type { ProviderApiKey } from "../../contracts/domain"
 
 const RPM_WINDOW_MS = 60_000
@@ -79,10 +79,15 @@ function compareSavedOrder(left: ProviderApiKey, right: ProviderApiKey) {
     || left.id.localeCompare(right.id)
 }
 
-function eligibleCredentials(credentials: readonly ProviderApiKey[]) {
-  return credentials
-    .filter((credential) => credential.enabled && credential.credentialKind !== "codex-oauth" && credential.key.trim().length > 0)
-    .sort(compareSavedOrder)
+function eligible(credential: ProviderApiKey) {
+  return credential.enabled && credential.credentialKind !== "codex-oauth" && credential.key.trim().length > 0
+}
+
+function pruneRequests(state: CredentialState, now: number) {
+  const cutoff = now - RPM_WINDOW_MS
+  let expired = 0
+  while (expired < state.requestTimes.length && state.requestTimes[expired]! <= cutoff) expired++
+  if (expired) state.requestTimes.splice(0, expired)
 }
 
 /**
@@ -93,8 +98,7 @@ export function createProviderCredentialScheduler(options: { now?: () => number 
   const clock = options.now ?? (() => performance.now())
   const schedulesIdleCleanup = options.now === undefined
   const credentials = new Map<string, CredentialState>()
-  // Insertion order is the fixed-size LRU order; session counts are derived
-  // from this map so expiry, eviction, and rebinding cannot drift counters.
+  const bindingCounts = new Map<string, number>()
   const affinities = new Map<string, SessionAffinity>()
   let lastNow = Number.NEGATIVE_INFINITY
   let cleanupTimer: ReturnType<typeof setTimeout> | undefined
@@ -107,71 +111,64 @@ export function createProviderCredentialScheduler(options: { now?: () => number 
     return lastNow
   }
 
-  function prune(now: number) {
-    const cutoff = now - RPM_WINDOW_MS
-    for (const [key, state] of credentials) {
-      while (state.requestTimes.length && state.requestTimes[0]! <= cutoff) state.requestTimes.shift()
-      if (state.activeRequests === 0 && state.requestTimes.length === 0) credentials.delete(key)
-    }
-    const affinityCutoff = now - SESSION_AFFINITY_TTL_MS
+  function removeAffinity(key: string) {
+    const binding = affinities.get(key)
+    if (!binding) return
+    affinities.delete(key)
+    const remaining = bindingCounts.get(binding.credentialKey)! - 1
+    if (remaining) bindingCounts.set(binding.credentialKey, remaining)
+    else bindingCounts.delete(binding.credentialKey)
+  }
+
+  function pruneAffinities(now: number) {
+    // Refresh moves a binding to the end, so only a prefix can have expired.
     for (const [key, affinity] of affinities) {
-      if (affinity.lastUsedAt <= affinityCutoff) affinities.delete(key)
+      if (affinity.lastUsedAt > now - SESSION_AFFINITY_TTL_MS) break
+      removeAffinity(key)
     }
   }
 
-  function scheduleIdleCleanup(now: number) {
-    if (!schedulesIdleCleanup) return
-    if (cleanupTimer) clearTimeout(cleanupTimer)
-    let nextExpiry = Number.POSITIVE_INFINITY
-    for (const state of credentials.values()) {
-      if (state.requestTimes.length) nextExpiry = Math.min(nextExpiry, state.requestTimes[0]! + RPM_WINDOW_MS)
-    }
-    for (const affinity of affinities.values()) {
-      nextExpiry = Math.min(nextExpiry, affinity.lastUsedAt + SESSION_AFFINITY_TTL_MS)
-    }
-    if (!Number.isFinite(nextExpiry)) {
-      cleanupTimer = undefined
-      return
-    }
+  // Admission checks exact expiry locally. Sweep untouched pools off the request path.
+  function scheduleIdleCleanup() {
+    if (!schedulesIdleCleanup || cleanupTimer) return
     cleanupTimer = setTimeout(() => {
       cleanupTimer = undefined
-      const current = currentTime()
-      prune(current)
-      scheduleIdleCleanup(current)
-    }, Math.max(1, nextExpiry - now))
+      const now = currentTime()
+      for (const [key, state] of credentials) {
+        pruneRequests(state, now)
+        if (!state.activeRequests && !state.requestTimes.length) credentials.delete(key)
+      }
+      pruneAffinities(now)
+      if (credentials.size || affinities.size) scheduleIdleCleanup()
+    }, RPM_WINDOW_MS)
     cleanupTimer.unref()
   }
 
-  function getAffinityCounts(exceptAffinityKey: string | undefined) {
-    const counts = new Map<string, number>()
-    for (const [key, affinity] of affinities) {
-      if (key === exceptAffinityKey) continue
-      counts.set(affinity.credentialKey, (counts.get(affinity.credentialKey) ?? 0) + 1)
-    }
-    return counts
-  }
-
   function setAffinity(key: string, credentialKey: string, now: number) {
-    affinities.delete(key)
+    removeAffinity(key)
     affinities.set(key, { credentialKey, lastUsedAt: now })
+    bindingCounts.set(credentialKey, (bindingCounts.get(credentialKey) ?? 0) + 1)
     while (affinities.size > MAX_SESSION_AFFINITIES) {
       const oldest = affinities.keys().next().value
       if (oldest === undefined) break
-      affinities.delete(oldest)
+      removeAffinity(oldest)
     }
   }
 
   function isAdmissible(input: { ownerWorkspaceId: string; providerId: string; credential: ProviderApiKey }) {
     const { credential } = input
-    if (!credential.enabled || credential.credentialKind === "codex-oauth" || !credential.key.trim()) return false
+    if (!eligible(credential)) return false
     const observed = clock()
     if (!Number.isFinite(observed)) throw new RangeError("Provider scheduler clock must return a finite number.")
     const now = Math.max(lastNow, observed)
     const state = credentials.get(poolKey(input.ownerWorkspaceId, input.providerId, credential.id))
     const rpmLimit = positiveLimit(credential.rpmLimit)
     const concurrencyLimit = positiveLimit(credential.maxConcurrency)
-    return (rpmLimit === undefined || (state?.requestTimes.filter(time => time > now - RPM_WINDOW_MS).length ?? 0) < rpmLimit)
-      && (concurrencyLimit === undefined || (state?.activeRequests ?? 0) < concurrencyLimit)
+    if (!state) return true
+    if (concurrencyLimit !== undefined && state.activeRequests >= concurrencyLimit) return false
+    // Sorted timestamps: only the limit-th newest request can decide saturation.
+    return rpmLimit === undefined || state.requestTimes.length < rpmLimit
+      || state.requestTimes[state.requestTimes.length - rpmLimit]! <= now - RPM_WINDOW_MS
   }
 
   function acquire(input: ProviderCredentialAdmissionInput): ProviderCredentialAdmission {
@@ -179,44 +176,31 @@ export function createProviderCredentialScheduler(options: { now?: () => number 
       throw new TypeError("Session affinity requires a caller-scoped SHA-256 session hash.")
     }
     const now = currentTime()
-    prune(now)
-
-    const excluded = new Set(input.excludedCredentialIds)
-    const ordered = eligibleCredentials(input.credentials).filter((credential) => !excluded.has(credential.id))
-    if (input.requiredCredentialId !== undefined) {
-      const required = ordered.find((credential) => credential.id === input.requiredCredentialId)
-      if (!required) {
-        scheduleIdleCleanup(now)
-        return { ok: false, reason: "required_credential_unavailable" }
-      }
-      ordered.splice(0, ordered.length, required)
-    }
-    if (!ordered.length) {
-      scheduleIdleCleanup(now)
-      return { ok: false, reason: "no_eligible_credentials" }
-    }
+    if (input.sessionScopeHash !== undefined) pruneAffinities(now)
+    const excluded = input.excludedCredentialIds instanceof Set ? input.excludedCredentialIds : new Set(input.excludedCredentialIds)
 
     const currentAffinityKey = input.sessionScopeHash === undefined
       ? undefined
       : affinityKey(input.ownerWorkspaceId, input.providerId, input.sessionScopeHash)
     const existingAffinity = currentAffinityKey ? affinities.get(currentAffinityKey) : undefined
-    const counts = input.sessionScopeHash === undefined ? undefined : getAffinityCounts(currentAffinityKey)
-    const available: Array<{
+    let selected: {
       credential: ProviderApiKey
       key: string
       state: CredentialState | undefined
-      requestCount: number
       activeRequests: number
       utilization: number
       activeBindings: number
-    }> = []
+    } | undefined
     let blockedByRpm = false
     let blockedByConcurrency = false
     let earliestRpmExpiry = Number.POSITIVE_INFINITY
 
-    for (const credential of ordered) {
+    for (const credential of input.credentials) {
+      if (input.requiredCredentialId !== undefined && credential.id !== input.requiredCredentialId) continue
+      if (excluded.has(credential.id) || !eligible(credential)) continue
       const key = poolKey(input.ownerWorkspaceId, input.providerId, credential.id)
       const state = credentials.get(key)
+      if (state) pruneRequests(state, now)
       const requestCount = state?.requestTimes.length ?? 0
       const rpmLimit = positiveLimit(credential.rpmLimit)
       const concurrencyLimit = positiveLimit(credential.maxConcurrency)
@@ -237,20 +221,29 @@ export function createProviderCredentialScheduler(options: { now?: () => number 
         }
         continue
       }
-      available.push({
+      const candidate = {
         credential,
         key,
         state,
-        requestCount,
         activeRequests: state?.activeRequests ?? 0,
         // No configured RPM limit means unlimited headroom (zero utilization).
         utilization: rpmLimit === undefined ? 0 : requestCount / rpmLimit,
-        activeBindings: counts?.get(key) ?? 0,
-      })
+        activeBindings: currentAffinityKey ? bindingCounts.get(key) ?? 0 : 0,
+      }
+      if (existingAffinity?.credentialKey === key || input.requiredCredentialId !== undefined) {
+        selected = candidate
+        break
+      }
+      if (!selected || (candidate.activeBindings - selected.activeBindings
+        || candidate.activeRequests - selected.activeRequests
+        || candidate.utilization - selected.utilization
+        || compareSavedOrder(credential, selected.credential)) < 0) selected = candidate
     }
 
-    if (!available.length) {
-      scheduleIdleCleanup(now)
+    if (!selected) {
+      if (!blockedByRpm && !blockedByConcurrency) {
+        return { ok: false, reason: input.requiredCredentialId === undefined ? "no_eligible_credentials" : "required_credential_unavailable" }
+      }
       const reason = blockedByRpm && blockedByConcurrency
         ? "mixed_limits"
         : blockedByRpm ? "rpm_limit" : "concurrency_limit"
@@ -261,48 +254,40 @@ export function createProviderCredentialScheduler(options: { now?: () => number 
       }
     }
 
-    let selected = existingAffinity
-      ? available.find((entry) => entry.key === existingAffinity.credentialKey)
-      : undefined
-    if (!selected) {
-      available.sort((left, right) => {
-        if (counts) {
-          const bindingDifference = left.activeBindings - right.activeBindings
-          if (bindingDifference) return bindingDifference
-        }
-        return left.activeRequests - right.activeRequests
-          || left.utilization - right.utilization
-          || compareSavedOrder(left.credential, right.credential)
-      })
-      selected = available[0]!
-    }
-
     const state = selected.state ?? { requestTimes: [], activeRequests: 0 }
     if (!selected.state) credentials.set(selected.key, state)
     // One attempt is charged at admission and is never refunded by release.
     state.requestTimes.push(now)
     state.activeRequests++
-    if (currentAffinityKey) setAffinity(currentAffinityKey, selected.key, now)
-    scheduleIdleCleanup(now)
+    scheduleIdleCleanup()
+
+    // Transport marks dispatch synchronously. A cancelled reservation must not
+    // create, refresh, or redirect a session that never reached this provider.
+    const selectedKey = selected.key
+    function markDispatched() {
+      if (released || dispatched) return
+      dispatched = true
+      if (currentAffinityKey) setAffinity(currentAffinityKey, selectedKey, currentTime())
+    }
 
     let released = false
     let dispatched = false
     const finish = (refund: boolean) => {
       if (released) return
+      // A release-only caller must not overwrite a newer dispatch for this session.
+      if (!refund && !dispatched && currentAffinityKey && affinities.get(currentAffinityKey) === existingAffinity) markDispatched()
       released = true
       if (state.activeRequests > 0) state.activeRequests--
       if (refund && !dispatched) {
         const requestIndex = state.requestTimes.lastIndexOf(now)
         if (requestIndex >= 0) state.requestTimes.splice(requestIndex, 1)
       }
-      const releasedAt = currentTime()
-      prune(releasedAt)
-      scheduleIdleCleanup(releasedAt)
+      if (!state.activeRequests && !state.requestTimes.length) credentials.delete(selectedKey)
     }
     return {
       ok: true,
       credential: selected.credential,
-      markDispatched: () => { dispatched = true },
+      markDispatched,
       cancelBeforeDispatch: () => finish(true),
       release: () => finish(false),
     }

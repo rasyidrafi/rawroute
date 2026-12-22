@@ -846,7 +846,7 @@ describe("ordinary provider credential transport", () => {
     if (reusable.ok) reusable.release()
   })
 
-  test("stream watchdog aborts and cancels upstream before releasing concurrency", async () => {
+  test("stream watchdog releases concurrency even when upstream cancellation stalls", async () => {
     await runInWorkspace(ownerWorkspace, async () => {
       _resetMemoryBackend()
       await setupProvider([{ name: "Single watchdog key", key: "single-watchdog-key", maxConcurrency: 1 }])
@@ -861,7 +861,10 @@ describe("ordinary provider credential transport", () => {
       const signal = init?.signal as AbortSignal
       const source = new ReadableStream<Uint8Array>({
         start() { signal.addEventListener("abort", () => { upstreamAborted = true }, { once: true }) },
-        cancel() { upstreamCancelled = true },
+        cancel() {
+          upstreamCancelled = true
+          return new Promise<void>(() => {})
+        },
       })
       return new Response(source, { headers: { "content-type": "text/event-stream" } })
     }) as unknown as typeof fetch

@@ -36,13 +36,7 @@ export function setGatewayRetryOptionsForTests(options?: GatewayRetryOptions) {
   retryOptionsForTests = options
 }
 
-function estimateRequest(body: unknown) {
-  const value = body && typeof body === "object" ? body as Record<string, unknown> : {}
-  const serialized = JSON.stringify(body || "")
-  const inputTokens = Math.max(1, Math.ceil(serialized.length / 4))
-  const model = typeof value.model === "string" ? value.model : "unknown"
-  return { model, inputTokens }
-}
+type InferenceBody = { body: Uint8Array; payload: Record<string, unknown> | undefined }
 
 function completionDetails(durationMs: number, ttftMs: number | undefined, usage: UsageMetrics | undefined) {
   return { durationMs, ttftMs, usageKnown: usage !== undefined, inputTokens: usage?.input, cachedTokens: usage?.cached, outputTokens: usage?.output }
@@ -190,7 +184,14 @@ export async function normalizeRoutingFailure(response: Response) {
 
 export async function proxyGatewayRequestInWorkspace(request: Request, path: string, apiKey: { id: string; name?: string }) {
   const isInference = request.method === "POST" && supportedInferencePath(path)
-  if (!isInference) return proxyGatewaySingleRequest(request, path, apiKey)
+  if (!isInference) {
+    if (request.method === "GET" && supportedCatalogPath(path)) {
+      const response = await canonicalModelsResponse()
+      recordLog("gateway.catalog.served", { apiKeyId: apiKey.id, status: response.status, protocol: "catalog" })
+      return response
+    }
+    return Response.json({ error: { message: "This gateway route is not supported." } }, { status: 404 })
+  }
   let release: () => void
   try { release = admitGatewayExecution() }
   catch { return Response.json({ error: { message: "Gateway is draining requests for maintenance." } }, { status: 503 }) }
@@ -199,14 +200,15 @@ export async function proxyGatewayRequestInWorkspace(request: Request, path: str
 }
 
 async function routeGatewayInference(request: Request, path: string, apiKey: { id: string; name?: string }) {
-  const rawBody = new Uint8Array(await request.clone().arrayBuffer())
+  const rawBody = new Uint8Array(await request.arrayBuffer())
   const payload = decodePayload(rawBody)
+  const parsedBody = { body: rawBody, payload }
   const requestedModel = typeof payload?.model === "string" ? payload.model.trim() : ""
   const protocol = protocolForPath(path)!
   const attempt: RequestAttempt = { requestId: crypto.randomUUID(), requestedModel: typeof payload?.model === "string" ? payload.model : undefined, requestedServiceTier: requestServiceTier(payload || {}, serviceTierProfile(protocol)), attemptIndex: 0, last: true }
-  const retry = new GatewayRetry({ ...retryOptionsForTests, inputTokens: estimateRequest(payload).inputTokens })
+  const retry = new GatewayRetry(retryOptionsForTests)
   const retrySignal = AbortSignal.any([request.signal, gatewayDrainSignal()])
-  if (!requestedModel) return proxyGatewaySingleRequest(request, path, apiKey, undefined, undefined, attempt, retry)
+  if (!requestedModel) return proxyGatewaySingleRequest(request, path, apiKey, parsedBody, attempt, retry)
   const combo = (await listCombos()).find((entry) => entry.combo === requestedModel)
   if (!combo) {
     let response: Response
@@ -217,7 +219,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       probeKey = undefined
       const before = retry.count
       const ready = retry.readyTargets()
-      try { response = await proxyGatewaySingleRequest(request, path, apiKey, undefined, undefined, current, retry) }
+      try { response = await proxyGatewaySingleRequest(request, path, apiKey, parsedBody, current, retry) }
       catch (error) {
         if (previousAttempt) await flushAttempt(previousAttempt, !current.pending)
         await flushAttempt(current, true)
@@ -281,14 +283,15 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
     if (gatewayDrainSignal().aborted) break
     const resolved = await resolveGatewayModel(memberModelId, member.sharedModelId).catch(() => undefined)
     if (member.sharedModelId && !resolved) continue
-    let memberBody: string
+    let memberParsedBody: InferenceBody
     let reasoningEffort: string | undefined
     let reasoningPolicy: boolean | undefined
     let serviceTierOverride: string | undefined
     let customPayload: Record<string, unknown> | undefined
     try {
       const applied = comboMemberRequest(payload!, member, resolved?.requestDefaults?.serviceTier)
-      memberBody = applied.body
+      // comboMemberRequest substitutes the member ID only in the serialized body.
+      memberParsedBody = { body: new TextEncoder().encode(applied.body), payload: { ...applied.payload, model: memberModelId } }
       reasoningEffort = applied.effort
       reasoningPolicy = applied.reasoningPolicy
       serviceTierOverride = applied.serviceTierOverride
@@ -297,17 +300,11 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       recordLog("gateway.combo.member.policy.is.invalid", { comboId: combo.id, memberModelId, error: error instanceof Error ? error.message : "Unknown error" }, { level: "warn" })
       continue
     }
-    const memberRequest = new Request(request.url, {
-      method: request.method,
-      headers: new Headers(request.headers),
-      body: memberBody,
-      signal: request.signal,
-    })
     const dispatchesBefore = retry.count
     const memberAttempt: RequestAttempt = { ...attempt, attemptIndex, last: false, probeKey }
     probeKey = undefined
     let response: Response
-    try { response = await normalizeRoutingFailure(await proxyGatewaySingleRequest(memberRequest, path, apiKey, resolved ? { ...resolved, reasoningEffort, reasoningPolicy, serviceTierOverride, customPayload } : undefined, requestedModel, memberAttempt, retry)) }
+    try { response = await normalizeRoutingFailure(await proxyGatewaySingleRequest(request, path, apiKey, memberParsedBody, memberAttempt, retry, resolved ? { ...resolved, reasoningEffort, reasoningPolicy, serviceTierOverride, customPayload } : undefined, requestedModel)) }
     catch (error) {
       if (lastAttempt) await flushAttempt(lastAttempt, !memberAttempt.pending)
       await flushAttempt(memberAttempt, true)
@@ -377,20 +374,9 @@ function attemptMetadata(attempt: RequestAttempt | undefined, response?: Respons
   return { requestId: attempt.requestId, requestedModel: attempt.requestedModel, attemptIndex: attempt.attemptIndex, requestFinal: attempt.last || response?.ok === true || response?.headers.get("x-rawroute-combo-terminal") === "1" }
 }
 
-async function proxyGatewaySingleRequest(request: Request, path: string, apiKey: { id: string; name?: string }, preResolved?: ResolvedGatewayModel, requestedCombo?: string, attempt?: RequestAttempt, retry?: GatewayRetry) {
-  const isInference = request.method === "POST" && supportedInferencePath(path)
-  if (!isInference) {
-    if (request.method === "GET" && supportedCatalogPath(path)) {
-      const response = await canonicalModelsResponse()
-      recordLog("gateway.catalog.served", { apiKeyId: apiKey.id, status: response.status, protocol: "catalog" })
-      return response
-    }
-    return Response.json({ error: { message: "This gateway route is not supported." } }, { status: 404 })
-  }
-
-  const body = new Uint8Array(await request.clone().arrayBuffer())
-  const parsed = decodePayload(body) || {}
-  const estimate = estimateRequest(parsed)
+async function proxyGatewaySingleRequest(request: Request, path: string, apiKey: { id: string; name?: string }, { body, payload }: InferenceBody, attempt: RequestAttempt, retry: GatewayRetry, preResolved?: ResolvedGatewayModel, requestedCombo?: string) {
+  const parsed = payload || {}
+  const estimate = { model: typeof parsed.model === "string" ? parsed.model : "unknown" }
   const protocol = protocolForPath(path)!
   let resolvedModel: ResolvedGatewayModel
   try {
@@ -471,7 +457,9 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       return new Response(JSON.stringify({ error: { message: "Budget state is unavailable." } }), { status: 503, headers: { "content-type": "application/json", "x-rawroute-combo-terminal": "1" } })
     }
 
-    retry?.setInputTokens(budgetState.estimatedUsage?.input ?? estimate.inputTokens)
+    // Lazy fallback: serialize only when budget state provides no estimate,
+    // preserving the exact JSON.stringify-based 80k patience threshold.
+    retry.setInputTokens(budgetState.estimatedUsage?.input ?? Math.max(1, Math.ceil(JSON.stringify(parsed).length / 4)))
     try {
       reservation = await reserveBudgetAdmission(apiKey.id, budgetState.admission, budgetState.usageContext)
     } catch (error) {
@@ -504,13 +492,13 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
     let upstreamUsage: UsageMetrics | undefined
     let streamUsage: ReturnType<typeof collectStreamUsage> | undefined
     const caller = { workspaceId: resolvedModel.shared?.consumerWorkspaceId || currentWorkspaceId(), gatewayKeyId: apiKey.id }
-    const dispatchedBefore = retry?.count
+    const dispatchedBefore = retry.count
     type FailedDispatch = { status: number; usage?: UsageMetrics }
     const failedDispatches: FailedDispatch[] = []
     let finalFailure: FailedDispatch | undefined
     const observeFailure = (status: number, usage?: UsageMetrics) => failedDispatches.push({ status, usage })
     const recordIntermediateFailures = async () => {
-      if (!retry || !attempt || dispatchedBefore === undefined) return
+      if (!failedDispatches.length) return
       const intermediateCount = Math.max(0, retry.count - dispatchedBefore - 1)
       const failures = failedDispatches.slice(0, intermediateCount)
       const firstIndex = attempt.attemptIndex
@@ -533,17 +521,16 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
         upstream = await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, resolvedModel, preparedProviderRequest, protocol, caller, undefined, retry, attempt?.probeKey, observeFailure))
       } else upstream = await proxyToProvider(request, resolvedModel, preparedProviderRequest, protocol, caller, undefined, retry, attempt?.probeKey, observeFailure)
       finalFailure = await recordIntermediateFailures()
-      if (attempt) attempt.probe = upstream.probe
+      attempt.probe = upstream.probe
       response = upstream.response
       upstreamUsage = upstream.usage
       streamUsage = upstream.streamUsage
     } catch {
       finalFailure = await recordIntermediateFailures()
       await releaseBudgetReservationWithLog(reservation)
-      if (!retry || retry.count !== dispatchedBefore) {
+      if (retry.count !== dispatchedBefore) {
         const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, status: finalFailure?.status ?? 502, response: finalFailure?.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt), requestFinal: true }
-        if (attempt && retry) attempt.pending = usageInput
-        else await recordGatewayUsageWithRetry(usageInput).catch(() => undefined)
+        attempt.pending = usageInput
       }
       if (request.signal.aborted) throw request.signal.reason
       recordLog("gateway.upstream.request.failed", { providerId: resolvedModel.providerId, model: resolvedModel.pricingGatewayModelId, status: 502 }, { level: "error" })
@@ -572,15 +559,14 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       return trackedResponse
     }
     const responseBody = new Uint8Array(await response.arrayBuffer())
-    if (retry && retry.count === dispatchedBefore) {
+    if (retry.count === dispatchedBefore) {
       await releaseBudgetReservationWithLog(reservation)
       return new Response(responseBody, { status: response.status, statusText: response.statusText, headers: responseHeaders(response.headers) })
     }
     // Client converters can synthesize zero counters. Only native provider usage can settle a request.
     const usage = finalFailure?.usage ?? upstreamUsage
     const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, completedAt: new Date().toISOString(), status: finalFailure?.status ?? response.status, response: usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) }
-    if (attempt && retry) attempt.pending = usageInput
-    else await recordGatewayUsageWithRetry(usageInput).catch(() => recordLog("gateway.unable.to.persist.usage.event", {}, { level: "warn" }))
+    attempt.pending = usageInput
     if (response.ok) recordLog("gateway.request.completed", { status: response.status, ...completionDetails(Date.now() - startedAtMs, undefined, usage), streaming: false })
     else {
       const failure = await upstreamFailure(new Response(responseBody, { status: response.status, statusText: response.statusText, headers: responseHeaders(response.headers) }))

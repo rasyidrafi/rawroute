@@ -449,12 +449,18 @@ test("tries combo members in order after an upstream failure", async () => {
     .mockResolvedValueOnce(Response.json({ error: { message: "rate limited" } }, { status: 429 }))
     .mockResolvedValueOnce(Response.json({ id: "response-from-b" })))
 
-  const response = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
+  const request = new Request("http://gateway/v1/chat/completions", {
     method: "POST",
     headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
     body: JSON.stringify({ model: "coding-fallback", messages: [{ role: "user", content: "hello" }] }),
-  }))
-
+  })
+  const readBody = spyOn(request, "arrayBuffer")
+  const response = await proxyGatewayRequest(request)
+  expect(readBody).toHaveBeenCalledTimes(1)
+  expect(mocks.createGatewayUsageEvent.mock.calls.map(call => call[0])).toMatchObject([
+    { requestedModel: "coding-fallback", gatewayModelId: "p/a" },
+    { requestedModel: "coding-fallback", gatewayModelId: "p/b" },
+  ])
   expect(response.status).toBe(200)
   await expect(response.json()).resolves.toEqual({ id: "response-from-b" })
   const forwardedModels = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls.map((call) => JSON.parse(String(call[1]?.body)).model)
