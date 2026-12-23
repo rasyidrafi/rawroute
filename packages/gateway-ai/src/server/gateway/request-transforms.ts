@@ -85,8 +85,18 @@ function staticFields(source?: Dict) {
 }
 
 // Only trusted policy supplies rules. Decode a fresh copy per attempt so fallback and history stay intact.
-type Options = Parameters<typeof prepare>[1] & { aliasTransforms?: Rule[] }
+type Options = Parameters<typeof prepare>[1] & { aliasTransforms?: Rule[]; stripPromptCacheOptions?: boolean }
 export function prepareProviderRequest(body: Uint8Array, resolved: Options, protocol: Parameters<typeof prepare>[2], session?: string) {
+  const prepared = prepareTransformedRequest(body, resolved, protocol, session)
+  // Filter after conversion so model defaults and combo overrides cannot restore the field.
+  if (resolved.stripPromptCacheOptions && Object.hasOwn(prepared.payload, "prompt_cache_options")) {
+    delete prepared.payload.prompt_cache_options
+    prepared.body = new TextEncoder().encode(JSON.stringify(prepared.payload))
+  }
+  return prepared
+}
+
+function prepareTransformedRequest(body: Uint8Array, resolved: Options, protocol: Parameters<typeof prepare>[2], session?: string) {
   const defaults = resolved.requestDefaults?.payload
   const custom = resolved.customPayload
   if (defaults?.$transforms === undefined && custom?.$transforms === undefined && !resolved.aliasTransforms?.length) return prepare(body, resolved, protocol, session)

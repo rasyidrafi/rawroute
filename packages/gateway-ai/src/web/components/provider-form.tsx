@@ -34,6 +34,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl || "")
   const [authType, setAuthType] = useState<AuthType>(() => initialAuthType(provider))
   const [supportPromptCacheKey, setSupportPromptCacheKey] = useState(provider?.supportPromptCacheKey === true)
+  const [stripPromptCacheOptions, setStripPromptCacheOptions] = useState(provider?.stripPromptCacheOptions === true)
   const [reasoningSummaries, setReasoningSummaries] = useState(provider?.reasoningSummaries === true)
   const authOptions = supportedProviderAuthTypes()
   const detectedProvider = detectKnownProvider(baseUrl, useAccountAdapters(), provider?.catalogLink?.providerId)
@@ -74,6 +75,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
         authType,
         headers,
         supportPromptCacheKey,
+        stripPromptCacheOptions,
         reasoningSummaries,
       })
     } finally {
@@ -112,6 +114,10 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
           <div className="flex items-start justify-between gap-3">
             <span className="grid gap-0.5"><span className="text-sm font-medium">Session prompt cache keys</span><span className="text-xs text-muted-foreground">Preserves supplied cache keys and derives a stable key from session headers.</span></span>
             <Switch checked={supportPromptCacheKey} onCheckedChange={(checked) => setSupportPromptCacheKey(checked)} disabled={pending} aria-label="Session prompt cache keys" />
+          </div>
+          <div className="flex items-start justify-between gap-3 border-t pt-2">
+            <span className="grid gap-0.5"><span className="text-sm font-medium">Remove prompt cache options</span><span className="text-xs text-muted-foreground">Removes prompt_cache_options for providers that reject it. Cache keys are unaffected.</span></span>
+            <Switch checked={stripPromptCacheOptions} onCheckedChange={setStripPromptCacheOptions} disabled={pending} aria-label="Remove prompt cache options" />
           </div>
           {protocol === "openai-responses" && <div className="flex items-start justify-between gap-3 border-t pt-2">
             <span className="grid gap-0.5"><span className="text-sm font-medium">Reasoning summaries</span><span className="text-xs text-muted-foreground">Asks the upstream for thinking summaries. Request and model settings take priority.</span></span>

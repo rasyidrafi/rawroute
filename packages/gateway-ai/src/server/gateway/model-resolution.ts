@@ -18,6 +18,7 @@ export interface ResolvedGatewayModel {
   providerName?: string
   providerPrefix: string
   promptCacheKey: boolean
+  stripPromptCacheOptions?: boolean
   reasoningSummaries: boolean
   reasoningEffort?: string
   reasoningPolicy?: boolean
@@ -119,6 +120,7 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
     providerName: provider.name,
     providerPrefix: provider.prefix,
     promptCacheKey: provider.prefix === "codex" || protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true,
+    stripPromptCacheOptions: protocol !== "anthropic-messages" && provider.stripPromptCacheOptions === true,
     reasoningSummaries: protocol === "openai-responses" && provider.reasoningSummaries === true,
     requestDefaults: target.requestDefaults,
     serviceTierOverride:target.requestDefaults?.serviceTier,

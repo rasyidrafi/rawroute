@@ -169,6 +169,19 @@ test("Responses providers honor the cache setting and preserve client keys in th
   expect(sent[2]?.prompt_cache_key).toBe("client-owned")
 })
 
+test("Responses providers can strip Pi compaction cache options without removing cache keys", async () => {
+  const sent: Record<string, unknown>[] = []
+  spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => { sent.push(JSON.parse(String(init?.body))); return Response.json({ id: "ok" }) }))
+  mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", upstreamModel: "model", name: "Model", enabled: true }])
+  for (const stripPromptCacheOptions of [undefined, true]) {
+    mocks.listProviders.mockResolvedValue([{ id: "p", prefix: "p", name: "Provider", baseUrl: "https://provider.test", protocol: "openai-responses", authType: "none", stripPromptCacheOptions, enabled: true }])
+    await proxyGatewayRequest(new Request("http://gateway/v1/responses", { method: "POST", headers: { authorization: "Bearer secret" }, body: JSON.stringify({ model: "p/model", input: "summarize", prompt_cache_options: { mode: "explicit" }, prompt_cache_key: "client-owned" }) }))
+  }
+  expect(sent[0]?.prompt_cache_options).toEqual({ mode: "explicit" })
+  expect(sent[1]).not.toHaveProperty("prompt_cache_options")
+  expect(sent[1]?.prompt_cache_key).toBe("client-owned")
+})
+
 test("advertises and routes a discovered model unknown to the bundled catalog", async () => {
   mocks.listModels.mockResolvedValue([{ id: "discovered", providerId: "codex", gatewayModelId: "codex/future-model", upstreamModel: "future-model", name: "Future", source: "discovered", enabled: true, createdAt: new Date().toISOString() }])
   const catalog = await proxyGatewayRequest(new Request("http://gateway/v1/models", { headers: { authorization: "Bearer gateway-secret" } }))

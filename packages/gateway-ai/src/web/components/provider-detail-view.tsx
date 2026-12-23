@@ -772,13 +772,21 @@ function ProviderDetailsCard({ data, isOAuthProvider, mutate, refreshing }: { da
             <DetailFact label="Gateway prefix" value={`${provider.prefix}/`} mono />
             <DetailFact label="Protocol" value={protocolLabels[provider.protocol]} />
             <DetailFact label="Authentication" value={provider.authType === "none" ? "None" : provider.authType} />
-            {provider.protocol !== "anthropic-messages" && <DetailFact label="Prompt cache key" value={provider.prefix === "codex" || provider.supportPromptCacheKey === true ? "Enabled" : "Disabled"} dim />}
+            <ProviderCacheFacts provider={provider} />
             {provider.protocol === "openai-responses" && <DetailFact label="Reasoning summaries" value={provider.reasoningSummaries === true ? "Enabled" : "Disabled"} tone={provider.reasoningSummaries === true ? "success" : "neutral"} />}
             <DetailFact label={isOAuthProvider ? "Configured accounts" : "Configured keys"} value={String(apiKeyCounts.configured)} />
             <DetailFact label="Configured models" value={String(models.length)} />
           </div>
         </CardContent>
       </Card>
+}
+
+function ProviderCacheFacts({ provider }: { provider: Provider }) {
+  if (provider.protocol === "anthropic-messages") return null
+  return <>
+    <DetailFact label="Prompt cache key" value={provider.prefix === "codex" || provider.supportPromptCacheKey === true ? "Enabled" : "Disabled"} dim />
+    <DetailFact label="Prompt cache options" value={provider.stripPromptCacheOptions ? "Removed" : "Forwarded"} />
+  </>
 }
 
 function DetailFact({ label, value, mono, dim, tone }: { label: string; value: string; mono?: boolean; dim?: boolean; tone?: "success" | "neutral" }) {
