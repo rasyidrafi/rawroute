@@ -91,6 +91,7 @@ export interface ModelAlias {
   name: string
   // gatewayModelId of the model this alias forwards to.
   targetModelId: string
+  transforms?: import("./request-transforms").Rule[]
   /** A cross-workspace model grant. Local aliases leave this unset. */
   sharedModelId?: string
   createdAt: string

@@ -328,7 +328,10 @@ test("discovered model configuration saves defaults without changing identity", 
   await expect(dialog.getByText("Model name", { exact: true })).toHaveCount(0)
   await dialog.getByRole("tab", { name: "Request defaults" }).click()
   await dialog.getByText("Additional payload",{exact:true}).click()
-  await dialog.getByLabel("Additional request defaults (JSON)").fill('{"temperature":0.4}')
+  await dialog.getByText("Request transforms", { exact: true }).click()
+  await expect(dialog.getByText(/subagent_/)).toBeVisible()
+  const defaults = { temperature: 0.4, $transforms: [{ op: "delete", path: "metadata.debug" }] }
+  await dialog.getByLabel("Additional request defaults (JSON)").fill(JSON.stringify(defaults))
   const request = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/api/admin/model-editor"))
   await dialog.getByRole("button", { name: "Save", exact: true }).click()
   const body = (await request).postDataJSON()
@@ -336,7 +339,7 @@ test("discovered model configuration saves defaults without changing identity", 
   await expect(dialog).toHaveCount(0)
   const detail = await (await page.request.get(`/api/admin/model-editor?${new URLSearchParams({ providerId: provider.id, modelId: body.modelId })}`, { headers })).json()
   expect(detail.model.source).toBe("discovered")
-  expect(detail.model.requestDefaults.payload).toEqual({ temperature: 0.4 })
+  expect(detail.model.requestDefaults.payload).toEqual(defaults)
 })
 
 test("automatic first-link pricing follows the selected reference, while edits stay local", async ({ page }) => {

@@ -12,6 +12,7 @@ export interface ResolvedGatewayModel {
   pricingGatewayModelId: string
   modelName: string
   aliasName?: string
+  aliasTransforms?: import("../../contracts/request-transforms").Rule[]
   providerModelId?: string
   providerId?: string
   providerName?: string
@@ -149,6 +150,7 @@ export async function resolveGatewayModel(model: string, sharedModelId?: string)
       return {
         ...resolved,
         aliasName: alias ? alias.name.trim() || alias.alias : undefined,
+        aliasTransforms: alias?.transforms,
         shared: {
           id: shared.share.id,
           ownerWorkspaceId: shared.owner.id,
@@ -173,5 +175,6 @@ export async function resolveGatewayModel(model: string, sharedModelId?: string)
   return {
     ...await resolveProvider(provider, target),
     aliasName: alias ? alias.name.trim() || alias.alias : undefined,
+    aliasTransforms: alias?.transforms,
   }
 }

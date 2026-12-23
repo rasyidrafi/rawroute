@@ -102,9 +102,9 @@ test("resolved defaults are isolated per fallback attempt and combo policy wins"
   await runInWorkspace(workspace, async () => {
     const first = await providerModel("Defaults first")
     const second = await providerModel("Defaults second")
-    await saveModelEditor(first.provider.id, first.model.id, {}, { requestDefaults: { payload: { temperature: 0.2, first_only: true }, reasoning: { mode: "override", effort: "high" } } })
+    await saveModelEditor(first.provider.id, first.model.id, {}, { requestDefaults: { payload: { temperature: 0.2, first_only: true, $transforms: [{ op: "set", path: "attempt_label", value: "first" }] }, reasoning: { mode: "override", effort: "high" } } })
     await saveModelEditor(second.provider.id, second.model.id, {}, { requestDefaults: { payload: { temperature: 0.8, second_only: true }, reasoning: { mode: "override", effort: "low" } } })
-    await upsertCombo({ combo: "defaults-combo", name: "Defaults", members: [{ modelId: first.modelId }, { modelId: second.modelId, reasoning: { mode: "provider-default" }, customPayload: { temperature: 0.4 } }] })
+    await upsertCombo({ combo: "defaults-combo", name: "Defaults", members: [{ modelId: first.modelId }, { modelId: second.modelId, reasoning: { mode: "provider-default" }, customPayload: { temperature: 0.4, $transforms: [{ op: "set", path: "attempt_label", value: "second" }] } }] })
   })
   const bodies: Record<string, unknown>[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -115,6 +115,8 @@ test("resolved defaults are isolated per fallback attempt and combo policy wins"
   expect(bodies).toHaveLength(2)
   expect(bodies[0]).toMatchObject({ temperature: 0.2, first_only: true, reasoning_effort: "high" })
   expect(bodies[1]).toMatchObject({ temperature: 0.4, second_only: true })
+  expect(bodies.map(body => body.attempt_label)).toEqual(["first", "second"])
+  for (const body of bodies) expect(body).not.toHaveProperty("$transforms")
   expect(bodies[1]!.first_only).toBeUndefined()
   expect(bodies[1]!.reasoning_effort).toBe("low")
 })
@@ -124,7 +126,7 @@ test("direct, alias, shared and member probe requests use saved owner defaults",
   const target = await runInWorkspace(owner, async () => {
     const model = await providerModel("Defaults owner provider")
     await saveModelEditor(model.provider.id, model.model.id, {}, { requestDefaults: { payload: { temperature: 0.3 } } })
-    await upsertAlias({ alias: "defaults-alias", name: "Defaults alias", targetModelId: model.modelId })
+    await upsertAlias({ alias: "defaults-alias", name: "Defaults alias", targetModelId: model.modelId, transforms: [{ op: "set", path: "alias_only", value: true }] })
     return model
   })
   const [share] = await runInWorkspace(owner, () => setModelShareTargets(target.model.id, [recipient.id]))
@@ -137,6 +139,7 @@ test("direct, alias, shared and member probe requests use saved owner defaults",
   expect((await runInWorkspace(recipient, () => request("shared-defaults"))).status).toBe(200)
   expect((await runInWorkspace(owner, () => testComboMemberPolicy({ modelId: target.modelId, customPayload: { top_p: 0.5 } }))).status).toBe("verified")
   expect(bodies.map(body => body.temperature)).toEqual([0.3, 0.3, 0.3, 0.3])
+  expect(bodies.map(body => body.alias_only)).toEqual([undefined, true, undefined, undefined])
   expect(bodies[3]!.top_p).toBe(0.5)
   expect((await runInWorkspace(owner,()=>testComboMemberPolicy({modelId:target.modelId,reasoning:{mode:"override",effort:"custom"},serviceTier:"flex",customPayload:{temperature:0.7}},true))).status).toBe("verified")
   expect(bodies[4]).toMatchObject({temperature:0.7,reasoning_effort:"custom",service_tier:"flex"})

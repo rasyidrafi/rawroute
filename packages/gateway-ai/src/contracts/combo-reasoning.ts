@@ -1,9 +1,13 @@
 import type { ComboMember, ModelCombo } from "./domain"
-import { sortedJsonValue } from "@zenmux/rosetta-ai/rawroute/policy"
+import { checkedPayload } from "./request-transforms"
+import { sortedJsonValue, normalizeComboCustomPayload as combo, normalizeModelDefaultPayload as defaults } from "@zenmux/rosetta-ai/rawroute/policy"
+
+export const normalizeComboCustomPayload = checkedPayload(combo)
+export const normalizeModelDefaultPayload = checkedPayload(defaults)
 
 export {
   applyComboMemberPolicy, applyReasoningOverride, cleanReasoningEffort, comboCustomPayloadMaxBytes,
-  comboCustomPayloadMaxDepth, normalizeComboCustomPayload, normalizeModelDefaultPayload,
+  comboCustomPayloadMaxDepth,
   protectedComboPayloadFields, standardReasoningEfforts, stripReasoningFields,
 } from "@zenmux/rosetta-ai/rawroute/policy"
 

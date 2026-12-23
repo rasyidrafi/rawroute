@@ -1,3 +1,4 @@
+import { normalizeComboCustomPayload } from "../contracts/combo-reasoning"
 import { isDeepStrictEqual } from "node:util"
 import { mapConcurrent } from "@rawroute/platform/server/concurrency"
 import { createHash, randomBytes } from "node:crypto"
@@ -492,6 +493,7 @@ function validateProviderApiKeyInput(input: ProviderApiKeyInput) {
 }
 
 function validateAliasInput(input: Partial<ModelAlias> & { originalId?: string }) {
+  if (input.transforms !== undefined) normalizeComboCustomPayload({ $transforms: input.transforms })
   if (!input.originalId && (typeof input.name !== "string" || !input.name.trim())) {
     throw new Error("Alias name is required.")
   }
@@ -1841,6 +1843,7 @@ async function sqliteUpsertAlias(input: Partial<ModelAlias> & { originalId?: str
       alias: normalizedAlias,
       name: input.name?.trim() || existing?.name || "",
       targetModelId: input.targetModelId?.trim() || existing?.targetModelId || "",
+      transforms: input.transforms ?? existing?.transforms,
       ...(input.sharedModelId !== undefined ? (input.sharedModelId.trim() ? { sharedModelId: input.sharedModelId.trim() } : {}) : existing?.sharedModelId ? { sharedModelId: existing.sharedModelId } : {}),
       createdAt: existing?.createdAt || new Date().toISOString(),
     }
@@ -2256,6 +2259,7 @@ function memoryUpsertAlias(input: Partial<ModelAlias> & { originalId?: string })
     alias: normalizedAlias,
     name: input.name?.trim() || existing?.name || "",
     targetModelId: input.targetModelId?.trim() || existing?.targetModelId || "",
+    transforms: input.transforms ?? existing?.transforms,
     ...(input.sharedModelId !== undefined ? (input.sharedModelId.trim() ? { sharedModelId: input.sharedModelId.trim() } : {}) : existing?.sharedModelId ? { sharedModelId: existing.sharedModelId } : {}),
     createdAt: existing?.createdAt || new Date().toISOString(),
   }

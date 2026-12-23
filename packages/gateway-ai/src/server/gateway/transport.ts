@@ -4,7 +4,8 @@ import {
   ProtocolConversionError, providerResponseReferenceIds, responseIds, serviceTierProfile, upstreamErrorDetails,
   type PreparedProviderRequest,
 } from "@zenmux/rosetta-ai/rawroute"
-export { prepareProviderRequest, ProtocolConversionError, type PreparedProviderRequest } from "@zenmux/rosetta-ai/rawroute"
+export { prepareProviderRequest } from "./request-transforms"
+export { ProtocolConversionError, type PreparedProviderRequest } from "@zenmux/rosetta-ai/rawroute"
 import { createHash } from "node:crypto"
 import { createOpenAIOAuthTransport, type OpenAIOAuthSession, type OpenAIOAuthTransport } from "@openai-oauth/core"
 import type { Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
