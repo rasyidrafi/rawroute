@@ -31,6 +31,19 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
 
   if (url.origin === "https://chatgpt.com") {
+    if (url.pathname === "/backend-api/codex/images/generations" && method === "POST") {
+      const headers = new Headers(init?.headers)
+      if (headers.get("authorization") !== "Bearer e2e-access-token" || headers.get("chatgpt-account-id") !== "acct-e2e-codex") {
+        return Response.json({ error: "unauthorized" }, { status: 401 })
+      }
+      const data = JSON.parse(String(init?.body))
+      if (data.model !== "gpt-image-2" || data.prompt !== "A blue circle" || data.size !== "1024x1024") {
+        return Response.json({ error: "bad image payload" }, { status: 400 })
+      }
+      const image = { b64_json: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRk8AAAAASUVORK5CYII=" }
+      if (data.stream === true) return new Response(`event: image_generation.completed\ndata: ${JSON.stringify({ type: "image_generation.completed", ...image })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+      return Response.json({ created: 1780000000, data: [image], size: data.size })
+    }
     if (url.pathname === "/backend-api/subscriptions") return Response.json({ is_active: true, is_delinquent: false, active_until: "2099-12-30T00:00:00Z" })
     if (url.pathname === "/backend-api/codex/models" && method === "GET") {
       return Response.json({ models: [{ slug: "gpt-5.4", display_name: "GPT 5.4", visibility: "list", supported_in_api: true }] })

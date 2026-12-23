@@ -25,6 +25,7 @@ const mocks = {
 mock.module("../../../packages/gateway-ai/src/server/auth", () => ({ authenticateProxyKey: mocks.authenticateProxyKey }))
 mock.module("../../../packages/gateway-ai/src/server/analytics", () => ({
   assertUnlimitedModelsAllowed: mocks.assertUnlimitedModelsAllowed,
+  assertUnmeteredGatewayRequestAllowed: mock(),
   BudgetDeniedError: class BudgetDeniedError extends Error {
     status = 429
     retryAfterSeconds: number

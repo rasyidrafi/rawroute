@@ -4,6 +4,7 @@ import type { aiPages } from "../contracts/pages"
 import { UsageLimitsView } from "./components/usage-limits-view"
 import { OverviewView } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
+import { ImagesView } from "./components/images-view"
 import { IntegrationsView } from "./components/integrations-view"
 import { IntegrationDetailView } from "./components/integrations/detail-view"
 import { ProviderApiKeyDetailView } from "./components/provider-api-key-detail-view"
@@ -34,6 +35,7 @@ export const aiViews = {
   provider: <ProviderPage />,
   providerApiKey: <ProviderApiKeyDetailView />,
   aliases: <AliasesView />,
+  images: <ImagesView />,
   integrations: <IntegrationsView />,
   integrationOpencode: <IntegrationDetailView integration="opencode" />,
   integrationCodex: <IntegrationDetailView integration="codex" />,

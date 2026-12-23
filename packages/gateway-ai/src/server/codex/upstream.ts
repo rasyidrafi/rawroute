@@ -5,6 +5,8 @@ import { refreshCodexCredentialSession } from "./login"
 
 const CODEX_API_ORIGIN = "https://chatgpt.com"
 const REQUEST_TIMEOUT_MS = 10_000
+export const CODEX_IMAGE_TIMEOUT_MS = 300_000
+const IMAGE_GENERATIONS_PATH = "/backend-api/codex/images/generations"
 
 type CodexFetch = typeof fetch
 
@@ -94,16 +96,18 @@ function codexUrl(value: string | URL) {
   return url
 }
 
-async function send(account: ProviderApiKey, url: URL, init: RequestInit, expectedVersion?: number, beforeDispatch?: () => void, expectedAccountId?: string, onDispatchHeaders?: (headers: Record<string, string>) => void) {
+async function send(account: ProviderApiKey, url: URL, init: RequestInit, expectedVersion?: number, beforeDispatch?: () => void, expectedAccountId?: string, onDispatchHeaders?: (headers: Record<string, string>) => void, timeoutMs = REQUEST_TIMEOUT_MS) {
+  init.signal?.throwIfAborted()
   const { account: current, secrets } = await currentSession(account, expectedVersion, expectedAccountId)
   if (expectedAccountId && current.accountId !== expectedAccountId) throw unavailable()
   const headers = new Headers(init.headers)
   headers.set("authorization", `Bearer ${secrets.accessToken}`)
   headers.set("accept", headers.get("accept") || "application/json")
   headers.set("chatgpt-account-id", current.accountId!)
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   try {
+    signal.throwIfAborted()
     beforeDispatch?.()
     onDispatchHeaders?.({ authorization: headers.get("authorization")!, "chatgpt-account-id": current.accountId! })
     return await (fetchOverride || globalThis.fetch)(url, { ...init, headers, signal, cache: "no-store" })
@@ -144,6 +148,15 @@ export async function fetchCodexAccount(
     throw new Error("Codex account changed during model discovery.")
   }
   return send(account, url, init, expectedVersion === undefined ? undefined : secrets.version, beforeDispatch, expectedAccountId, onDispatchHeaders)
+}
+
+/** Generate images with the selected account. Never replay this POST. */
+export function generateCodexImages(account: ProviderApiKey, payload: Record<string, unknown>, signal: AbortSignal) {
+  return send(account, codexUrl(IMAGE_GENERATIONS_PATH), {
+    method: "POST", redirect: "error", signal,
+    headers: { "content-type": "application/json", accept: payload.stream === true ? "text/event-stream" : "application/json", originator: "codex_cli_rs" },
+    body: JSON.stringify(payload),
+  }, undefined, undefined, account.accountId, undefined, CODEX_IMAGE_TIMEOUT_MS)
 }
 
 /** Refresh expired credentials before taking a discovery snapshot. */

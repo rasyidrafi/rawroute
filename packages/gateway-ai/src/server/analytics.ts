@@ -1361,6 +1361,15 @@ export async function assertUnlimitedModelsAllowed(modelIds: Array<string | unde
   if (modelIds.some((id) => id && excluded.has(id))) throw new BudgetModelExcludedError()
 }
 
+/** Capabilities without usage settlement must not spend against an active budget. */
+export async function assertUnmeteredGatewayRequestAllowed(apiKeyId: string, modelIds: Array<string | undefined>) {
+  const window = await getBudgetWindow()
+  await assertUnlimitedModelsAllowed(modelIds, window)
+  if (!window.bypassLimits && (await budgetConfig(apiKeyId))?.enabled) {
+    throw new BudgetPricingUnavailableError("Image generation is not available to API keys with an active budget.")
+  }
+}
+
 export async function getBudgetAdmission(
   apiKeyId: string,
   gatewayModelId: string,

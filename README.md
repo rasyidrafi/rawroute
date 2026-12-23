@@ -267,3 +267,12 @@ The workspace admin routes GET and PATCH /api/admin/oauth-providers/:accountId/v
 read options and save {"voice":"<id>"}. Ordinary gateway keys cannot write
 the account preference. Live accepts an optional startup audio.output.voice
 hint, but the provider may ignore it. Standard Realtime has its own voice list.
+
+### Image generation
+
+With a Codex account connected in the key's workspace, set the OpenAI client's
+base URL to `https://<rawroute-host>/v1` and authenticate with a RawRoute gateway
+key. `POST /v1/images/generations` accepts `gpt-image-2` (default) or
+`gpt-image-1.5`, with or without the `codex/` prefix. It returns `data[].b64_json`,
+or image events with `stream: true`. Image usage is not metered by RawRoute;
+keys with an active budget cannot generate images unless Unlimited Mode applies.

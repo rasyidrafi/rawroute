@@ -1,4 +1,4 @@
-import { AudioLinesIcon, GaugeIcon, LayoutGridIcon, ArrowLeftRightIcon, ChartNoAxesCombinedIcon, KeyRoundIcon, ListChecksIcon, RouteIcon, ServerIcon, ShieldCheckIcon, WalletCardsIcon, WrenchIcon } from "lucide-react"
+import { AudioLinesIcon, GaugeIcon, ImageIcon, LayoutGridIcon, ArrowLeftRightIcon, ChartNoAxesCombinedIcon, KeyRoundIcon, ListChecksIcon, RouteIcon, ServerIcon, ShieldCheckIcon, WalletCardsIcon, WrenchIcon } from "lucide-react"
 import type { DashboardApp } from "@rawroute/platform/web/navigation"
 import { navigationFor } from "@rawroute/ui/navigation"
 import { aiPages, aiPagePaths } from "../contracts/pages"
@@ -13,7 +13,7 @@ export const aiApp: DashboardApp = {
   href: aiPagePaths.overview,
   navigation: [
     { label: "Overview", items: [nav("overview", LayoutGridIcon), nav("overviewUsage", ChartNoAxesCombinedIcon), nav("requestLogs", ListChecksIcon)] },
-    { label: "Gateway", items: [nav("endpoint", KeyRoundIcon), nav("providers", ServerIcon), nav("codex", ShieldCheckIcon), nav("realtime", AudioLinesIcon), nav("aliases", ArrowLeftRightIcon), nav("integrations", WrenchIcon)] },
+    { label: "Gateway", items: [nav("endpoint", KeyRoundIcon), nav("providers", ServerIcon), nav("codex", ShieldCheckIcon), nav("realtime", AudioLinesIcon), nav("images", ImageIcon), nav("aliases", ArrowLeftRightIcon), nav("integrations", WrenchIcon)] },
     { label: "Analytics", items: [nav("budgets", WalletCardsIcon), nav("usageLimits", GaugeIcon)] },
   ],
 }

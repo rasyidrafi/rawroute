@@ -4,6 +4,7 @@ export async function GET() {
     endpoints: {
       voices: "GET /v1/audio/voices",
       speech: "POST /v1/audio/speech",
+      imageGenerations: "POST /v1/images/generations",
       transcriptions: "POST /v1/audio/transcriptions",
       liveTranscription: "WS /v1/realtime?intent=transcription",
       realtimeCalls: "POST /v1/realtime/calls",

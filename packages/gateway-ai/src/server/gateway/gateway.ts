@@ -1,4 +1,5 @@
 import { audioRequest } from "./audio"
+import { imageCatalog, imagesRequest } from "./images"
 import { realtimeHttp } from "./realtime-http"
 import {
   comboMemberRequest, confirmedLimitError, decodePayload, forwardedReasoningEffort, memberProbe,
@@ -110,9 +111,13 @@ async function canonicalModelsResponse() {
   scheduleCodexModelRefresh()
   const [models, providers, aliases, combos, sharedModels] = await Promise.all([listModels(), listProviders(), listAliases(), listCombos(), listSharedModelsForRecipient()])
   const provider = providers.find(p => p.prefix === "codex")
-  const rows = provider ? realtimeCatalog(provider, models, await listProviderApiKeys(provider.id)) : []
+  const accounts = provider ? await listProviderApiKeys(provider.id) : []
+  const rows = provider ? realtimeCatalog(provider, models, accounts) : []
+  const images = imageCatalog(providers, models, accounts)
   const data = catalogModels(providers, models, aliases, combos, sharedModels)
-    .filter(entry => !["openai-realtime", "openai-audio"].includes(entry.protocol) || rows.some(row => row.id === entry.id && row.status !== "unavailable"))
+    .filter(entry => !images.some(image => image.id === entry.id) &&
+      (!["openai-realtime", "openai-audio"].includes(entry.protocol) || rows.some(row => row.id === entry.id && row.status !== "unavailable")))
+  data.push(...images)
   return Response.json({ object: "list", data }, { headers: { "cache-control": "no-store" } })
 }
 
@@ -122,6 +127,9 @@ export async function proxyGatewayRequest(request: Request, path = new URL(reque
   if (!authenticated) {
     recordLog("gateway.authentication.rejected", { protocol: protocolForLogPath(path) }, { level: "warn" })
     return new Response(JSON.stringify({ error: { message: "Invalid gateway API key." } }), { status: 401, headers: { "content-type": "application/json" } })
+  }
+  if (path === "/v1/images/generations" || path === "/openai/v1/images/generations") {
+    return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => imagesRequest(request, authenticated.apiKey.id)))
   }
   return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => path.startsWith("/v1/audio/") ? audioRequest(request, path) : proxyGatewayRequestInWorkspace(request, path, authenticated.apiKey)))
     .then(normalizeRoutingFailure)
