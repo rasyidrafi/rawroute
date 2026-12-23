@@ -21,6 +21,7 @@ import { classifyUpstreamFailure, GatewayRetry } from "./retry"
 import { gatewayDrainSignal } from "./admission"
 import { upstreamFailure } from "../upstream-failure"
 import { recordLog } from "../logging"
+import { museToolNamespaces } from "./muse-tool-namespaces"
 
 const hopByHopHeaders = new Set([
   "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
@@ -582,12 +583,18 @@ function providerStreamBody(source: ReadableStream<Uint8Array>, prepared: Prepar
   return cancelablePassthrough(source, abort)
 }
 
-function providerJsonResponse(body: Uint8Array, response: Response, prepared: PreparedProviderRequest, protocol: Protocol, capture?: (payload: Record<string, unknown>) => void): GatewayUpstreamResponse {
+function providerJsonResponse(body: Uint8Array, response: Response, prepared: PreparedProviderRequest, protocol: Protocol, capture?: (payload: Record<string, unknown>) => void, namespaces?: ReturnType<typeof museToolNamespaces>): GatewayUpstreamResponse {
   const headers = providerResponseHeaders(response.headers)
   const init = { status: response.status, statusText: response.statusText, headers }
   const { payload, usage } = parseProviderResponse(body, serviceTierProfile(protocol))
   if (payload) capture?.(payload)
-  if (!prepared.converter) return { response: new Response(bodyView(body), init), usage }
+  if (!prepared.converter) {
+    if (payload && namespaces?.response(payload)) {
+      headers.delete("etag")
+      return { response: Response.json(payload, init), usage }
+    }
+    return { response: new Response(bodyView(body), init), usage }
+  }
   try {
     const result = convertResponseBody(payload, prepared.converter)
     headers.set("content-type", "application/json")
@@ -702,6 +709,9 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
   const upstream = resolved.upstream!
   if (!resolved.providerId) return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.") }
   const body = bodyView(prepared.body)
+  const namespaces = clientProtocol === "openai-responses" && upstream.protocol === clientProtocol
+    ? museToolNamespaces(prepared.payload)
+    : undefined
   const url = endpointUrl(upstream.baseUrl, upstream.protocol, new URL(request.url).search)
   const baseHeaders = upstreamHeaders(request, upstream.headers, undefined, upstream.authType, upstream.protocol)
   const continuation = responseReferencesForOrdinaryRequest(prepared.payload, clientProtocol, resolved, caller)
@@ -943,8 +953,9 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         const lifetimeBody = providerBodyLifetime(response.body, signal, abort, lease, observer)
         const [clientBody, accountingBody] = lifetimeBody.tee()
         const streamUsage = collectStreamUsage(accountingBody, serviceTierProfile(upstream.protocol), prepared.chatChoiceCount)
-        const outputBody = providerStreamBody(clientBody, prepared, clientProtocol, abort)
+        const outputBody = providerStreamBody(namespaces ? namespaces.stream(clientBody) : clientBody, prepared, clientProtocol, abort)
         const headers = providerResponseHeaders(response.headers)
+        if (namespaces) headers.delete("etag")
         if (prepared.converter) headers.set("content-type", "text/event-stream; charset=utf-8")
         return { response: new Response(outputBody, { status: response.status, statusText: response.statusText, headers }), streamUsage }
       } catch {
@@ -960,7 +971,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         if (responseCaptureEnabled) rememberProviderResponseValue(namespace!, {
           credentialId: credential?.id || null, ...(credential ? { keyFingerprint: credentialFingerprint(credential) } : {}),
         }, payload, true)
-      })
+      }, namespaces)
     } catch {
       abort.abort()
       return { response: ambiguousProviderFailure() }

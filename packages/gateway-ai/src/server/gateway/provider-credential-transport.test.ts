@@ -112,6 +112,130 @@ afterEach(async () => {
   _resetMemoryBackend()
 })
 
+describe("Muse Ember Responses tool namespaces", () => {
+  const namespace = "mcp__t3_code"
+  const functionTool = (name: string) => ({ type: "function", name, parameters: { type: "object", properties: {} } })
+  const bash = functionTool("bash")
+  const requestSecret = functionTool("request_secret")
+  const removed = functionTool("subagent_spawn")
+  const tools = [
+    { type: "namespace", name: "muse", tools: [bash, removed] },
+    { type: "namespace", name: namespace, tools: [requestSecret] },
+  ]
+  const call = (name: string, id = "1") => ({ type: "function_call", id: `item-${id}`, call_id: `call-${id}`, name, arguments: "{}" })
+  const model = (): ResolvedGatewayModel => ({
+    ...resolved, upstreamModel: "muse-ember-1-1",
+    requestDefaults: { payload: { $transforms: [
+      { op: "filter", path: "tools", where: { type: "namespace", name: "muse" }, field: "tools", remove: { name: { startsWith: "subagent_" } } },
+    ] } },
+  })
+
+  test("passes tool declarations through the existing filter and restores only bare MCP calls in JSON", async () => {
+    const output = [call("request_secret"), { ...call("bash", "2"), namespace: "muse" }, call("subagent_spawn", "3")]
+    const bodies: Record<string, unknown>[] = []
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      expect(new URL(url).pathname).toBe("/v1/responses")
+      bodies.push(JSON.parse(String(init.body)))
+      return Response.json({ id: "synthetic-muse-json", output, usage: { input_tokens: 3, output_tokens: 2 } })
+    }) as unknown as typeof fetch
+    const payload = { model: "alias", input: "Synthetic request", tools }
+    const result = await invoke(payload, {}, caller, model())
+    const restored = { ...output[0], namespace }
+    expect(await result.response.json()).toEqual({
+      id: "synthetic-muse-json", output: [restored, ...output.slice(1)], usage: { input_tokens: 3, output_tokens: 2 },
+    })
+    expect(bodies[0]?.tools).toEqual([{ ...tools[0], tools: [bash] }, tools[1]])
+    const input = [restored, { type: "function_call_output", call_id: "call-1", output: "synthetic only" }]
+    await invoke({ ...payload, input }, {}, caller, model())
+    expect(bodies[1]?.input).toEqual(input)
+  })
+
+  test("repairs streamed item and completion events without changing IDs, arguments, or non-call frames", async () => {
+    const item = call("request_secret")
+    const native = { ...call("bash", "2"), namespace: "muse" }
+    const events = [
+      { type: "response.output_item.added", item: { ...item, arguments: "" } },
+      { type: "response.function_call_arguments.delta", item_id: item.id, delta: item.arguments },
+      { type: "response.function_call_arguments.done", item_id: item.id, name: item.name, arguments: item.arguments },
+      { type: "response.output_item.done", item },
+      { type: "response.output_item.done", item: native },
+      { type: "response.completed", response: { id: "synthetic-muse-sse", output: [item, native], usage: { input_tokens: 3, output_tokens: 2 } } },
+    ].map((event, sequence_number) => ({ ...event, sequence_number }))
+    const frames = events.map((event, i) => {
+      const data = JSON.stringify(event)
+      const lines = i === 0 ? `data: {\r\ndata: ${data.slice(1)}` : `data: ${data}`
+      return `event: ${event.type}\r\nid: ${i}\r\n${lines}\r\n\r\n`
+    })
+    const comment = ": keepalive – synthetic\r\nretry: 1000\r\n\r\n"
+    const bytes = encoder.encode(comment + frames.join("") + "data: [DONE]\r\n\r\n")
+    globalThis.fetch = (async () => new Response(new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += 13) controller.enqueue(bytes.slice(i, i + 13))
+        controller.close()
+      },
+    }), { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch
+    const result = await invoke({ model: "alias", input: "Synthetic request", tools, stream: true }, {}, caller, model())
+    const text = await result.response.text()
+    expect(text.startsWith(comment + "event: response.output_item.added\r\nid: 0\r\n")).toBe(true)
+    expect(text).toContain(frames[1]!)
+    expect(text).toContain(frames[4]!)
+    expect(text.endsWith("data: [DONE]\r\n\r\n")).toBe(true)
+    const parsed = [...text.matchAll(/^data: (\{.*\})\r?$/gm)].map(match => JSON.parse(match[1]!))
+    expect(parsed).toEqual([
+      { ...events[0], item: { ...item, arguments: "", namespace } },
+      events[1], { ...events[2], namespace }, { ...events[3], item: { ...item, namespace } }, events[4],
+      { ...events[5], response: { ...events[5]!.response, output: [{ ...item, namespace }, native] } },
+    ])
+    expect(await result.streamUsage).toMatchObject({ usage: { input: 3, output: 2 } })
+  })
+
+  test("canceling a rewritten stream aborts the upstream request", async () => {
+    let upstreamSignal: AbortSignal | null | undefined
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      upstreamSignal = init.signal
+      return new Response(new ReadableStream({
+        start(controller) {
+          const event = { type: "response.output_item.added", item: call("request_secret") }
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+        },
+      }), { headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    const result = await invoke({ model: "alias", input: "Synthetic request", tools, stream: true }, {}, caller, model())
+    const reader = result.response.body!.getReader()
+    const { value } = await reader.read()
+    expect(new TextDecoder().decode(value)).toContain(`"namespace":"${namespace}"`)
+    await reader.cancel("test cancellation")
+    expect(upstreamSignal?.aborted).toBe(true)
+    expect(await result.streamUsage).toMatchObject({ completedNormally: false })
+  })
+
+  test("does not guess across collisions, restrictions, filtering, or other models", async () => {
+    const item = call("request_secret")
+    const output = [item, { ...item, namespace: "already_present" }]
+    globalThis.fetch = (async () => Response.json({ output, tools })) as unknown as typeof fetch
+    const payload = { model: "alias", input: "Synthetic request", tools }
+    const filtered = { ...model(), customPayload: { $transforms: [
+      { op: "filter", path: "tools", where: { type: "namespace", name: namespace }, field: "tools", remove: { name: "request_secret" } },
+    ] } }
+    const cases = [
+      [payload, resolved],
+      [payload, filtered],
+      [{ ...payload, tool_choice: "none" }, model()],
+      [{ ...payload, tool_choice: { type: "allowed_tools", mode: "auto", tools: [bash] } }, model()],
+      [{ ...payload, tools: [...tools, requestSecret] }, model()],
+      [{ ...payload, tools: [...tools, { ...tools[0], name: "mcp__other_server", tools: [requestSecret] }] }, model()],
+      [{ ...payload, tools: [{ ...tools[0], tools: [bash, requestSecret] }, tools[1]] }, model()],
+      [{ ...payload, tools: [] }, model()],
+    ] as const
+    for (const [input, target] of cases) {
+      const { response } = await invoke(input, {}, caller, target)
+      expect(await response.json()).toEqual({ output, tools })
+    }
+    const { response } = await invoke(payload, {}, caller, { ...model(), upstreamModel: "muse-ember-1.1" })
+    expect(await response.json()).toEqual({ output: [{ ...item, namespace }, output[1]], tools })
+  })
+})
+
 describe("ordinary provider credential transport", () => {
   test("outbound cross-protocol defaults respect dropped client values and mapped fields", async () => {
     const bodies: Record<string, unknown>[] = []
