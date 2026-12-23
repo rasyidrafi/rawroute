@@ -10,6 +10,7 @@ export const aiPages = {
   provider: { path: "/dashboard/ai/providers/:providerId", skeleton: "provider-detail", title: "Provider", scope: "workspace", owner: "ai", app: "ai-gateway" },
   providerApiKey: { path: "/dashboard/ai/providers/:providerId/api-keys/:apiKeyId", skeleton: "provider-key-detail", title: "API key account", scope: "workspace", owner: "ai", app: "ai-gateway" },
   codex: { path: "/dashboard/ai/codex-providers", skeleton: "codex-detail", title: "Codex Providers", scope: "workspace", owner: "ai", app: "ai-gateway" },
+  imagesGuide: { path: "/dashboard/ai/images/api-guide", skeleton: "images-guide", title: "Images API Guide", scope: "workspace", owner: "ai", app: "ai-gateway" },
   images: { path: "/dashboard/ai/images", skeleton: "images", title: "Images", scope: "workspace", owner: "ai", app: "ai-gateway" },
   aliases: { path: "/dashboard/ai/routing", skeleton: "aliases", title: "Alias & Combos", scope: "workspace", owner: "ai", app: "ai-gateway" },
   integrations: { path: "/dashboard/ai/integrations", skeleton: "integrations", title: "Integrations", scope: "workspace", owner: "ai", app: "ai-gateway" },

@@ -4,7 +4,7 @@ import { HistoryCard } from "./components/provider-repricing-history"
 import { CombosTableSkeleton } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
-import { ImagesView } from "./components/images-view"
+import { ImagesSkeleton } from "./components/images-view"
 import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
 import { Button } from "@rawroute/ui/button"
 import { Input } from "@rawroute/ui/input"
@@ -24,14 +24,14 @@ export const aiSkeletons = Object.fromEntries(Object.entries(aiPages).map(([id, 
 
 export function AiContentSkeleton({ variant }: { variant: DashboardSkeletonVariant }) {
   if (variant === "overview") return <OverviewSkeleton />
-  if (variant === "images") return <ImagesView />
+  if (variant === "images" || variant === "images-guide") return <ImagesSkeleton guide={variant === "images-guide"} />
   if (variant === "integrations") return <IntegrationsView />
   if (variant === "integration-opencode") return <IntegrationDetailView integration="opencode" />
   if (variant === "integration-codex") return <IntegrationDetailView integration="codex" />
   return <StandardDashboardSkeleton variant={variant} />
 }
 
-function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkeletonVariant, "overview" | "images" | "integrations" | "integration-opencode" | "integration-codex"> }) {
+function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkeletonVariant, "overview" | "images" | "images-guide" | "integrations" | "integration-opencode" | "integration-codex"> }) {
   if (variant === "request-logs") return <RequestLogsView />
   if (variant === "usage-limits") return <UsageLimitsContent />
   if (variant === "usage") return <UsageSkeleton />

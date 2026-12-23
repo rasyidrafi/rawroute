@@ -36,6 +36,7 @@ export const aiViews = {
   providerApiKey: <ProviderApiKeyDetailView />,
   aliases: <AliasesView />,
   images: <ImagesView />,
+  imagesGuide: <ImagesView guide />,
   integrations: <IntegrationsView />,
   integrationOpencode: <IntegrationDetailView integration="opencode" />,
   integrationCodex: <IntegrationDetailView integration="codex" />,
