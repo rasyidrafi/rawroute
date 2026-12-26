@@ -28,6 +28,7 @@ import { GatewayModelResolutionError, resolveGatewayModel } from "./model-resolu
 import type { ResolvedGatewayModel } from "./model-resolution"
 import { collectStreamUsage } from "./stream-usage"
 import { sessionPromptCacheScope } from "./prompt-cache"
+import { responseRouteScope, responseState, responseStateMissing, type ContinuationState } from "./response-state"
 import { gatewayMemberTargetKeys, prepareProviderRequest, ProtocolConversionError, proxyToProvider, responseHeaders } from "./transport"
 import { requestServiceTier, serviceTierProfile } from "../../contracts/service-tier"
 import { classifyUpstreamFailure, GatewayRetry, type GatewayRetryOptions } from "./retry"
@@ -213,7 +214,11 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
   const parsedBody = { body: rawBody, payload }
   const requestedModel = typeof payload?.model === "string" ? payload.model.trim() : ""
   const protocol = protocolForPath(path)!
-  const attempt: RequestAttempt = { requestId: crypto.randomUUID(), requestedModel: typeof payload?.model === "string" ? payload.model : undefined, requestedServiceTier: requestServiceTier(payload || {}, serviceTierProfile(protocol)), attemptIndex: 0, last: true }
+  const state = protocol === "openai-responses" && payload
+    ? responseState.resolve(payload, { workspaceId: currentWorkspaceId(), keyId: apiKey.id, model: requestedModel })
+    : undefined
+  if (state instanceof Response) return state
+  const attempt: RequestAttempt = { state, requestId: crypto.randomUUID(), requestedModel: typeof payload?.model === "string" ? payload.model : undefined, requestedServiceTier: requestServiceTier(payload || {}, serviceTierProfile(protocol)), attemptIndex: 0, last: true }
   const retry = new GatewayRetry(retryOptionsForTests)
   const retrySignal = AbortSignal.any([request.signal, gatewayDrainSignal()])
   if (!requestedModel) return proxyGatewaySingleRequest(request, path, apiKey, parsedBody, attempt, retry)
@@ -279,6 +284,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
   let lastAttempt: RequestAttempt | undefined
   const members = comboMembers(combo)
   let attemptIndex = 0
+  let continuationRouteFound = false
   let probeKey: string | undefined
   do {
   const roundDispatches = retry.count
@@ -291,6 +297,10 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
     if (gatewayDrainSignal().aborted) break
     const resolved = await resolveGatewayModel(memberModelId, member.sharedModelId).catch(() => undefined)
     if (member.sharedModelId && !resolved) continue
+    if (state?.entry) {
+      if (!resolved || state.entry.route !== responseRouteScope(resolved, JSON.stringify([combo.id, memberIndex]))) continue
+      continuationRouteFound = true
+    }
     let memberParsedBody: InferenceBody
     let reasoningEffort: string | undefined
     let reasoningPolicy: boolean | undefined
@@ -309,7 +319,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       continue
     }
     const dispatchesBefore = retry.count
-    const memberAttempt: RequestAttempt = { ...attempt, attemptIndex, last: false, probeKey }
+    const memberAttempt: RequestAttempt = { ...attempt, attemptIndex, last: false, probeKey, responseStateMember: JSON.stringify([combo.id, memberIndex]) }
     probeKey = undefined
     let response: Response
     try { response = await normalizeRoutingFailure(await proxyGatewaySingleRequest(request, path, apiKey, memberParsedBody, memberAttempt, retry, resolved ? { ...resolved, reasoningEffort, reasoningPolicy, serviceTierOverride, customPayload } : undefined, requestedModel)) }
@@ -364,11 +374,12 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
   if (retry.round > 0 && retry.count === roundDispatches) retry.retireUnadmittedReady(ready)
   } while (!gatewayDrainSignal().aborted && await retry.nextRound(retrySignal).catch(async (error: unknown) => { if (request.signal.aborted) { if (lastAttempt) await flushAttempt(lastAttempt, true); throw error }; return false }))
   if (lastAttempt) await flushAttempt(lastAttempt, true)
+  if (state?.entry && !continuationRouteFound && !gatewayDrainSignal().aborted) return responseStateMissing()
   if (!gatewayDrainSignal().aborted) recordLog("gateway.retry.stopped", { reason: retry.stopReason() })
   return responseWithoutComboHeaders(lastResponse || new Response(JSON.stringify({ error: { message: "No combo models are available." } }), { status: 503, headers: { "content-type": "application/json" } }), true)
 }
 
-type RequestAttempt = { routeName?: string; requestId: string; requestedModel?: string; requestedServiceTier?: string; attemptIndex: number; last: boolean; pending?: GatewayUsageRecordingInput; probe?: { key: string; memberKeys: string[]; isAdmissible?: () => boolean }; probeKey?: string; resumeMember?: boolean }
+type RequestAttempt = { state?: ContinuationState; responseStateMember?: string; routeName?: string; requestId: string; requestedModel?: string; requestedServiceTier?: string; attemptIndex: number; last: boolean; pending?: GatewayUsageRecordingInput; probe?: { key: string; memberKeys: string[]; isAdmissible?: () => boolean }; probeKey?: string; resumeMember?: boolean }
 
 async function flushAttempt(attempt: RequestAttempt, final: boolean) {
   if (!attempt.pending) return
@@ -390,6 +401,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
   try {
     resolvedModel = preResolved || await resolveGatewayModel(estimate.model)
   } catch (error) {
+    if (attempt.state?.entry && error instanceof GatewayModelResolutionError && error.code === "model_not_found") return responseStateMissing()
     const resolution = error instanceof GatewayModelResolutionError
       ? error
       : new GatewayModelResolutionError("Model resolver is unavailable.", 503, "model_resolver_unavailable")
@@ -413,13 +425,24 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
   let deferredRelease = false
   try {
     const payload = parsed
+    const state = attempt.state && responseState.prepare(attempt.state, responseRouteScope(resolvedModel, attempt.responseStateMember), payload, resolvedModel.upstreamProtocol === "openai-chat")
+    if (state instanceof Response) return state
+    const preparedBody = state ? new TextEncoder().encode(JSON.stringify(state.upstream)) : body
     const tierProfile = serviceTierProfile(resolvedModel.upstreamProtocol)
     const sessionKey = resolvedModel.promptCacheKey ? sessionPromptCacheScope(request.headers, currentWorkspaceId(), apiKey.id) : undefined
     let preparedProviderRequest
-    try { preparedProviderRequest = prepareProviderRequest(body, resolvedModel, protocol, sessionKey) }
+    try { preparedProviderRequest = prepareProviderRequest(preparedBody, resolvedModel, protocol, sessionKey) }
     catch (error) {
       if (error instanceof ProtocolConversionError) return Response.json({ error: { message: error.message, code: "unsupported_protocol_conversion" } }, { status: 400 })
       throw error
+    }
+    if (state) {
+      // The Responses storage flag belongs to RawRoute, even if a route supplies custom defaults.
+      state.finalize?.(preparedProviderRequest.payload)
+      if (resolvedModel.upstreamProtocol === "openai-responses" || resolvedModel.upstreamProtocol === "openai-chat") preparedProviderRequest.payload.store = false
+      else delete preparedProviderRequest.payload.store
+      delete preparedProviderRequest.payload.previous_response_id
+      preparedProviderRequest.body = new TextEncoder().encode(JSON.stringify(preparedProviderRequest.payload))
     }
     const budgetPayload = preparedProviderRequest.payload
     let budgetState: Awaited<ReturnType<typeof getBudgetRequestState>>
@@ -545,7 +568,10 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       return new Response(JSON.stringify({ error: { message: "Upstream request failed." } }), { status: 502, headers: { "content-type": "application/json", "x-rawroute-combo-terminal": "1" } })
     }
     if (response.ok && response.body && response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) {
-      const trackedResponse = new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders(response.headers) })
+      const headers = responseHeaders(response.headers)
+      if (state) headers.set("cache-control", "no-store")
+      if (state?.output) headers.delete("etag")
+      const trackedResponse = new Response(state?.output ? state.output.stream(response.body) : response.body, { status: response.status, statusText: response.statusText, headers })
       deferredRelease = true
       void trackBackgroundTask((async () => {
         try {
@@ -586,7 +612,11 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       attempt.probe = undefined
       attempt.resumeMember = true
     }
-    return new Response(responseBody, { status: response.status, statusText: response.statusText, headers: responseHeaders(response.headers) })
+    const headers = responseHeaders(response.headers)
+    const storedResponse = response.ok && state?.output && headers.get("content-type")?.toLowerCase().includes("json") ? state.output.json(responseBody) : responseBody
+    if (state) headers.set("cache-control", "no-store")
+    if (storedResponse !== responseBody) headers.delete("etag")
+    return new Response(storedResponse, { status: response.status, statusText: response.statusText, headers })
   } finally { if (!deferredRelease) releaseExecution?.() }
 }
 
