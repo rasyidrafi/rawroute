@@ -30,3 +30,12 @@ test("full coordination capacity rejects work instead of evicting owners", async
   await expect(localCacheSetIfAbsent("overflow", "other", 60_000)).rejects.toThrow("capacity exceeded")
   expect(await localCacheGet("lock:0")).toBe("owner")
 })
+
+test("a shorter lease added last frees capacity for a different key", async () => {
+  for (let index = 0; index < 4095; index++) await localCacheSetIfAbsent(`lock:${index}`, "owner", 60_000)
+  expect(await localCacheSetIfAbsent("short", "owner", 1)).toBe(true)
+  await Bun.sleep(5)
+  expect(await localCacheSetIfAbsent("replacement", "other", 60_000)).toBe(true)
+  await expect(localCacheSetIfAbsent("overflow", "other", 60_000)).rejects.toThrow("capacity exceeded")
+  expect(await localCacheGet("lock:0")).toBe("owner")
+})

@@ -1,7 +1,7 @@
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
 
 import { listModels, listProviderModels, memoryModelConfiguration, memoryModelExists, modelExistsInTransaction, modelInTransaction } from "./store"
-import type { ModelOwnedPricingVersion, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
+import type { Model, ModelOwnedPricingVersion, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
 import { normalizeServiceTier } from "../contracts/service-tier"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
@@ -197,8 +197,42 @@ function validateTiers(tiers: PricingContextTier[]) {
   return [...tiers].sort((a, b) => a.thresholdTokens - b.thresholdTokens)
 }
 
-async function listPricingModels() {
-  return listModels()
+// SQLite reuses the list only for the lifetime of its routing-cache snapshot.
+// Key by that snapshot so a rename, deletion, refresh or workspace switch can
+// never reuse an index from another list. Memory returns a fresh list per read.
+const pricingModelIndexes = new WeakMap<Model[], { ids: Set<string>; gatewayIds: Map<string, string> }>()
+
+async function pricingModelId(gatewayModelId: string, providerModelId?: string) {
+  const memory = isMemory()
+  if (memory && providerModelId) return memoryModelExists(providerModelId) ? providerModelId : undefined
+  const models = await listModels()
+  if (memory) {
+    const exact = models.find(model => model.gatewayModelId === gatewayModelId)
+    if (exact) return exact.id
+  } else {
+    let index = pricingModelIndexes.get(models)
+    if (!index) {
+      index = { ids: new Set(), gatewayIds: new Map() }
+      for (const model of models) {
+        index.ids.add(model.id)
+        if (!index.gatewayIds.has(model.gatewayModelId)) index.gatewayIds.set(model.gatewayModelId, model.id)
+      }
+      pricingModelIndexes.set(models, index)
+    }
+    if (providerModelId) return index.ids.has(providerModelId) ? providerModelId : undefined
+    const exact = index.gatewayIds.get(gatewayModelId)
+    if (exact !== undefined) return exact
+  }
+
+  // An unqualified name is safe only when exactly one model matches.
+  const suffix = `/${gatewayModelId}`
+  let match: Model | undefined
+  for (const model of models) {
+    if (model.upstreamModel !== gatewayModelId && !model.gatewayModelId.endsWith(suffix)) continue
+    if (match) return undefined
+    match = model
+  }
+  return match?.id
 }
 
 export async function listModelPricingVersions(modelId: string) {
@@ -279,7 +313,13 @@ function sameModelSchedule(left: ModelOwnedPricingVersion, right: ModelOwnedPric
 }
 
 function latestModelSchedule(versions: ModelOwnedPricingVersion[]) {
-  return versions.filter(version => Date.parse(version.effectiveAt) <= Date.now()).sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || b.version - a.version)[0]
+  const now = Date.now()
+  let latest: ModelOwnedPricingVersion | undefined
+  for (const version of versions) {
+    if (!(Date.parse(version.effectiveAt) <= now)) continue
+    if (!latest || (version.effectiveAt.localeCompare(latest.effectiveAt) || version.version - latest.version) > 0) latest = version
+  }
+  return latest
 }
 
 export function activeMemoryModelPricingId(modelId: string) {
@@ -350,7 +390,7 @@ export function modelPricingCommitted() { invalidatePricingCatalog() }
 
 export async function saveModelPricingVersion(input: ModelPricingInput) {
   if (isMemory()) {
-    if (!(await listPricingModels()).some(model => model.id === input.modelId)) throw new Error("Model not found.")
+    if (!memoryModelExists(input.modelId)) throw new Error("Model not found.")
     // No await between allocation and insertion in the memory backend.
     const versions = [...workspaceState().modelVersions.values()].filter(version => version.modelId === input.modelId)
     const version = createModelPricingVersion(input, versions)
@@ -391,13 +431,9 @@ export function modelRatesAt(version: ModelOwnedPricingVersion | undefined, at =
 }
 
 export async function getModelOwnedPricingAt(model: { gatewayModelId: string; providerModelId?: string }, at = new Date()) {
-  const models = await listPricingModels()
-  const exact = model.providerModelId ? models.find(candidate => candidate.id === model.providerModelId) : models.find(candidate => candidate.gatewayModelId === model.gatewayModelId)
-  if (model.providerModelId && !exact) return undefined
-  const matches = exact ? [] : models.filter(candidate => candidate.upstreamModel === model.gatewayModelId || candidate.gatewayModelId.endsWith(`/${model.gatewayModelId}`))
-  const target = exact || (matches.length === 1 ? matches[0] : undefined)
-  if (!target) return undefined
-  const versions = (await loadModelSchedules()).get(target.id) || []
+  const id = await pricingModelId(model.gatewayModelId, model.providerModelId)
+  if (id === undefined) return undefined
+  const versions = (await loadModelSchedules()).get(id) || []
   return modelRatesAt(activePricingVersion(versions, at), at)
 }
 

@@ -1626,7 +1626,17 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
     dates.set(key, value)
     return value
   }
-  const wholeBuckets = new Map<string, boolean>()
+  // Compute presentation boundaries once per bucket, not on every sort comparison.
+  const presentationBuckets = new Map<string, { start: string; whole: boolean; rows: UsageBucket[] }>()
+  for (const row of usage.rows) {
+    const start = chartBucket(row.bucketStart, presentation)
+    let group = presentationBuckets.get(start)
+    if (!group) {
+      group = { start, whole: start >= from && chartEnd(start, presentation) <= toExclusive, rows: [] }
+      presentationBuckets.set(start, group)
+    }
+    group.rows.push(row)
+  }
   const dimensions = new Map<string, string>()
   const dimensionOrder = (row: UsageBucket) => {
     const key = `${row.gatewayKeyId}:${row.gatewayModelId}`
@@ -1634,15 +1644,11 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
     if (!value) { value = hash(key); dimensions.set(key, value) }
     return value
   }
-  const whole = (row: UsageBucket) => {
-    const start = chartBucket(row.bucketStart, presentation)
-    const cached = wholeBuckets.get(start)
-    if (cached !== undefined) return cached
-    const value = start >= from && chartEnd(start, presentation) <= toExclusive
-    wholeBuckets.set(start, value)
-    return value
-  }
-  const rows = [...usage.rows].sort((a,b) => Number(whole(b)) - Number(whole(a)) || chartBucket(a.bucketStart,presentation).localeCompare(chartBucket(b.bucketStart,presentation)) || dimensionOrder(a).localeCompare(dimensionOrder(b)))
+  const groups = [...presentationBuckets.values()].sort((a,b) => Number(b.whole) - Number(a.whole) || a.start.localeCompare(b.start))
+  const rows = groups.flatMap(group => group.rows.length === 1 ? group.rows : group.rows
+    .map(row => ({ row, order: dimensionOrder(row) }))
+    .sort((a,b) => a.order.localeCompare(b.order))
+    .map(item => item.row))
   let lastEventAt: string | null = null
   for (const row of rows) {
     const tokens = exactRange ? row.inputTokens + row.outputTokens : row.totalTokens

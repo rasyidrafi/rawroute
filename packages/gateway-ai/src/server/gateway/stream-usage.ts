@@ -10,37 +10,40 @@ export async function collectStreamUsage(body: ReadableStream<Uint8Array>, profi
   let firstByteAt: number | undefined
   const readTimeoutMs = 300_000
   let deadline = Date.now() + readTimeoutMs
-  const readWithTimeout = async () => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const remaining = Math.max(0, deadline - Date.now())
-    if (!remaining) throw new Error("Timed out while collecting streamed usage.")
-    try {
-      return await Promise.race([
-        reader.read(),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Timed out while collecting streamed usage.")), remaining) }),
-      ])
-    } finally {
-      if (timer) clearTimeout(timer)
-    }
+  const fail = () => {
+    readFailed = true
+    // Cancel resolves the pending read, but its own promise can wait for the
+    // client branch of the tee. Never block accounting on that branch.
+    void reader.cancel().catch(() => undefined)
   }
+  // Move the deadline on activity instead of racing a new timer per SSE chunk.
+  const checkIdle = () => {
+    const remaining = deadline - Date.now()
+    if (remaining > 0) timer = setTimeout(checkIdle, remaining)
+    else fail()
+  }
+  let timer = setTimeout(checkIdle, readTimeoutMs)
   try {
     while (true) {
-      const next = await readWithTimeout()
-      if (next.done) {
+      // A continuously ready queue (including empty chunks) can starve timers.
+      if (Date.now() >= deadline) {
+        fail()
         break
       }
+      const next = await reader.read()
+      if (next.done) break
       if (!next.value.byteLength) continue
-      deadline = Date.now() + readTimeoutMs
-      firstByteAt ??= Date.now()
+      const now = Date.now()
+      deadline = now + readTimeoutMs
+      firstByteAt ??= now
       decoder.write(next.value)
     }
   } catch {
     // Preserve any usage observed before an upstream disconnect/timeout. The
     // caller will settle the remaining amount conservatively when needed.
-    readFailed = true
-    // A tee branch's cancellation waits for its sibling, which may still be
-    // streaming to the client. Do not hold settlement open for that branch.
-    void reader.cancel().catch(() => undefined)
+    fail()
+  } finally {
+    clearTimeout(timer)
   }
   decoder.finish()
   return { ...stream.result(readFailed), firstByteAt }

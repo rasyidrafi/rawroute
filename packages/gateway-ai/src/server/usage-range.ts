@@ -89,7 +89,8 @@ function finish(selected: Selected[], histories: UsageBucket[], unavailable: Set
     }
     if (row.successfulCostMicros > row.costMicros) throw new Error("Canonical financial measure is unavailable")
   }
-  const byBucket = new Map(selected.map(item => [usageBucketKey(item.row), item]))
+  const byBucket = new Map<string, Selected>()
+  if (histories.length) for (const item of selected) byBucket.set(usageBucketKey(item.row), item)
   // Strip the manifest's contribution from selected materializations, then add its
   // actual native interval exactly once. No legacy JSON or overlap heuristic is read.
   for (const source of histories) {
@@ -161,13 +162,14 @@ export function readSqliteUsageRange(db: Database, workspaceId: string, collecti
         GROUP BY gatewayKeyId, gatewayModelId`).all(workspaceId, bounds.bucketStart, bounds.bucketEnd, collection, segment.from, segment.to, ...(keyId ? [keyId] : []))
       rawRows += rows.reduce((sum, row) => sum + row.requests, 0)
     } else {
+      // The primary key already guarantees one materialization per time/key/model.
       rows = db.query<UsageBucket, string[]>(`SELECT workspaceId, granularity, bucketStart, bucketEnd, gatewayKeyId, gatewayModelId, provenance,
-        ${usageMeasures.map(key => `SUM(${key}) AS ${key}`).join(",")}, MAX(latestEventAt) AS latestEventAt, MAX(latestSuccessAt) AS latestSuccessAt
+        ${usageMeasures.join(",")}, latestEventAt, latestSuccessAt
         FROM usage_buckets WHERE workspaceId = ? AND granularity = ? AND bucketStart >= ? AND bucketStart < ? AND bucketEnd <= ? ${keyId ? "AND gatewayKeyId = ?" : ""}
-        GROUP BY bucketStart, bucketEnd, gatewayKeyId, gatewayModelId`).all(workspaceId, segment.granularity, segment.from, segment.to, segment.to, ...(keyId ? [keyId] : []))
+        ORDER BY bucketStart, gatewayKeyId, gatewayModelId`).all(workspaceId, segment.granularity, segment.from, segment.to, segment.to, ...(keyId ? [keyId] : []))
       bucketRows += rows.length
     }
-    selected.push(...rows.map(row => ({ row, segment })))
+    for (const row of rows) selected.push({ row, segment })
   }
   const histories = db.query<UsageBucket, string[]>(`SELECT workspaceId, granularity, bucketStart, bucketEnd, gatewayKeyId, gatewayModelId, 'historical' AS provenance,
     ${usageMeasures.map(key => `json_extract(measuresJson,'$.${key}') AS ${key}`).join(",")}, json_extract(measuresJson,'$.latestEventAt') AS latestEventAt, json_extract(measuresJson,'$.latestSuccessAt') AS latestSuccessAt
@@ -189,9 +191,11 @@ export function readMemoryUsageRange(workspaceId: string, buckets: ReadonlyMap<s
   let bucketRows = 0
   for (const segment of usageRangeSegments(from, to, hourly)) {
     if (segment.granularity !== "raw") {
-      const rows = [...buckets.values()].filter(row => (!keyId || row.gatewayKeyId === keyId) && row.granularity === segment.granularity && row.bucketStart >= segment.from && row.bucketStart < segment.to && row.bucketEnd <= segment.to)
-      selected.push(...rows.map(row => ({ row: { ...row }, segment })))
-      bucketRows += rows.length
+      for (const row of buckets.values()) {
+        if ((keyId && row.gatewayKeyId !== keyId) || row.granularity !== segment.granularity || row.bucketStart < segment.from || row.bucketStart >= segment.to || row.bucketEnd > segment.to) continue
+        selected.push({ row: { ...row }, segment })
+        bucketRows++
+      }
       continue
     }
     const grouped = new Map<string, UsageBucket>()
@@ -204,7 +208,7 @@ export function readMemoryUsageRange(workspaceId: string, buckets: ReadonlyMap<s
       grouped.set(usageBucketKey(row), addUsageBucket(grouped.get(usageBucketKey(row)), row))
       rawRows++
     }
-    selected.push(...[...grouped.values()].map(row => ({ row, segment })))
+    for (const row of grouped.values()) selected.push({ row, segment })
   }
   const result = finish(selected, [], new Set(), [], { bucketRows, rawRows, historyRows: 0 })
   if (!keyId) return result

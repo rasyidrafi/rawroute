@@ -4,6 +4,8 @@ const cache = new LRUCache<string, string>({ max: 4096, maxSize: 16 * 1024 * 102
 // Coordination entries are never evicted to make room for cached values.
 const leases = new Map<string, { value: string; expiresAt: number }>()
 const maximumLeases = 4096
+// Deletions can leave this lower bound early, but never late.
+let nextLeaseExpiry = Infinity
 
 function lease(key: string) {
   const entry = leases.get(key)
@@ -20,9 +22,18 @@ export async function localCacheSet(key: string, value: string, ttlMs: number) {
 export async function localCacheSetIfAbsent(key: string, value: string, ttlMs: number): Promise<boolean> {
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) return false
   if (lease(key) || cache.has(key)) return false
-  for (const candidate of leases.keys()) lease(candidate)
+  const now = Date.now()
+  if (now >= nextLeaseExpiry) {
+    nextLeaseExpiry = Infinity
+    for (const [candidate, entry] of leases) {
+      if (entry.expiresAt <= now) leases.delete(candidate)
+      else nextLeaseExpiry = Math.min(nextLeaseExpiry, entry.expiresAt)
+    }
+  }
   if (leases.size >= maximumLeases) throw new Error("In-process coordination capacity exceeded.")
-  leases.set(key, { value, expiresAt: Date.now() + ttlMs })
+  const expiresAt = now + ttlMs
+  leases.set(key, { value, expiresAt })
+  nextLeaseExpiry = Math.min(nextLeaseExpiry, expiresAt)
   return true
 }
 export async function localCacheDelete(...keys: string[]) {
@@ -34,4 +45,4 @@ export async function localCacheCompareAndDelete(key: string, expectedValue: str
   leases.delete(key)
   return true
 }
-export async function closeLocalCache() { cache.clear(); leases.clear() }
+export async function closeLocalCache() { cache.clear(); leases.clear(); nextLeaseExpiry = Infinity }
