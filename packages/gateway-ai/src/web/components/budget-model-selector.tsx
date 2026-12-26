@@ -19,27 +19,38 @@ export function BudgetModelSelector({ title, description, modelIds, modelOptions
   const selectorId = useId()
   const [search, setSearch] = useState("")
   const normalizedSearch = search.trim().toLowerCase()
-  const options = useMemo(() => {
-    const selected = new Set(modelIds)
-    const entries = new Map(modelOptions.map((model) => [model.id, model]))
-    for (const id of modelIds) {
+  const selectedIds = useMemo(() => new Set(modelIds), [modelIds])
+  const groups = useMemo(() => {
+    const entries = new Map<string, RoutingModelOption>()
+    for (const model of modelOptions) entries.set(model.id, model)
+    for (const id of selectedIds) {
       if (!entries.has(id)) entries.set(id, { id, name: id, provider: "Unavailable", kind: "model", available: false, unavailableReason: "Model or routing entry removed", members: [] })
     }
-    return [...entries.values()].filter((model) => model.available || selected.has(model.id))
-  }, [modelIds, modelOptions])
-  const filtered = options.filter((model) => !normalizedSearch || `${model.name} ${model.id} ${model.provider} ${model.members.join(" ")}`.toLowerCase().includes(normalizedSearch))
-  const groups = new Map<string, RoutingModelOption[]>()
-  for (const model of filtered) {
-    const group = !model.available ? "Unavailable" : model.kind !== "model" ? "Aliases & combos" : model.provider.trim() || "Other models"
-    const items = groups.get(group) || []
-    items.push(model)
-    groups.set(group, items)
-  }
-  const sortedGroups = [...groups.entries()].sort(([a], [b]) => {
+    const buckets = new Map<string, RoutingModelOption[]>()
+    for (const model of entries.values()) {
+      if (!model.available && !selectedIds.has(model.id)) continue
+      const group = !model.available ? "Unavailable" : model.kind !== "model" ? "Aliases & combos" : model.provider.trim() || "Other models"
+      const items = buckets.get(group)
+      if (items) items.push(model)
+      else buckets.set(group, [model])
+    }
+    for (const items of buckets.values()) items.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
     const rank = (name: string) => name === "Unavailable" ? 2 : name === "Other models" ? 1 : 0
-    return rank(a) - rank(b) || a.localeCompare(b)
-  })
-  const selectedIds = new Set(modelIds)
+    return [...buckets].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+  }, [selectedIds, modelOptions])
+  const searching = !!normalizedSearch
+  const searchIndex = useMemo(() => searching ? groups.map(([, models]) => models.map(model =>
+    `${model.name} ${model.id} ${model.provider} ${model.members.join(" ")}`.toLowerCase()
+  )) : null, [groups, searching])
+  const sortedGroups = useMemo(() => {
+    if (!searchIndex) return groups
+    const matches: typeof groups = []
+    groups.forEach(([group, models], i) => {
+      const filtered = models.filter((_, j) => searchIndex[i][j].includes(normalizedSearch))
+      if (filtered.length) matches.push([group, filtered])
+    })
+    return matches
+  }, [groups, searchIndex, normalizedSearch])
   const toggleModel = (id: string, selected: boolean) => onChange(selected ? [...new Set([...modelIds, id])] : modelIds.filter((modelId) => modelId !== id))
 
   return <FieldSet>
@@ -51,7 +62,7 @@ export function BudgetModelSelector({ title, description, modelIds, modelOptions
       <div className="max-h-72 overflow-y-auto overscroll-contain p-1" aria-label={title}>
         {sortedGroups.map(([group, models]) => <div key={group} role="group" aria-label={group}>
           <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">{group} ({models.length})</div>
-          {models.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)).map(model => {
+          {models.map(model => {
             const selected = selectedIds.has(model.id)
             const checkboxId = `${selectorId}-${encodeURIComponent(model.id)}`
             return <label key={model.id} htmlFor={checkboxId} className="flex cursor-pointer items-center gap-3 rounded-sm px-2 py-1.5 text-sm hover:bg-muted focus-within:bg-muted has-disabled:cursor-not-allowed has-disabled:opacity-50">
@@ -64,7 +75,7 @@ export function BudgetModelSelector({ title, description, modelIds, modelOptions
             </label>
           })}
         </div>)}
-        {!filtered.length && <EmptyState title={options.length ? "No models match your search" : "No enabled models available"} description={options.length ? "Try a different model name, ID, or provider." : "Enable or add a model before selecting it here."} icon={options.length ? SearchIcon : DatabaseIcon} variant="compact" treatment="embedded" />}
+        {!sortedGroups.length && <EmptyState title={groups.length ? "No models match your search" : "No enabled models available"} description={groups.length ? "Try a different model name, ID, or provider." : "Enable or add a model before selecting it here."} icon={groups.length ? SearchIcon : DatabaseIcon} variant="compact" treatment="embedded" />}
       </div>
     </div>
   </FieldSet>

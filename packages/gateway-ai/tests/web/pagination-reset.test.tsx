@@ -154,6 +154,33 @@ function renderWithProviders(element: ReactNode) {
   }
 }
 
+test("provider selection spans pages and searches clear it", async () => {
+  const models = makeModels(100).reverse()
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    switch (String(input)) {
+      case "/api/admin/providers?accountAdapters=1": return json([])
+      case "/api/admin/providers/prov": return json({ provider: makeProvider(), apiKeys: [], models })
+      case "/api/admin/providers/prov/catalog": return json({ providers: [], link: null })
+      case "/api/admin/model-pricing/jobs?providerId=prov": return json({ jobs: [] })
+      default: return json({}, 500)
+    }
+  }) as typeof fetch
+  const view = renderWithProviders(<ProviderDetailView providerId="prov" />)
+  await view.mount()
+  const select = (name: string) => view.container.querySelector(`[aria-label="Select ${name}"]`)
+  await waitFor(() => Boolean(select("Model 01")), "models did not load")
+  await click(select("Model 01"))
+  await click(buttonWithText(view.container.querySelector('nav[aria-label="Model pagination"]')!, "Next"))
+  await click(select("all visible models"))
+  expect(view.container.textContent).toContain("26 of 100 selected")
+  await click(buttonWithText(view.container, "Select all 100 matching models"))
+  expect(view.container.textContent).toContain("100 of 100 selected")
+  await setInputValue(view.container.querySelector<HTMLInputElement>('input[aria-label="Search provider models"]'), "UPSTREAM-100")
+  expect(view.container.textContent).not.toContain("100 of 100 selected")
+  expect(select("Model 100")?.getAttribute("aria-checked")).toBe("false")
+  await view.unmount()
+})
+
 test("provider models return to page 1 on toggle, bulk toggle, delete, add, search, and filters", async () => {
   const provider = makeProvider()
   const custom: Model = {

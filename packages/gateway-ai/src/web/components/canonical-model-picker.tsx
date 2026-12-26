@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { memo, useEffect, useState } from "react"
 import { CheckIcon, ChevronsUpDownIcon, SearchIcon } from "lucide-react"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { formatModelRate } from "../../contracts/usage-display"
@@ -91,7 +91,7 @@ function useCanonicalModelCatalog(apiFetch: ReturnType<typeof useDashboardApi>["
     const controller = new AbortController()
     const query = new URLSearchParams({ catalog: "models.dev", q: debouncedSearch, limit: "100" })
     void apiFetch<{ models: CanonicalModelSummary[] }>(`/api/admin/model-pricing?${query}`, { signal: controller.signal })
-      .then((result) => setModels(Array.isArray(result.models) ? result.models : []))
+      .then((result) => { if (!controller.signal.aborted) setModels(Array.isArray(result.models) ? result.models : []) })
       .catch((cause) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Unable to load pricing reference models") })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
@@ -134,6 +134,6 @@ function CanonicalModelResults({ catalog, selectedModelId, onSelect }: { catalog
   return <CommandGroup heading={`Pricing reference models (${catalog.models.length})`} variant="flush">{catalog.models.map((model) => <CommandItem key={model.id} value={`${model.name} ${model.id} ${model.provider}`} variant="detail" onSelect={() => onSelect(model)}><div className="min-w-0 flex-1"><div className="truncate font-medium">{model.name}</div><div className="truncate text-xs text-muted-foreground">{model.id} · {model.provider}</div><div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-caption text-muted-foreground"><span>Input {formatCanonicalRate(model.pricingInput?.pricing?.inputMicrosPerMillion)}</span><span>Output {formatCanonicalRate(model.pricingInput?.pricing?.outputMicrosPerMillion)}</span><span>Cache read {formatCanonicalRate(model.pricingInput?.pricing?.cacheReadMicrosPerMillion)}</span></div></div>{selectedModelId === model.id && <CheckIcon className="mt-1 size-4 text-primary" />}</CommandItem>)}</CommandGroup>
 }
 
-function CanonicalModelPreview({ model }: { model: CanonicalModelSummary }) {
+const CanonicalModelPreview = memo(function CanonicalModelPreview({ model }: { model: CanonicalModelSummary }) {
   return <div className="flex-1 rounded-lg border bg-muted/20 p-3"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{model.name}</div><div className="truncate text-xs text-muted-foreground">{model.id} · {model.provider}</div></div><Badge variant="secondary">models.dev</Badge></div><div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4"><div><div className="text-muted-foreground">Input</div><div className="font-medium">{formatCanonicalRate(model.pricingInput?.pricing?.inputMicrosPerMillion)}</div></div><div><div className="text-muted-foreground">Output</div><div className="font-medium">{formatCanonicalRate(model.pricingInput?.pricing?.outputMicrosPerMillion)}</div></div><div><div className="text-muted-foreground">Cache read</div><div className="font-medium">{formatCanonicalRate(model.pricingInput?.pricing?.cacheReadMicrosPerMillion)}</div></div><div><div className="text-muted-foreground">Cache creation</div><div className="font-medium">{formatCanonicalRate(model.pricingInput?.pricing?.cacheCreationMicrosPerMillion)}</div></div></div>{model.contextLimit && <div className="mt-2 text-xs text-muted-foreground">Context limit: {model.contextLimit.toLocaleString()} tokens</div>}</div>
-}
+})

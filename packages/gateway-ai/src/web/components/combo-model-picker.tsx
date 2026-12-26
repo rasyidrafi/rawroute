@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { memo, useCallback, useMemo, useState } from "react"
 import { CheckIcon, ChevronsUpDownIcon } from "lucide-react"
 import { Badge } from "@rawroute/ui/badge"
 import { Button } from "@rawroute/ui/button"
@@ -20,17 +20,15 @@ export function groupComboModelOptions(options: ComboModelOption[]) {
   const byName = (left: ComboModelOption, right: ComboModelOption) => left.detail.localeCompare(right.detail) || left.label.localeCompare(right.label)
   return [...groups.entries()]
     .sort(([left], [right]) => (left === "Other models" ? 1 : right === "Other models" ? -1 : left.localeCompare(right)))
-    .map(([provider, models]) => ({ provider, models: [...models].sort(byName) }))
+    .map(([provider, models]) => ({ provider, models: models.sort(byName) }))
 }
 
 /** Searchable combo target picker: model names lead and gateway IDs stay visible for disambiguation. */
 export function ComboModelPicker({ value, options, onChange, disabled }: { value: string | null; options: ComboModelOption[]; onChange: (value: string) => void; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
-  const groups = useMemo(() => groupComboModelOptions(options), [options])
-  const selected = options.find((option) => option.id === value)
-  const close = () => { setOpen(false); setSearch("") }
-  const select = (next: string) => { onChange(next); close() }
+  const selected = useMemo(() => value === null ? undefined : options.find(option => option.id === value), [options, value])
+  const select = useCallback((next: string) => { onChange(next); setOpen(false); setSearch("") }, [onChange])
   return <div className="min-w-0 flex-1">
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setSearch("") }}>
       <PopoverTrigger render={<Button type="button" variant="outline" className="h-auto min-h-8 w-full min-w-0 justify-between text-left" disabled={disabled}>
@@ -47,16 +45,7 @@ export function ComboModelPicker({ value, options, onChange, disabled }: { value
         <Command label="Search models" variant="embedded" className="h-auto max-h-(--available-height)">
           <CommandInput placeholder="Search name, ID, or provider..." aria-label="Search models" value={search} onValueChange={setSearch} />
           <CommandList variant="padded" className="overscroll-contain" aria-label="Models">
-            {groups.map((group) => <CommandGroup variant="flush" key={group.provider} heading={`${group.provider} (${group.models.length})`}>
-              {group.models.map((option) => <CommandItem key={option.id} value={`${option.detail} ${option.id} ${option.provider || ""}`} keywords={[option.label]} onSelect={() => select(option.id)}>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">{option.detail}</div>
-                  {option.detail !== option.label && <div title={option.id} className="truncate font-mono text-xs text-muted-foreground">{option.label}</div>}
-                </div>
-                {option.shared && <Badge variant="secondary">Shared</Badge>}
-                {value === option.id && <CheckIcon aria-hidden className="size-4" />}
-              </CommandItem>)}
-            </CommandGroup>)}
+            <ComboModelGroups options={options} value={value} select={select} />
             <CommandEmpty>No models match your search.</CommandEmpty>
           </CommandList>
         </Command>
@@ -64,3 +53,21 @@ export function ComboModelPicker({ value, options, onChange, disabled }: { value
     </Popover>
   </div>
 }
+
+// cmdk filters mounted items itself; typing shouldn't rebuild every option's JSX.
+type ComboModelGroupsProps = { options: ComboModelOption[]; value: string | null; select: (id: string) => void }
+
+const ComboModelGroups = memo(function ComboModelGroups(props: ComboModelGroupsProps) {
+  const { options, value, select } = props
+  const groups = useMemo(() => groupComboModelOptions(options), [options])
+  return groups.map((group) => <CommandGroup variant="flush" key={group.provider} heading={`${group.provider} (${group.models.length})`}>
+    {group.models.map((option) => <CommandItem key={option.id} value={`${option.detail} ${option.id} ${option.provider || ""}`} keywords={[option.label]} onSelect={() => select(option.id)}>
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium">{option.detail}</div>
+        {option.detail !== option.label && <div title={option.id} className="truncate font-mono text-xs text-muted-foreground">{option.label}</div>}
+      </div>
+      {option.shared && <Badge variant="secondary">Shared</Badge>}
+      {value === option.id && <CheckIcon aria-hidden className="size-4" />}
+    </CommandItem>)}
+  </CommandGroup>)
+})

@@ -10,7 +10,7 @@ import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clip
 import { useCodexLogin } from "../use-codex-login"
 import { CodexLoginDialog } from "./codex-login-dialog"
 import { CodexResetCreditsInfo } from "./codex-reset-credits"
-import { useCallback, useEffect, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import { ArrowLeftIcon, BoxesIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CopyIcon, InfoIcon, KeyRoundIcon, Link2Icon, Link2OffIcon, LogInIcon, PencilIcon, PlusIcon, PowerIcon, RotateCcwIcon, Trash2Icon, XIcon } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@rawroute/ui/popover"
 import { Link, useNavigate, useSearchParams } from "react-router"
@@ -370,7 +370,6 @@ function promotionEnd(model: Model): number {
 }
 
 function useModelSelection({ provider, models: configuredModels }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>) {
-  const models = configuredModels.filter(model => !isLiveTarget(provider, model))
   const { apiPost } = useDashboardApi()
   const [query, setQuery] = useState("")
   const [statusFilter, setStatusFilter] = useState("all")
@@ -379,26 +378,53 @@ function useModelSelection({ provider, models: configuredModels }: ProviderDetai
   const [selectedIds, setSelectedModels] = useState<string[]>([])
   const [bulkPending, setBulkPending] = useState(false)
   const [now, setNow] = useState(Date.now)
+  const { models, next } = useMemo(() => {
+    const models = configuredModels.filter(model => !isLiveTarget(provider, model))
+    const promoted = new Set<Model>()
+    let next = Infinity
+    for (const model of models) {
+      const end = promotionEnd(model)
+      if (end > now) {
+        promoted.add(model)
+        next = Math.min(next, end)
+      }
+    }
+    models.sort((a, b) =>
+      Number(b.enabled) - Number(a.enabled) ||
+      Number(promoted.has(b)) - Number(promoted.has(a)) ||
+      modelOrder.compare(a.name, b.name) ||
+      modelOrder.compare(a.gatewayModelId || a.id, b.gatewayModelId || b.id))
+    return { models, next }
+  }, [configuredModels, provider, now])
   useEffect(() => {
-    const next = Math.min(...models.map(promotionEnd).filter(end => end > now))
     if (!Number.isFinite(next)) return
     const timer = setTimeout(() => setNow(Date.now()), Math.min(next - Date.now(), 2_147_483_647))
     return () => clearTimeout(timer)
-  }, [models, now])
-  const visibleModels = models.filter(model => {
-    const source = model.source
-    return (!query || [model.name, model.id, model.gatewayModelId, model.upstreamModel].some(value => value?.toLowerCase().includes(query.toLowerCase()))) && (statusFilter === "all" || (statusFilter === "enabled") === model.enabled) && (sourceFilter === "all" || (sourceFilter === "linked" ? source === "linked" : source !== "linked"))
-  }).sort((a, b) =>
-    Number(b.enabled) - Number(a.enabled) ||
-    Number(promotionEnd(b) > now) - Number(promotionEnd(a) > now) ||
-    modelOrder.compare(a.name, b.name) ||
-    modelOrder.compare(a.gatewayModelId || a.id, b.gatewayModelId || b.id))
-  const visibleIds = new Set(visibleModels.map(model => model.id))
-  const selectedModels = selectedIds.filter(id => visibleIds.has(id))
+  }, [next, now])
+  const visibleModels = useMemo(() => {
+    if (!query && statusFilter === "all" && sourceFilter === "all") return models
+    const term = query.toLowerCase()
+    return models.filter(model =>
+      (statusFilter === "all" || (statusFilter === "enabled") === model.enabled) &&
+      (sourceFilter === "all" || (sourceFilter === "linked") === (model.source === "linked")) &&
+      (!term || model.name.toLowerCase().includes(term) || model.id.toLowerCase().includes(term) ||
+        model.gatewayModelId?.toLowerCase().includes(term) || model.upstreamModel?.toLowerCase().includes(term)))
+  }, [models, query, statusFilter, sourceFilter])
+  const hasSelection = selectedIds.length > 0
+  const visibleIds = useMemo(() => {
+    if (!hasSelection) return null
+    const ids = new Set<string>()
+    for (const model of visibleModels) ids.add(model.id)
+    return ids
+  }, [visibleModels, hasSelection])
+  const selection = useMemo(() => new Set(selectedIds.filter(id => visibleIds?.has(id))), [selectedIds, visibleIds])
+  const onSelect = useCallback((id: string, checked: boolean) => {
+    setSelectedModels(current => checked ? [...current, id] : current.filter(value => value !== id))
+  }, [])
   async function bulkEnable(enabled: boolean) {
     setBulkPending(true)
     try {
-      await apiPost(`${providerKey(provider.id)}/catalog`, { action: "toggle", ids: selectedModels, enabled })
+      await apiPost(`${providerKey(provider.id)}/catalog`, { action: "toggle", ids: [...selection], enabled })
       setSelectedModels([])
       setPage(0)
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
@@ -414,17 +440,20 @@ function useModelSelection({ provider, models: configuredModels }: ProviderDetai
   }
   const page = Math.min(requestedPage, Math.max(0, Math.ceil(visibleModels.length / modelsPerPage) - 1))
   const pageModels = visibleModels.slice(page * modelsPerPage, (page + 1) * modelsPerPage)
-  const selection = new Set(selectedModels)
-  const pageIds = new Set(pageModels.map(model => model.id))
   const selectedOnPage = pageModels.filter(model => selection.has(model.id)).length
   const allSelected = selectedOnPage > 0 && selectedOnPage === pageModels.length
   function togglePage() {
-    setSelectedModels(allSelected ? selectedModels.filter(id => !pageIds.has(id)) : [...new Set([...selection, ...pageIds])])
+    const updated = new Set(selection)
+    for (const model of pageModels) {
+      if (allSelected) updated.delete(model.id)
+      else updated.add(model.id)
+    }
+    setSelectedModels([...updated])
   }
   return {
     query, setQuery: filterWith(query, setQuery), statusFilter, setStatusFilter: filterWith(statusFilter, setStatusFilter),
     sourceFilter, setSourceFilter: filterWith(sourceFilter, setSourceFilter), selection, setSelectedModels, bulkPending,
-    visibleModels, bulkEnable, page, setPage, pageModels, selectedOnPage, allSelected, togglePage,
+    visibleModels, bulkEnable, page, setPage, pageModels, selectedOnPage, allSelected, togglePage, onSelect,
   }
 }
 
@@ -433,7 +462,7 @@ type ProviderModelRowProps = {
   provider: Provider
   price?: ModelPriceSummary
   selected: boolean
-  onSelect: (checked: boolean) => void
+  onSelect: (id: string, checked: boolean) => void
   pending: boolean
   mutate: KeyedMutator<ProviderDetailResponse>
   selectModel: (id: string) => void
@@ -463,14 +492,14 @@ function ProviderModelName({ model }: { model: ProviderModelRowProps["model"] })
   return <TableCell text="label">{model.name}{linkedDetails?.listed && linkedDetails.subscriberPerk && <SubscriberAllowance perk={linkedDetails.subscriberPerk} />}{linked && linkedDetails?.listed && linkedDetails.followPricing && (linkedDetails.promotion || linkedDetails.offer) && <CatalogDiscount offer={linkedDetails.offer} promotion={linkedDetails.promotion} />}{fixed && <span role="img" title={`Fixed link · ${model.fixedCatalogLink!.id}`} aria-label={`${model.name} fixed to ${model.fixedCatalogLink!.id}`} tabIndex={0}><Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" /></span>}{linked && <span role="img" title={linkedDetails?.listed === false ? "Not in catalog" : "Linked to catalog"} aria-label={linkedDetails?.listed === false ? `${model.name} not in catalog` : `${model.name} linked to catalog`} tabIndex={0}>{linkedDetails?.listed === false ? <Link2OffIcon className="ml-2 inline size-3.5 text-muted-foreground" /> : <Link2Icon className="ml-2 inline size-3.5 text-muted-foreground" />}</span>}</TableCell>
 }
 
-function ProviderModelRow(props: ProviderModelRowProps) {
+const ProviderModelRow = memo(function ProviderModelRow(props: ProviderModelRowProps) {
   const { model, provider, price, selected, onSelect } = props
   const copy = useDashboardClipboard()
   const showProtocol = provider.prefix !== "codex" || !!provider.catalogLink
   const linkedDetails = model.linked
   const gatewayModelId = model.gatewayModelId || model.id
   return <TableRow variant={model.enabled ? "default" : "disabled"}>
-    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(checked === true)} /></TableCell>}<ProviderModelName model={model} />
+    {showProtocol && <TableCell className="w-10"><Checkbox className="mx-auto" aria-label={`Select ${model.name}`} checked={selected} onCheckedChange={checked => onSelect(model.id, checked === true)} /></TableCell>}<ProviderModelName model={model} />
     <TableCell><div className="flex items-center justify-between gap-2"><div className="min-w-0 font-mono text-xs font-medium"><span className="break-all">{gatewayModelId}</span></div><Button aria-label={`Copy gateway ID ${gatewayModelId}`} size="icon-sm" variant="outline" className="shrink-0" onClick={() => { void copy(gatewayModelId, "Gateway ID copied") }}><CopyIcon /></Button></div></TableCell>
     <TableCell>{model.upstreamModel}</TableCell>
     {showProtocol && <TableCell>{protocolLabels[model.protocolOverride ?? provider.protocol]}</TableCell>}
@@ -478,7 +507,7 @@ function ProviderModelRow(props: ProviderModelRowProps) {
     <ModelStatus model={model} provider={provider} />
     <ProviderModelActions {...props} />
   </TableRow>
-}
+})
 
 function ProviderModelsDescription({ data }: { data: ProviderDetailResponse }) {
   const { provider } = data
@@ -492,10 +521,10 @@ function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: K
   const [pending, setPending] = useState<Set<string>>(() => new Set())
   const isPending = (key: string) => pending.has(key)
   const [refreshingModels, setRefreshingModels] = useState(false)
-  async function resetLinkedModel(model: Model) {
+  const resetLinkedModel = useCallback(async (model: Model) => {
     try { await apiPost(`${providerKey(provider.id)}/catalog`, { action: "reset", modelId: model.id }); resetModelPage(); await mutate(); toast.success("Model reset to catalog settings"); return true }
     catch (error) { toast.error(error instanceof Error ? error.message : "Model reset failed"); return false }
-  }
+  }, [apiPost, provider.id, resetModelPage, mutate])
   async function refreshModels() {
     setRefreshingModels(true)
     try {
@@ -508,14 +537,14 @@ function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: K
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model refresh failed") }
     finally { setRefreshingModels(false) }
   }
-  async function toggleDiscoveredModel(model: Model) {
+  const toggleDiscoveredModel = useCallback(async (model: Model) => {
     try {
       await apiPost(`${providerKey(provider.id)}/models`, { model: { originalId: model.id, enabled: !model.enabled } })
       resetModelPage()
       await mutate()
     } catch (error) { toast.error(error instanceof Error ? error.message : "Model update failed") }
-  }
-  async function deleteModel(model: Model) {
+  }, [apiPost, provider.id, resetModelPage, mutate])
+  const deleteModel = useCallback(async (model: Model) => {
     const pendingKey = `delete-model:${model.id}`
     setPending((current) => new Set(current).add(pendingKey))
     try {
@@ -531,7 +560,7 @@ function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: K
     } finally {
       setPending((current) => { const next = new Set(current); next.delete(pendingKey); return next })
     }
-  }
+  }, [apiDelete, provider.id, resetModelPage, mutate, refreshCachedResource])
   return { isPending, refreshingModels, resetLinkedModel, refreshModels, toggleDiscoveredModel, deleteModel }
 }
 
@@ -571,7 +600,7 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
           <ProviderModelColumns selectAll={showProtocol ? selectAll : undefined} />
             <TableBody>
               {pageModels.map(model => <ProviderModelRow key={model.id} model={model} provider={provider} price={data.prices?.[model.id]} selected={selection.has(model.id)}
-                onSelect={checked => setSelectedModels(current => checked ? [...current, model.id] : current.filter(id => id !== model.id))}
+                onSelect={modelSelection.onSelect}
                 pending={isPending(`delete-model:${model.id}`)} mutate={mutate} selectModel={selectModel}
                 toggleDiscoveredModel={toggleDiscoveredModel} resetLinkedModel={resetLinkedModel} deleteModel={deleteModel} />)}
               {!visibleModels.length && <EmptyTableRow title={filtered ? "No matching models" : "No configured models"} description={filtered ? "Try a different search or filter." : "Add a model mapping to expose an upstream model through this provider."} icon={BoxesIcon} colSpan={showProtocol ? 8 : 6} />}
@@ -581,21 +610,23 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
         </CardContent>
 }
 
-function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetailResponse; mutate: KeyedMutator<ProviderDetailResponse>; refreshing: boolean }) {
+const ProviderModelsCard = memo(function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetailResponse; mutate: KeyedMutator<ProviderDetailResponse>; refreshing: boolean }) {
   const { provider, models, apiKeys } = data
   const isCodex = provider.prefix === "codex"
   const hasCodexAccount = apiKeys.some(account => account.credentialKind === "codex-oauth")
   const { mutate: refreshCachedResource } = useSWRConfig()
   const modelSelection = useModelSelection(data, mutate)
-  const resetModelPage = () => modelSelection.setPage(0)
+  const { setPage } = modelSelection
+  const resetModelPage = useCallback(() => setPage(0), [setPage])
   const actions = useProviderModelActions(data, mutate, resetModelPage)
   const { refreshingModels, refreshModels } = actions
   const [adding, setAdding] = useState(false)
   const [params, setParams] = useSearchParams()
-  const editingModel = models.find(model => model.id === params.get("modelId")) ?? null
-  function selectModel(id: string | null) {
+  const modelId = params.get("modelId")
+  const editingModel = useMemo(() => modelId === null ? null : models.find(model => model.id === modelId) ?? null, [models, modelId])
+  const selectModel = useCallback((id: string | null) => {
     setParams(current => { const next = new URLSearchParams(current); if (id) next.set("modelId", id); else next.delete("modelId"); return next }, { replace: true, preventScrollReset: true })
-  }
+  }, [setParams])
   function closeEditor() { setAdding(false); if (params.has("modelId")) selectModel(null) }
   return <Card className="relative" aria-busy={refreshing || undefined}>
         {refreshing && <RefreshScrim />}
@@ -615,7 +646,7 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
         </Dialog>
         <ProviderModelsTable data={data} mutate={mutate} actions={actions} selectModel={selectModel} modelSelection={modelSelection} />
       </Card>
-}
+})
 
 type ProviderKeyRowProps = {
   canOpenAccount: boolean

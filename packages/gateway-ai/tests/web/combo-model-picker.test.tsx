@@ -27,6 +27,13 @@ test("combo picker groups targets by provider with names sorted and unattributed
   expect(groupComboModelOptions([])).toEqual([])
 })
 
+test("closed combo pickers skip unselected row details", () => {
+  let reads = 0
+  const other = { id: "other", label: "other", shared: false, get detail() { reads++; return "Other" } }
+  renderToStaticMarkup(<ComboModelPicker value={null} options={[other]} onChange={() => {}} />)
+  expect(reads).toBe(0)
+})
+
 test("combo picker trigger keeps duplicate display names distinguishable by gateway ID", () => {
   const duplicates = [
     { id: "vendor/one", label: "vendor/one", detail: "Twin", shared: false, provider: "Vendor" },

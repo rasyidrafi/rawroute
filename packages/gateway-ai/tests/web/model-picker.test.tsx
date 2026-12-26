@@ -18,6 +18,13 @@ test("picker groups sort providers alphabetically with unattributed IDs last and
   ])
 })
 
+test("closed model pickers skip unselected row details", () => {
+  let reads = 0
+  const other = { id: "other", get name() { reads++; return "Other" } }
+  renderToStaticMarkup(<ModelPicker label="Model" value="gone" options={[other]} onChange={() => {}} />)
+  expect(reads).toBe(0)
+})
+
 test("picker trigger keeps the selected name with its provider and falls back to the raw ID", () => {
   const selected = renderToStaticMarkup(<ModelPicker label="Model" value="gpt-6.2-sol" options={options} onChange={() => {}} />)
   expect(selected).toContain("Sol")

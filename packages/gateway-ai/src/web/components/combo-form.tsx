@@ -75,14 +75,13 @@ function SortableMemberCard({ member, index, open, policy, payloadDraft, payload
 
 export function ComboForm({ combo, models, sharedModels, onSave }: { combo: ModelCombo | null; models: Model[]; sharedModels: SharedModelView[]; onSave: (combo: Partial<ModelCombo> & { originalId?: string }) => Promise<boolean> }) {
   const { apiPost } = useDashboardApi()
-  const initialMembers = combo ? comboMembers(combo) : []
   const [pending, setPending] = useState(false)
   const [name, setName] = useState(combo?.name ?? "")
   const [testing, setTesting] = useState<Set<string>>(() => new Set())
   const [selectedModel, setSelectedModel] = useState<string | null>(null)
-  const [members, setMembers] = useState<ComboMember[]>(initialMembers)
+  const [members, setMembers] = useState<ComboMember[]>(() => combo ? comboMembers(combo) : [])
   const [openMembers, setOpenMembers] = useState<Set<string>>(() => new Set())
-  const [payloadDrafts, setPayloadDrafts] = useState<Record<string, string>>(() => Object.fromEntries(initialMembers.map((member) => [member.modelId, JSON.stringify(member.customPayload || {}, null, 2)])))
+  const [payloadDrafts, setPayloadDrafts] = useState<Record<string, string>>(() => Object.fromEntries(members.map((member) => [member.modelId, JSON.stringify(member.customPayload || {}, null, 2)])))
   const [payloadErrors, setPayloadErrors] = useState<Record<string, string>>({})
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -94,8 +93,17 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
     const shared = sharedModels.filter((model) => model.status === "active" || model.status === "paused").map((model) => ({ id: model.qualifiedModelId, label: sharedModelLabel(model.qualifiedModelId), detail: model.status === "paused" ? `${model.sourceModelName} · Waiting for Unlimited Mode` : model.sourceModelName, provider: model.providerName || null, shared: true, tiers:model.configuredTiers||[], modelEffort:model.defaultEffort, modelTier:model.defaultTier }))
     return [...enabledModels, ...shared].sort((left, right) => left.label.localeCompare(right.label))
   }, [models, sharedModels])
-  const targetById = useMemo(() => new Map(targets.map((target) => [target.id, target])), [targets])
-  const selectableTargets = useMemo(() => targets.filter((target) => !members.some((member) => member.modelId === target.id)), [targets, members])
+  const targetById = useMemo(() => {
+    const index = new Map<string, (typeof targets)[number]>()
+    for (const target of targets) index.set(target.id, target)
+    return index
+  }, [targets])
+  // Policy edits and drag reordering don't change which targets can be added.
+  const memberIdsKey = JSON.stringify(members.map(member => member.modelId).sort())
+  const selectableTargets = useMemo(() => {
+    const excluded = new Set<string>(JSON.parse(memberIdsKey))
+    return excluded.size ? targets.filter(target => !excluded.has(target.id)) : targets
+  }, [targets, memberIdsKey])
 
   function updateMember(modelId: string, update: (member: ComboMember) => ComboMember) {
     setMembers((current) => current.map((member) => {
