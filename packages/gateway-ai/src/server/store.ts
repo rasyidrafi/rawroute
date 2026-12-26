@@ -336,7 +336,7 @@ function clearReadCacheMap<T>(cache: Map<string, ReadCache<T>>) {
   cache.clear()
 }
 
-async function cachedRead<T>(cache: ReadCache<T>, loader: () => Promise<T>): Promise<T> {
+async function cachedRead<T>(cache: ReadCache<T>, loader: () => Promise<T>, superseded?: Map<string, ReadCache<T>>): Promise<T> {
   const now = Date.now()
   if (cache.value !== undefined && cache.expiresAt > now) return cache.value
   if (cache.inflight) return cache.inflight
@@ -344,7 +344,10 @@ async function cachedRead<T>(cache: ReadCache<T>, loader: () => Promise<T>): Pro
   const state = workspaceCacheState()
   const generation = state.generation
   const promise = loader().then((value) => {
-    if (generation === state.generation) {
+    if (generation === state.generation && cache.inflight === promise) {
+      // A complete snapshot serves scoped reads too. Drop duplicate rows only
+      // after successful publication; detached in-flight reads can still finish.
+      superseded?.clear()
       cache.value = value
       cache.expiresAt = Date.now() + cacheTtlMs
     }
@@ -988,7 +991,8 @@ export async function listAllProviderApiKeys(): Promise<ProviderApiKey[]> {
     for (const slot of state.providerApiKeys.values()) out.push(...slot.values())
     return out
   }
-  return cachedRead(workspaceCacheState().allProviderApiKeysCache, sqliteListAllProviderApiKeys)
+  const state = workspaceCacheState()
+  return cachedRead(state.allProviderApiKeysCache, sqliteListAllProviderApiKeys, state.providerApiKeysCache)
 }
 
 export async function upsertProviderApiKey(providerId: string, input: ProviderApiKeyInput): Promise<ProviderApiKey> {
@@ -1011,7 +1015,8 @@ export async function listModels(): Promise<Model[]> {
     for (const slot of state.models.values()) out.push(...slot.values())
     return out
   }
-  return cachedRead(workspaceCacheState().modelsCache, sqliteListModels)
+  const state = workspaceCacheState()
+  return cachedRead(state.modelsCache, sqliteListModels, state.providerModelsCache)
 }
 
 export async function listProviderModels(providerId: string): Promise<Model[]> {

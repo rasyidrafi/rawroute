@@ -108,7 +108,7 @@ function executeQuery(sql: string, parameters: unknown[] = []) {
   const statement = getDatabase().query(sql.replace(/\$(\d+)/g, "?$1"))
   const bindings = parameters as SQLQueryBindings[]
   const rows = /^\s*(SELECT|WITH)/i.test(sql)
-    ? statement.all(...bindings) as Array<{ path: string; collection_path: string; document_id: string; data?: DocumentData }>
+    ? statement.all(...bindings) as Array<{ path: string; collection_path: string; document_id: string; data?: DocumentData; snapshot_json?: string }>
     : (statement.run(...bindings), [])
   for (const row of rows) if (typeof row.data === "string") row.data = JSON.parse(row.data) as DocumentData
   return Promise.resolve({ rows })
@@ -316,13 +316,11 @@ class LocalDocumentSnapshot<T extends DocumentData = DocumentData> {
   readonly exists: boolean
   readonly id: string
   readonly ref: LocalDocumentReference
-  private readonly value: T | undefined
+  private readonly value: T | string | undefined
 
-  constructor(ref: LocalDocumentReference, value: T | undefined) {
+  constructor(ref: LocalDocumentReference, value: T | string | undefined) {
     this.ref = ref
     this.id = ref.id
-    // Both read paths transfer a freshly JSON-decoded row to this snapshot.
-    // Only data() exposes it to callers, and still returns a defensive copy.
     this.value = value
     this.exists = value !== undefined
   }
@@ -331,6 +329,9 @@ class LocalDocumentSnapshot<T extends DocumentData = DocumentData> {
   // each document against its domain shape.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data(): any {
+    // SQLite's immutable JSON text is already a snapshot. Parsing per call
+    // gives each caller its own tree without first building a tree to clone.
+    if (typeof this.value === "string") return JSON.parse(this.value)
     return this.value === undefined ? undefined : clone(this.value)
   }
 }
@@ -398,14 +399,14 @@ export class LocalQuery {
       ? ` ORDER BY ${this.orderings.flatMap((entry) => orderExpressions(entry.field, entry.direction)).join(", ")}, document_id ASC`
       : this.suppressDefaultOrder ? "" : " ORDER BY document_id ASC"
     const limit = this.maximum === undefined ? "" : ` LIMIT ${this.maximum}`
-    return { parameters, sql: `SELECT path, document_id, data FROM rawroute_documents WHERE ${where.join(" AND ")}${order}${limit}` }
+    return { parameters, sql: `SELECT path, data AS snapshot_json FROM rawroute_documents WHERE ${where.join(" AND ")}${order}${limit}` }
   }
 
   async get(client?: DatabaseClient): Promise<LocalQuerySnapshot> {
     const execute = async (queryClient: DatabaseClient) => {
       const parts = this.queryParts(this.collectionPath())
       const result = await queryClient.query(parts.sql, parts.parameters)
-      return new LocalQuerySnapshot(result.rows.map((row) => new LocalDocumentSnapshot(new LocalDocumentReference(row.path), row.data as DocumentData)))
+      return new LocalQuerySnapshot(result.rows.map(row => new LocalDocumentSnapshot(new LocalDocumentReference(row.path), row.snapshot_json ?? row.data)))
     }
     if (client) return execute(client)
     return withTransaction(execute)
@@ -552,8 +553,9 @@ class LocalWriteBatch {
 
 async function readDocument(client: DatabaseClient, reference: LocalDocumentReference): Promise<LocalDocumentSnapshot> {
   await ensureSchema()
-  const result = await client.query("SELECT data FROM rawroute_documents WHERE path = $1", [reference.path])
-  return new LocalDocumentSnapshot(reference, result.rows[0]?.data as DocumentData | undefined)
+  const result = await client.query("SELECT data AS snapshot_json FROM rawroute_documents WHERE path = $1", [reference.path])
+  const row = result.rows[0]
+  return new LocalDocumentSnapshot(reference, row?.snapshot_json ?? row?.data)
 }
 
 async function writeDocument(client: DatabaseClient, reference: LocalDocumentReference, data: object, merge: boolean, createOnly: boolean) {

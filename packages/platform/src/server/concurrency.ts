@@ -7,16 +7,16 @@ export async function mapConcurrent<T, R>(items: readonly T[], concurrency: numb
   let failure: unknown
 
   async function runNext(): Promise<void> {
-    if (failed || nextIndex >= items.length) return
-    const index = nextIndex++
-    try {
-      output[index] = await mapper(items[index], index)
-    } catch (error) {
-      if (!failed) failure = error
-      failed = true
-      return
+    // Keep one worker promise per slot, even for very long transaction batches.
+    while (!failed && nextIndex < items.length) {
+      const index = nextIndex++
+      try {
+        output[index] = await mapper(items[index], index)
+      } catch (error) {
+        if (!failed) failure = error
+        failed = true
+      }
     }
-    return runNext()
   }
 
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, runNext))
