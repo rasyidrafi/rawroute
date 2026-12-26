@@ -7,6 +7,8 @@ const MODELS_DEV_TTL_MS = 60 * 60 * 1000
 export const bridgeCatalogIds = new Set(["bynara", "kenari", "tokenharbor", "tokenrouter", "opendesign", "openrouter", "nous", "longcat", "meta"])
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 100
+const MAX_SEARCHES = 8
+const MAX_CACHED_QUERY_LENGTH = 256
 
 type RawCatalog = Record<string, unknown>
 type CatalogModel = CanonicalModelSummary & { source: "models.dev" }
@@ -127,7 +129,7 @@ function indexCatalog(raw: RawCatalog) {
     const name = asRecord(raw[id])?.name
     return { id, name: typeof name === "string" && name.trim() ? name.trim() : id, count: group.length }
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-  return { models, providers, byId, byProvider }
+  return { models, providers, byId, byProvider, searches: new Map<string, CatalogModel[]>() }
 }
 
 // Exact model IDs define the union. Keep upstream metadata and use the
@@ -259,6 +261,20 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
     async getProviders() {
       return (await getCatalog()).providers
     },
+    async searchModels(query = "", limit = DEFAULT_LIMIT) {
+      const { models, searches } = await getCatalog()
+      const normalized = normalizeSearch(query)
+      const size = searchLimit(limit)
+      if (!normalized || !size) return models.slice(0, size)
+      const cached = searches.get(normalized)
+      if (cached) return cached.slice(0, size)
+      // Cache only bounded prefixes on this catalog generation, never caller-owned arrays.
+      if (query.length > MAX_CACHED_QUERY_LENGTH) return rankModels(models, normalized, size, true)
+      const matches = rankModels(models, normalized, MAX_LIMIT, true)
+      if (searches.size >= MAX_SEARCHES) searches.delete(searches.keys().next().value!)
+      searches.set(normalized, matches)
+      return matches.slice(0, size)
+    },
     async getModel(id: string) {
       return (await getCatalog()).byId.get(id)
     },
@@ -305,40 +321,62 @@ function indexedSearchText(model: CatalogModel) {
 
 function searchScore(model: CatalogModel, normalized: string, tokens: string[]) {
   const indexed = indexedSearchText(model)
-  const searchable: string = indexed.searchable
-  if (tokens.some((token) => !searchable.includes(token))) return -1
   if (indexed.id === normalized) return 0
   if (indexed.id.startsWith(normalized)) return 1
   if (indexed.name.startsWith(normalized)) return 2
   if (indexed.id.includes(normalized) || indexed.name.includes(normalized)) return 3
-  return 4
+  const searchable: string = indexed.searchable
+  return tokens.every(token => searchable.includes(token)) ? 4 : -1
 }
 
-export function filterModelsDevCanonicalModels(models: CatalogModel[], query = "", limit = DEFAULT_LIMIT) {
-  const boundedLimit = limit === 0 ? MAX_LIMIT : Math.max(1, Math.min(MAX_LIMIT, limit))
-  const normalized = normalizeSearch(query)
-  if (!normalized) return models.slice(0, boundedLimit)
+function searchLimit(limit: number) {
+  return limit === 0 ? MAX_LIMIT : Math.trunc(Math.max(1, Math.min(MAX_LIMIT, limit))) || 0
+}
 
+function rankModels(models: CatalogModel[], normalized: string, size: number, sorted: boolean) {
   const tokens = normalized.split(" ")
   const buckets: CatalogModel[][] = [[], [], [], [], []]
   for (const model of models) {
     const score = searchScore(model, normalized, tokens)
-    if (score >= 0) buckets[score].push(model)
+    if (score < 0) continue
+    const bucket = buckets[score]
+    if (sorted || !bucket.length || model.id.localeCompare(bucket[bucket.length - 1].id) >= 0) {
+      if (bucket.length < size) bucket.push(model)
+      if (sorted && buckets[0].length === size) break
+      continue
+    }
+    // External arrays need not be in catalog order. Insert after equal IDs for stable ties.
+    let low = 0
+    let high = bucket.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (model.id.localeCompare(bucket[mid].id) < 0) high = mid
+      else low = mid + 1
+    }
+    if (low === size) continue
+    if (bucket.length === size) bucket.pop()
+    bucket.splice(low, 0, model)
   }
 
   const result: CatalogModel[] = []
   for (const bucket of buckets) {
-    bucket.sort((left, right) => left.id.localeCompare(right.id))
-    const remaining = boundedLimit - result.length
-    if (remaining <= 0) break
-    if (bucket.length <= remaining) result.push(...bucket)
-    else result.push(...bucket.slice(0, remaining))
+    for (const model of bucket) {
+      result.push(model)
+      if (result.length === size) return result
+    }
   }
   return result
 }
 
+export function filterModelsDevCanonicalModels(models: CatalogModel[], query = "", limit = DEFAULT_LIMIT) {
+  const size = searchLimit(limit)
+  const normalized = normalizeSearch(query)
+  if (!normalized || !size) return models.slice(0, size)
+  return rankModels(models, normalized, size, false)
+}
+
 export async function searchModelsDevCanonicalModels(query = "", limit = DEFAULT_LIMIT) {
-  return filterModelsDevCanonicalModels(await getModelsDevCanonicalModels(), query, limit)
+  return modelsDevCatalogClient.searchModels(query, limit)
 }
 
 export async function findModelsDevCanonicalModel(id: string) {

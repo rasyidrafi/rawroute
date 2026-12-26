@@ -1,4 +1,4 @@
-import { configuredModelTiers } from "../../../../model-pricing"
+import { configuredModelTierLookup, configuredModelTiers } from "../../../../model-pricing"
 import { timingSafeEqual } from "node:crypto"
 import { signComboConfirmation } from "../../../../signing"
 
@@ -10,14 +10,21 @@ import { cleanAliasId } from "../../../../model-identifiers"
 import { recordLog } from "../../../../logging"
 import { getSharedModelForRecipient, listSharedModelsForRecipient } from "../../../../model-shares"
 import { listCombos, listModels, listProviders, upsertCombo } from "../../../../store"
-import type { ComboMember, ModelCombo } from "../../../../../contracts/domain"
+import type { ComboMember, Model, ModelCombo, Provider } from "../../../../../contracts/domain"
 
 export async function GET() {
   const [combos, models, providers, sharedModels] = await Promise.all([listCombos(), listModels(), listProviders(), listSharedModelsForRecipient()])
-  const enabledProviders = new Set(providers.filter((provider) => provider.enabled !== false).map((provider) => provider.id))
-  const providerProtocols = new Map(providers.map((provider) => [provider.id, provider.protocol]))
-  const providerNames = new Map(providers.map((provider) => [provider.id, provider.name]))
-  return Response.json({ combos, models: await Promise.all(models.filter((model) => model.enabled && enabledProviders.has(model.providerId)).map(async model => ({ ...model, configuredTiers:await configuredModelTiers(model.id), providerProtocol: providerProtocols.get(model.providerId), providerName: providerNames.get(model.providerId) ?? null }))), sharedModels })
+  const enabledProviders = new Map<string, Provider>()
+  for (const provider of providers) if (provider.enabled !== false) enabledProviders.set(provider.id, provider)
+  const available: Model[] = []
+  if (!models.some(model => model.enabled && enabledProviders.has(model.providerId))) return Response.json({ combos, models: available, sharedModels })
+  const tiers = await configuredModelTierLookup()
+  for (const model of models) {
+    const provider = model.enabled && enabledProviders.get(model.providerId)
+    if (!provider) continue
+    available.push({ ...model, configuredTiers: tiers(model.id), providerProtocol: provider.protocol, providerName: provider.name ?? null })
+  }
+  return Response.json({ combos, models: available, sharedModels })
 }
 
 function normalizedMembers(input: Partial<ModelCombo>) {

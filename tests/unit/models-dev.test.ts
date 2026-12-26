@@ -113,6 +113,36 @@ describe("models.dev canonical catalog", () => {
     expect(filterModelsDevCanonicalModels(models, "openai gpt-5", 10).map((model) => model.id)).toEqual(["openai/gpt-5"])
   })
 
+  test("limits each rank without dropping later higher scores or changing ID order", async () => {
+    const raw = {
+      a: { models: Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`m${i}`, { family: "beta alpha" }])) },
+      alpha: { models: { beta: {}, "beta-z": {}, "beta-a": {} } },
+      z: { models: { first: { name: "Alpha Beta Plus" }, second: { name: "New Alpha Beta" } } },
+    }
+    const client = createModelsDevCatalogClient({ fetchFn: async () => Response.json(raw) })
+    const first = await client.searchModels("Alpha-Beta", 1)
+    expect(first.map(model => model.id)).toEqual(["alpha/beta"])
+    first.pop()
+    const expected = ["alpha/beta", "alpha/beta-a", "alpha/beta-z", "z/first", "z/second", "a/m0", "a/m1", "a/m10"]
+    expect((await client.searchModels("alpha beta", 8)).map(model => model.id)).toEqual(expected)
+    expect(await client.searchModels("alpha beta", 0)).toHaveLength(100)
+    expect(await client.searchModels("alpha beta", NaN)).toEqual([])
+    const reversed = buildModelsDevCanonicalModels(raw).reverse()
+    expect(filterModelsDevCanonicalModels(reversed, "alpha beta", 8).map(model => model.id)).toEqual(expected)
+    expect(filterModelsDevCanonicalModels(reversed, "---", 2)).toEqual(reversed.slice(0, 2))
+  })
+
+  test("search results follow catalog invalidation and expiry", async () => {
+    for (const ttlMs of [60_000, 0]) {
+      let calls = 0
+      const client = createModelsDevCatalogClient({ ttlMs, fetchFn: async () =>
+        Response.json({ provider: { models: { [`chat-${++calls}`]: {} } } }) })
+      expect((await client.searchModels("chat"))[0].id).toBe("provider/chat-1")
+      if (ttlMs) client.clear()
+      expect((await client.searchModels("chat"))[0].id).toBe("provider/chat-2")
+    }
+  })
+
   test("caches values and deduplicates concurrent catalog loads", async () => {
     let calls = 0
     const client = createModelsDevCatalogClient({

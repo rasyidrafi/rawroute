@@ -3,6 +3,7 @@ import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawro
 import { listModels, listProviderModels, memoryModelConfiguration, memoryModelExists, modelExistsInTransaction, modelInTransaction } from "./store"
 import type { Model, ModelOwnedPricingVersion, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
 import { normalizeServiceTier } from "../contracts/service-tier"
+import type { ModelPriceSummary } from "../contracts/model-editor"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
 import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/storage-config"
@@ -22,6 +23,13 @@ export class RepricingJobFenceError extends Error {
   constructor() { super("Repricing job is no longer active.") }
 }
 
+interface ModelSchedule {
+  latest: ModelOwnedPricingVersion
+  latestMs: number
+  summary: ModelOwnedPricingVersion
+  versions?: ModelOwnedPricingVersion[]
+}
+
 interface PricingWorkspaceState {
   modelVersions: Map<string, ModelOwnedPricingVersion>
   jobs: Map<string, StoredPricingJob>
@@ -32,8 +40,8 @@ interface PricingWorkspaceState {
   // sequence of small jobs is paced as well as one large job. Process-local:
   // after a restart the budget simply restarts, at the cost of one extra batch.
   repricingPaceBudget: number
-  modelSchedules?: Map<string, ModelOwnedPricingVersion[]>
-  modelSchedulesPromise?: Promise<Map<string, ModelOwnedPricingVersion[]>>
+  indexedSchedules?: Map<string, ModelSchedule>
+  indexedSchedulesPromise?: Promise<Map<string, ModelSchedule>>
   pricingJobsCache?: { value: PricingJob[]; expiresAt: number }
   pricingJobsPromise?: Promise<PricingJob[]>
   pricingCacheGeneration: number
@@ -58,7 +66,7 @@ function workspaceState() {
     if (!isMemory()) {
       while (states.size >= maximumPricingWorkspaceEntries) {
         const evictable = [...states].find(([, candidate]) => candidate.runningJobs.size === 0
-          && !candidate.modelSchedulesPromise
+          && !candidate.indexedSchedulesPromise
           && !candidate.pricingJobsPromise
           )
         if (!evictable) break
@@ -177,8 +185,8 @@ function invalidatePricingJobs() {
 function invalidatePricingCatalog() {
   const state = workspaceState()
   state.pricingCacheGeneration += 1
-  state.modelSchedules = undefined
-  state.modelSchedulesPromise = undefined
+  state.indexedSchedules = undefined
+  state.indexedSchedulesPromise = undefined
 }
 
 function validateRates(rates: PricingRates) {
@@ -240,45 +248,73 @@ export async function listModelPricingVersions(modelId: string) {
   return versions.filter(version => version.modelId === modelId).sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt))
 }
 
-async function loadModelSchedules(): Promise<Map<string, ModelOwnedPricingVersion[]>> {
-  const state = workspaceState()
-  if (state.modelSchedules) return state.modelSchedules
-  if (state.modelSchedulesPromise) return state.modelSchedulesPromise
+// Index the last scheduled version, not the one active at load time. Earlier
+// reads (including future-dated schedules) still select from the full history.
+function indexVersion(schedules: Map<string, ModelSchedule>, version: ModelOwnedPricingVersion) {
+  const ms = Date.parse(version.effectiveAt)
+  if (Number.isNaN(ms)) return
+  const schedule = schedules.get(version.modelId)
+  if (!schedule) {
+    schedules.set(version.modelId, { latest: version, latestMs: ms, summary: version })
+    return
+  }
+  const versions = schedule.versions ??= [schedule.latest]
+  versions.push(version)
+  if (ms > schedule.latestMs || (ms === schedule.latestMs && version.version > schedule.latest.version)) {
+    schedule.latest = version
+    schedule.latestMs = ms
+  }
+  // Summaries historically compare timestamp strings, even for offset dates.
+  if (isLaterSchedule(version, schedule.summary)) schedule.summary = version
+}
+
+async function loadModelSchedules(state = workspaceState()): Promise<Map<string, ModelSchedule>> {
+  if (state.indexedSchedules) return state.indexedSchedules
+  if (state.indexedSchedulesPromise) return state.indexedSchedulesPromise
   const generation = state.pricingCacheGeneration
   const promise = (async () => {
-    const versions = isMemory() ? [...state.modelVersions.values()] : (await modelVersionsRef().get()).docs.map(doc => ({ ...doc.data(), id: doc.id } as ModelOwnedPricingVersion))
-    const schedules = new Map<string, ModelOwnedPricingVersion[]>()
-    for (const version of versions) {
-      const entries = schedules.get(version.modelId) || []
-      entries.push(version)
-      schedules.set(version.modelId, entries)
+    const schedules = new Map<string, ModelSchedule>()
+    if (isMemory()) {
+      for (const version of state.modelVersions.values()) indexVersion(schedules, version)
+    } else {
+      for (const doc of (await modelVersionsRef().get()).docs) indexVersion(schedules, { ...doc.data(), id: doc.id } as ModelOwnedPricingVersion)
     }
     if (state.pricingCacheGeneration !== generation) return loadModelSchedules()
-    state.modelSchedules = schedules
+    state.indexedSchedules = schedules
     return schedules
   })().finally(() => {
-    if (state.modelSchedulesPromise === promise) state.modelSchedulesPromise = undefined
+    if (state.indexedSchedulesPromise === promise) state.indexedSchedulesPromise = undefined
   })
-  state.modelSchedulesPromise = promise
+  state.indexedSchedulesPromise = promise
   return promise
 }
 
 export async function listActiveModelPriceSummaries(modelIds: string[]) {
   const schedules = await loadModelSchedules()
-  return Object.fromEntries(modelIds.flatMap(id => {
-    const current = modelRatesAt(latestModelSchedule(schedules.get(id) || []))
-    if (!current) return []
-    const promotion = current.promotion && Date.parse(current.promotion.endsAt) > Date.now() ? current.promotion : undefined
-    return [[id, {
-      inputMicrosPerMillion: current.inputMicrosPerMillion,
-      outputMicrosPerMillion: current.outputMicrosPerMillion,
-      ...(promotion ? {
+  const summaries: Record<string, ModelPriceSummary> = {}
+  const now = Date.now()
+  for (const id of modelIds) {
+    const schedule = schedules.get(id)
+    if (!schedule) continue
+    const current = schedule.latestMs <= now ? schedule.summary : latestModelSchedule(schedule.versions ?? [], now)
+    if (!current) continue
+    // Keep Object.fromEntries semantics for arbitrary model IDs.
+    if (id === "__proto__") Object.defineProperty(summaries, id, { writable: true, configurable: true, enumerable: true, value: undefined })
+    const promotion = current.promotion
+    if (promotion && Date.parse(promotion.endsAt) > now) {
+      summaries[id] = {
+        inputMicrosPerMillion: current.inputMicrosPerMillion,
+        outputMicrosPerMillion: current.outputMicrosPerMillion,
         listInputMicrosPerMillion: promotion.list.inputMicrosPerMillion,
         listOutputMicrosPerMillion: promotion.list.outputMicrosPerMillion,
         promotionEndsAt: promotion.endsAt,
-      } : {}),
-    }]]
-  }))
+      }
+    } else {
+      const rates = promotion?.list ?? current
+      summaries[id] = { inputMicrosPerMillion: rates.inputMicrosPerMillion, outputMicrosPerMillion: rates.outputMicrosPerMillion }
+    }
+  }
+  return summaries
 }
 
 export type ModelPricingInput = { promotion?: ModelOwnedPricingVersion["promotion"]; modelId: string; rates: PricingRates; contextTiers: PricingContextTier[]; serviceTiers: PricingServiceTier[] }
@@ -312,12 +348,15 @@ function sameModelSchedule(left: ModelOwnedPricingVersion, right: ModelOwnedPric
   return JSON.stringify(schedule(left)) === JSON.stringify(schedule(right))
 }
 
-function latestModelSchedule(versions: ModelOwnedPricingVersion[]) {
-  const now = Date.now()
+function isLaterSchedule(version: ModelOwnedPricingVersion, latest: ModelOwnedPricingVersion) {
+  return (version.effectiveAt.localeCompare(latest.effectiveAt) || version.version - latest.version) > 0
+}
+
+function latestModelSchedule(versions: ModelOwnedPricingVersion[], now = Date.now()) {
   let latest: ModelOwnedPricingVersion | undefined
   for (const version of versions) {
     if (!(Date.parse(version.effectiveAt) <= now)) continue
-    if (!latest || (version.effectiveAt.localeCompare(latest.effectiveAt) || version.version - latest.version) > 0) latest = version
+    if (!latest || isLaterSchedule(version, latest)) latest = version
   }
   return latest
 }
@@ -421,8 +460,23 @@ export async function syncModelPricingVersion(input: ModelPricingInput, discover
   }, modelPricingCommitted)
 }
 
-export async function configuredModelTiers(modelId:string) {
-  return activePricingVersion((await loadModelSchedules()).get(modelId) || [])?.serviceTiers?.map(t=>t.serviceTier) || []
+function scheduledVersionAt(schedule: ModelSchedule | undefined, atMs: number) {
+  if (!schedule) return undefined
+  if (schedule.latestMs <= atMs) return schedule.latest
+  return schedule.versions && activePricingVersion(schedule.versions, new Date(atMs))
+}
+
+/** A consistent point-in-time view for a single catalog response. */
+export async function configuredModelTierLookup() {
+  const schedules = await loadModelSchedules()
+  const now = Date.now()
+  return (modelId: string) => scheduledVersionAt(schedules.get(modelId), now)?.serviceTiers?.map(tier => tier.serviceTier) ?? []
+}
+
+export async function configuredModelTiers(modelId: string) {
+  const state = workspaceState()
+  const schedules = state.indexedSchedules ?? await loadModelSchedules(state)
+  return scheduledVersionAt(schedules.get(modelId), Date.now())?.serviceTiers?.map(tier => tier.serviceTier) ?? []
 }
 
 export function modelRatesAt(version: ModelOwnedPricingVersion | undefined, at = new Date()) {
@@ -433,8 +487,9 @@ export function modelRatesAt(version: ModelOwnedPricingVersion | undefined, at =
 export async function getModelOwnedPricingAt(model: { gatewayModelId: string; providerModelId?: string }, at = new Date()) {
   const id = await pricingModelId(model.gatewayModelId, model.providerModelId)
   if (id === undefined) return undefined
-  const versions = (await loadModelSchedules()).get(id) || []
-  return modelRatesAt(activePricingVersion(versions, at), at)
+  const state = workspaceState()
+  const schedules = state.indexedSchedules ?? await loadModelSchedules(state)
+  return modelRatesAt(scheduledVersionAt(schedules.get(id), at.getTime()), at)
 }
 
 export function activePricingVersion<T extends { effectiveAt: string; version: number }>(versions: T[], at = new Date()) {

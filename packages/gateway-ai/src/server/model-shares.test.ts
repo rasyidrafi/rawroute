@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import { configurePlatformServer, createWorkspace, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { resetAnalyticsForTests, setBudgetBypassEnabled } from "./analytics"
-import { listSharedModelsForRecipient, resetModelSharesForTests, setModelShareTargets } from "./model-shares"
+import { activeShareRecipients, listSharedModelsForRecipient, resetModelSharesForTests, setModelShareTargets } from "./model-shares"
 import { _resetMemoryBackend, upsertModel, upsertProvider } from "./store"
 import * as store from "./store"
 import * as analytics from "./analytics"
@@ -28,6 +28,10 @@ test("recipient lists use each owner's current catalog and unlimited mode", asyn
         }
       })
     }
+    const owned = await runInWorkspace(a, () => store.listModels())
+    const modelIds = new Set(owned.map(model => model.id))
+    expect((await runInWorkspace(a, () => activeShareRecipients(modelIds))).size).toBe(3)
+    expect((await runInWorkspace(b, () => activeShareRecipients(modelIds))).size).toBe(0)
     await runInWorkspace(b, () => setBudgetBypassEnabled(true))
     const models = spyOn(store, "listModels")
     const providers = spyOn(store, "listProviders")
@@ -48,6 +52,10 @@ test("recipient lists use each owner's current catalog and unlimited mode", asyn
     }
     await runInWorkspace(a, () => setBudgetBypassEnabled(true))
     expect((await runInWorkspace(recipient, listSharedModelsForRecipient)).map(v => v.status)).toEqual(Array(6).fill("active"))
+    await runInWorkspace(a, () => setModelShareTargets(owned[0].id, []))
+    const names = await runInWorkspace(a, () => activeShareRecipients(modelIds))
+    expect(names.has(owned[0].id)).toBe(false)
+    expect(names.get(owned[1].id)).toEqual([recipient.name])
   } finally {
     resetModelSharesForTests()
     resetAnalyticsForTests()

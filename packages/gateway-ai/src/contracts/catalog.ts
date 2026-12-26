@@ -40,38 +40,48 @@ export interface RoutingModelOption {
 }
 
 export function routingModelCatalog(providers: Provider[], models: Model[], aliases: ModelAlias[] = [], combos: ModelCombo[] = [], sharedModels: SharedModelView[] = []) {
-  const providerIndex = new Map(providers.map((provider) => [provider.id, provider]))
-  const modelIndex = new Map(models.flatMap((model) => [[model.id, model], [modelGatewayId(model), model]] as const))
-  const shares = new Map(sharedModels.map((share) => [share.id, share]))
-  const modelAvailable = (model: Model | undefined) => Boolean(model?.enabled && !modelUnavailable(model) && providerIndex.get(model.providerId)?.enabled && !isLiveTarget(providerIndex.get(model.providerId), model))
-  const aliasAvailable = (alias: ModelAlias) => alias.sharedModelId
-    ? shares.get(alias.sharedModelId)?.status === "active"
-    : modelAvailable(modelIndex.get(alias.targetModelId))
-  const availableAliases = new Set(aliases.filter(aliasAvailable).map((alias) => alias.alias))
+  const providerIndex = new Map<string, Provider>()
+  for (const provider of providers) providerIndex.set(provider.id, provider)
+  const shares = new Map<string, SharedModelView>()
+  for (const share of sharedModels) shares.set(share.id, share)
   const entries: Array<RoutingModelOption & { created: number; owned_by: string; protocol: string }> = []
+  // Index only referenced IDs. Both document and gateway IDs resolve to the last matching row.
+  const targets = new Map<string, typeof entries[number] | undefined>()
+  for (const alias of aliases) targets.set(alias.targetModelId, undefined)
+  for (const combo of combos) {
+    for (const member of combo.members) if (!member.sharedModelId) targets.set(member.modelId, undefined)
+  }
   for (const model of models) {
     const provider = providerIndex.get(model.providerId)
-    const available = modelAvailable(model)
-    entries.push({
-      id: modelGatewayId(model), name: model.name || modelGatewayId(model), provider: provider?.name || "Unknown provider", kind: "model", available,
-      ...(!available ? { unavailableReason: !model.enabled ? "Model disabled" : modelUnavailable(model) ? "Model no longer available in the upstream catalog" : "Provider unavailable" } : {}), members: [],
+    const id = modelGatewayId(model)
+    const stale = model.enabled && modelUnavailable(model)
+    const available = Boolean(model.enabled && !stale && provider?.enabled && !isLiveTarget(provider, model))
+    const entry: typeof entries[number] = {
+      id, name: model.name || id, provider: provider?.name || "Unknown provider", kind: "model", available,
+      ...(!available ? { unavailableReason: !model.enabled ? "Model disabled" : stale ? "Model no longer available in the upstream catalog" : "Provider unavailable" } : {}), members: [],
       created: Math.floor(Date.parse(model.createdAt) / 1000), owned_by: provider?.prefix || "rawroute", protocol: provider?.protocol || "openai-chat",
-    })
+    }
+    entries.push(entry)
+    if (targets.size) {
+      if (targets.has(id)) targets.set(id, entry)
+      if (model.id !== id && targets.has(model.id)) targets.set(model.id, entry)
+    }
   }
+  const availableAliases = new Set<string>()
   for (const alias of aliases) {
-    const target = modelIndex.get(alias.targetModelId)
-    const provider = target ? providerIndex.get(target.providerId) : undefined
-    const available = aliasAvailable(alias)
+    const target = targets.get(alias.targetModelId)
+    const available = alias.sharedModelId ? shares.get(alias.sharedModelId)?.status === "active" : Boolean(target?.available)
+    if (combos.length && available) availableAliases.add(alias.alias)
     entries.push({
       id: alias.alias, name: alias.name || alias.alias, provider: "Alias", kind: "alias", available,
       ...(!available ? { unavailableReason: "Target model unavailable" } : {}), members: [alias.targetModelId],
-      created: Math.floor(Date.parse(alias.createdAt) / 1000), owned_by: provider?.prefix || "rawroute", protocol: provider?.protocol || "openai-chat",
+      created: Math.floor(Date.parse(alias.createdAt) / 1000), owned_by: target?.owned_by || "rawroute", protocol: target?.protocol || "openai-chat",
     })
   }
   for (const combo of combos) {
     const available = combo.members.some((member) => member.sharedModelId
       ? shares.get(member.sharedModelId)?.status === "active"
-      : modelAvailable(modelIndex.get(member.modelId)) || availableAliases.has(member.modelId))
+      : targets.get(member.modelId)?.available || availableAliases.has(member.modelId))
     entries.push({
       id: combo.combo, name: combo.name || combo.combo, provider: "Combo", kind: "combo", available,
       ...(!available ? { unavailableReason: "No available members" } : {}),
@@ -137,7 +147,11 @@ export function catalogModels(providers: Provider[], models: Model[], aliases: M
 
 export function catalogLiteLlmModelInfo(providers: Provider[], models: Model[], aliases: ModelAlias[] = []) {
   const enabledProviders = enabledProviderIndex(providers)
-  const enabledModels = new Map<string, { model: Model; provider: Provider }>()
+  // For sparse aliases, index only requested IDs. For dense aliases, avoid
+  // seeding the entire index and treat every missing key as pending instead.
+  const pending = aliases.length < models.length / 2 ? null : undefined
+  const targets = new Map<string, Model | null | false>()
+  if (pending === null) for (const alias of aliases) targets.set(alias.targetModelId, pending)
   const entries: Array<{
     model_name: string
     litellm_params: { model: string }
@@ -149,8 +163,10 @@ export function catalogLiteLlmModelInfo(providers: Provider[], models: Model[], 
     const provider = enabledProviders.get(model.providerId)
     if (!provider || isLiveTarget(provider, model)) continue
     const gatewayModelId = modelGatewayId(model)
-    if (!enabledModels.has(gatewayModelId)) enabledModels.set(gatewayModelId, { model, provider })
-    if (provider.protocol !== "openai-chat") continue
+    const chat = provider.protocol === "openai-chat"
+    // A non-chat first match still blocks later chat models with that gateway ID.
+    if (aliases.length && targets.get(gatewayModelId) === pending) targets.set(gatewayModelId, chat && model)
+    if (!chat) continue
     entries.push({
       model_name: gatewayModelId,
       litellm_params: { model: model.upstreamModel },
@@ -159,11 +175,11 @@ export function catalogLiteLlmModelInfo(providers: Provider[], models: Model[], 
   }
 
   for (const alias of aliases) {
-    const target = enabledModels.get(alias.targetModelId)
-    if (!target || target.provider.protocol !== "openai-chat") continue
+    const target = targets.get(alias.targetModelId)
+    if (!target) continue
     entries.push({
       model_name: alias.alias,
-      litellm_params: { model: target.model.upstreamModel },
+      litellm_params: { model: target.upstreamModel },
       model_info: { id: alias.alias, db_model: false, mode: "chat" },
     })
   }

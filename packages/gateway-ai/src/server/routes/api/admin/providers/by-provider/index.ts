@@ -1,8 +1,8 @@
 import { realtimeCatalog } from "../../../../../codex/realtime-access"
 import { ensureCodexProvider } from "../../../../../codex/oauth"
 import { codexDiscoveryStatus } from "../../../../../codex/model-discovery"
-import { codexRemovalBlockers } from "../../../../../codex/model-removal"
-import { canRemoveManagedModel } from "../../../../../../contracts/catalog"
+import { codexRemovalBlockersByModel } from "../../../../../codex/model-removal"
+import type { Model } from "../../../../../../contracts/domain"
 import { scheduleCodexModelRefresh } from "../../../../../codex/model-refresh"
 import { jsonError } from "@rawroute/observability/contracts/http"
 
@@ -10,10 +10,13 @@ import { recordLog } from "../../../../../logging"
 import { listActiveModelPriceSummaries } from "../../../../../model-pricing"
 import { deleteProvider, getProvider, listProviderApiKeys, listProviderModels } from "../../../../../store"
 
-function stripUnprefixed<T>(value: T): Omit<T, "unprefixed"> {
-  const { unprefixed, ...rest } = value as T & { unprefixed?: unknown }
+function modelDetail(value: Model & { unprefixed?: unknown }, removalBlockers?: string[]) {
+  if (!removalBlockers && !Object.hasOwn(value, "unprefixed")) return value
+  const { unprefixed, ...rest } = value
   void unprefixed
-  return rest
+  const detail: Model & { removalBlockers?: string[] } = rest
+  if (removalBlockers) detail.removalBlockers = removalBlockers
+  return detail
 }
 
 function maskApiKey(key: string): string {
@@ -23,22 +26,27 @@ function maskApiKey(key: string): string {
 export async function GET(_request: Request, params: { providerId: string }) {
   const { providerId } = params
   const provider = providerId === "codex" ? await ensureCodexProvider() : await getProvider(providerId)
-  const resolvedId = provider?.id || providerId
+  if (!provider) return jsonError("Provider not found.", 404)
+  const resolvedId = provider.id || providerId
   const [storedApiKeys, models] = await Promise.all([
     listProviderApiKeys(resolvedId),
     listProviderModels(resolvedId),
   ])
-  if (!provider) return jsonError("Provider not found.", 404)
   const apiKeys = provider.prefix === "codex" ? storedApiKeys.filter((apiKey) => apiKey.credentialKind === "codex-oauth") : storedApiKeys
-  if (provider.prefix === "codex" && !provider.catalogLink) scheduleCodexModelRefresh()
-  const prices = await listActiveModelPriceSummaries(models.map(model => model.id))
+  const discover = provider.prefix === "codex" && !provider.catalogLink
+  if (discover) scheduleCodexModelRefresh()
+  const [prices, discovery, blockers] = await Promise.all([
+    listActiveModelPriceSummaries(models.map(model => model.id)),
+    discover ? codexDiscoveryStatus() : undefined,
+    codexRemovalBlockersByModel(models),
+  ])
   return Response.json({
     realtimeModels: provider.prefix === "codex" ? realtimeCatalog(provider, models, apiKeys) : undefined,
-    discovery: provider.prefix === "codex" && !provider.catalogLink ? await codexDiscoveryStatus() : undefined,
+    discovery,
     provider,
     apiKeys: apiKeys.map((apiKey) => ({ ...apiKey, key: maskApiKey(apiKey.key) })),
     prices,
-    models: await Promise.all(models.map(async model => canRemoveManagedModel(model) ? { ...stripUnprefixed(model), removalBlockers: await codexRemovalBlockers(model) } : stripUnprefixed(model))),
+    models: models.map(model => modelDetail(model, blockers.get(model.id))),
   })
 }
 

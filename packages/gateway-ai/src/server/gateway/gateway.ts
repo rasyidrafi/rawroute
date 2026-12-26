@@ -1,5 +1,5 @@
 import { audioRequest } from "./audio"
-import { imageCatalog, imagesRequest } from "./images"
+import { imagesRequest } from "./images"
 import { realtimeHttp } from "./realtime-http"
 import {
   comboMemberRequest, confirmedLimitError, decodePayload, forwardedReasoningEffort, memberProbe,
@@ -10,8 +10,7 @@ import { authenticateProxyKey } from "../auth"
 import { assertUnlimitedModelsAllowed, BudgetDeniedError, BudgetModelExcludedError, BudgetPricingUnavailableError, createGatewayUsageEvent, getBudgetRequestState, recordUsageEvent, releaseBudgetReservation, reserveBudgetAdmission, type BudgetReservation } from "../analytics"
 import { scheduleCodexModelRefresh } from "../codex/model-refresh"
 import { trackBackgroundTask } from "@rawroute/platform/server/background-tasks"
-import { realtimeCatalog } from "../codex/realtime-access"
-import { catalogModels } from "../../contracts/catalog"
+import { gatewayModelListing } from "./model-listing"
 import { comboMembers, normalizeModelDefaultPayload, normalizeComboCustomPayload } from "../../contracts/combo-reasoning"
 import { normalizeRequestLogMetadata, type RequestLogMetadata } from "../request-log-metadata"
 import { recordLog } from "../logging"
@@ -110,15 +109,14 @@ export async function testComboMemberPolicy(member: ComboMember, modelDraft=fals
 
 async function canonicalModelsResponse() {
   scheduleCodexModelRefresh()
-  const [models, providers, aliases, combos, sharedModels] = await Promise.all([listModels(), listProviders(), listAliases(), listCombos(), listSharedModelsForRecipient()])
+  const [models, providers, aliases, combos] = await Promise.all([listModels(), listProviders(), listAliases(), listCombos()])
   const provider = providers.find(p => p.prefix === "codex")
-  const accounts = provider ? await listProviderApiKeys(provider.id) : []
-  const rows = provider ? realtimeCatalog(provider, models, accounts) : []
-  const images = imageCatalog(providers, models, accounts)
-  const data = catalogModels(providers, models, aliases, combos, sharedModels)
-    .filter(entry => !images.some(image => image.id === entry.id) &&
-      (!["openai-realtime", "openai-audio"].includes(entry.protocol) || rows.some(row => row.id === entry.id && row.status !== "unavailable")))
-  data.push(...images)
+  const needsShares = aliases.some(alias => alias.sharedModelId) || combos.some(combo => combo.members.some(member => member.sharedModelId))
+  const [accounts, sharedModels] = await Promise.all([
+    provider?.enabled ? listProviderApiKeys(provider.id) : [],
+    needsShares ? listSharedModelsForRecipient() : [],
+  ])
+  const data = gatewayModelListing(providers, models, aliases, combos, sharedModels, accounts)
   return Response.json({ object: "list", data }, { headers: { "cache-control": "no-store" } })
 }
 

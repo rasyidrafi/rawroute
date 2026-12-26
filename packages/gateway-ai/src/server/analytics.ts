@@ -1538,24 +1538,23 @@ export async function loadDashboardModelLabels() {
       listAliases(),
       listSharedModelsForRecipient(),
     ])
-    const allModels = new Map<string, typeof models[number]>()
-    for (const model of models) {
-      if (!allModels.has(model.id)) allModels.set(model.id, model)
-    }
-
+    const seen = new Set<string>()
     const labelsByGatewayModel = new Map<string, string>()
-    const upstreamLabels = new Map<string, Set<string>>()
-    for (const model of allModels.values()) {
+    // Only unambiguous upstream names can be used as labels.
+    const upstreamLabels = new Map<string, string | null>()
+    for (const model of models) {
+      if (seen.has(model.id)) continue
+      seen.add(model.id)
       const label = model.name.trim() || model.gatewayModelId
       labelsByGatewayModel.set(model.gatewayModelId, label)
       const upstreamModel = model.upstreamModel.trim()
       if (!upstreamModel) continue
-      const labels = upstreamLabels.get(upstreamModel) || new Set<string>()
-      labels.add(label)
-      upstreamLabels.set(upstreamModel, labels)
+      const previous = upstreamLabels.get(upstreamModel)
+      if (previous === undefined) upstreamLabels.set(upstreamModel, label)
+      else if (previous !== label) upstreamLabels.set(upstreamModel, null)
     }
-    for (const [upstreamModel, labels] of upstreamLabels) {
-      if (labels.size === 1) labelsByGatewayModel.set(upstreamModel, [...labels][0])
+    for (const [upstreamModel, label] of upstreamLabels) {
+      if (label !== null) labelsByGatewayModel.set(upstreamModel, label)
     }
     for (const sharedModel of sharedModels) {
       const label = sharedModel.sourceModelName.trim()
@@ -1594,8 +1593,10 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
       return loadBudgetRows([], windowPromise ? await windowPromise : await getBudgetWindow(), budgets)
     }),
   ]).catch(() => { throw new Error(exactRange ? "Overview data unavailable" : "Usage data unavailable") })
-  const keyMap = new Map(keys.map(key => [key.id, key]))
-  const budgetMap = new Map(budgetData.rows.map(budget => [budget.apiKeyId, budget]))
+  const keyMap = new Map<string, typeof keys[number]>()
+  for (const key of keys) keyMap.set(key.id, key)
+  const budgetMap = new Map<string, typeof budgetData.rows[number]>()
+  for (const budget of budgetData.rows) budgetMap.set(budget.apiKeyId, budget)
   const keyRows = new Map<string, DashboardPayload["keys"][number]>()
   const modelsByKey = new Map<string, Set<string>>()
   // Keep quiet/configured keys visible even when this window has no attempts.
@@ -1611,6 +1612,7 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
   const compact = (query.preset === "today" || query.preset === "yesterday") && trendGranularity === "hourly"
   const presentation = trendGranularity === "hourly" ? "hourly" : "daily"
   const dates = new Map<string, string>()
+  const presentationDates = presentation === trendGranularity ? dates : new Map<string, string>()
   const ends = new Map<string, string>()
   const chartEnd = (at: string, granularity: string) => {
     const key = `${granularity}:${at}`
@@ -1619,11 +1621,11 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
     return value
   }
   const chartBucket = (at: string, granularity: string) => {
-    const key = `${granularity}:${at}`
-    const cached = dates.get(key)
+    const cache = granularity === presentation ? presentationDates : dates
+    const cached = cache.get(at)
     if (cached) return cached
     const value = granularity === "hourly" || granularity === "daily" ? usageCalendarBucket(at, granularity).bucketStart : bucketStart(new Date(at), granularity).toISOString()
-    dates.set(key, value)
+    cache.set(at, value)
     return value
   }
   // Compute presentation boundaries once per bucket, not on every sort comparison.
@@ -1645,24 +1647,23 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
     return value
   }
   const groups = [...presentationBuckets.values()].sort((a,b) => Number(b.whole) - Number(a.whole) || a.start.localeCompare(b.start))
-  const rows = groups.flatMap(group => group.rows.length === 1 ? group.rows : group.rows
-    .map(row => ({ row, order: dimensionOrder(row) }))
-    .sort((a,b) => a.order.localeCompare(b.order))
-    .map(item => item.row))
   let lastEventAt: string | null = null
-  for (const row of rows) {
+  const accumulate = (row: UsageBucket) => {
     const tokens = exactRange ? row.inputTokens + row.outputTokens : row.totalTokens
     if (row.latestEventAt && (!lastEventAt || row.latestEventAt > lastEventAt)) lastEventAt = row.latestEventAt
     const bucket = chartBucket(row.bucketStart, trendGranularity)
-    const next = chartEnd(bucket, trendGranularity)
-    if (row.provenance === "historical" && row.bucketEnd > next) {
+    if (row.provenance === "historical" && row.bucketEnd > chartEnd(bucket, trendGranularity)) {
       usage.coverage.unsupportedTrendSources++
       usage.gaps.push({ from: row.bucketStart, to: row.bucketEnd })
     } else {
-      const point = trend.get(bucket) || { bucketStart: bucket, label: formatAppTrendBucket(bucket, trendGranularity, compact ? "hour" : undefined), requests: 0, tokens: 0, costMicros: 0 }
+      let point = trend.get(bucket)
+      if (!point) {
+        point = { bucketStart: bucket, label: formatAppTrendBucket(bucket, trendGranularity, compact ? "hour" : undefined), requests: 0, tokens: 0, costMicros: 0 }
+        trend.set(bucket, point)
+      }
       point.requests += row.requests; point.tokens += tokens; point.costMicros += row.costMicros
-      trend.set(bucket, point)
     }
+    const modelName = row.gatewayModelId && (labels.get(row.gatewayModelId) || row.gatewayModelId)
     if (row.gatewayKeyId) {
       let keyRow = keyRows.get(row.gatewayKeyId)
       if (!keyRow) {
@@ -1674,14 +1675,35 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
       }
       keyRow.requests += row.requests; keyRow.tokens += tokens; keyRow.costMicros += row.costMicros
       if (row.latestEventAt && (!keyRow.lastUsed || row.latestEventAt > keyRow.lastUsed)) keyRow.lastUsed = row.latestEventAt
-      if (row.gatewayModelId) modelsByKey.get(row.gatewayKeyId)?.add(labels.get(row.gatewayModelId) || row.gatewayModelId)
+      if (modelName) modelsByKey.get(row.gatewayKeyId)?.add(modelName)
     }
-    if (row.gatewayModelId) {
-      const name = labels.get(row.gatewayModelId) || row.gatewayModelId
-      const model = models.get(name) || { model: name, requests: 0, tokens: 0, costMicros: 0 }
+    if (modelName) {
+      let model = models.get(modelName)
+      if (!model) {
+        model = { model: modelName, requests: 0, tokens: 0, costMicros: 0 }
+        models.set(modelName, model)
+      }
       model.requests += row.requests; model.tokens += tokens; model.costMicros += row.costMicros
-      models.set(name, model)
     }
+  }
+  // Reuse sort records across buckets instead of materializing a second full range.
+  // Fixed-width lowercase hex digests have the same lexical and locale order.
+  const ordered: { row: UsageBucket; order: string }[] = []
+  for (const { rows } of groups) {
+    if (rows.length === 1) {
+      accumulate(rows[0]!)
+      continue
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      const order = dimensionOrder(row)
+      const item = ordered[i]
+      if (item) { item.row = row; item.order = order }
+      else ordered.push({ row, order })
+    }
+    ordered.length = rows.length
+    ordered.sort((a,b) => a.order < b.order ? -1 : a.order > b.order ? 1 : 0)
+    for (const item of ordered) accumulate(item.row)
   }
   const allTime = query.preset === "all" && !exactRange
   if (trend.size || !allTime) {
@@ -1706,7 +1728,9 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
       if (!trend.has(bucket)) trend.set(bucket, { bucketStart: bucket, label: formatAppTrendBucket(bucket, trendGranularity, compact ? "hour" : undefined), requests: 0, tokens: 0, costMicros: 0 })
     }
   }
+  let activeKeys = 0
   for (const [id,row] of keyRows) {
+    if (row.requests > 0) activeKeys++
     row.models = [...(modelsByKey.get(id) || [])].sort((a,b) => a.localeCompare(b))
     const budget = budgetMap.get(id)
     if (budget && budgetData.window) row.budget = {
@@ -1732,7 +1756,7 @@ async function buildDashboardPayload(query: DashboardQuery, publicView: boolean,
     } } : {}),
     generatedAt: new Date().toISOString(),
     range: { label: range.label, from, to: range.to.toISOString(), granularity: trendGranularity },
-    summary: { requests: totals.requests, tokens: exactRange ? totals.inputTokens + totals.outputTokens : totals.totalTokens, costMicros: totals.costMicros, activeKeys: [...keyRows.values()].filter(row => row.requests > 0).length, pricedRequests: totals.pricedRequests, unpricedRequests: totals.unpricedRequests },
+    summary: { requests: totals.requests, tokens: exactRange ? totals.inputTokens + totals.outputTokens : totals.totalTokens, costMicros: totals.costMicros, activeKeys, pricedRequests: totals.pricedRequests, unpricedRequests: totals.unpricedRequests },
     trend: [...trend.values()].sort((a,b) => a.bucketStart.localeCompare(b.bucketStart)),
     keys: [...keyRows.values()].sort((a,b) => b.requests - a.requests),
     models: [...models.values()].sort((a,b) => b.costMicros - a.costMicros || b.requests - a.requests),

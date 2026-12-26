@@ -1,4 +1,4 @@
-import { configuredModelTiers } from "./model-pricing"
+import { configuredModelTierLookup, configuredModelTiers } from "./model-pricing"
 import { createHash } from "node:crypto"
 
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
@@ -157,18 +157,45 @@ export async function listSharedModelsForRecipient(recipientWorkspaceId = curren
       const [models, providers] = await Promise.all([listModels(), listProviders()])
       const modelsById = firstById(models)
       const providersById = firstById(providers)
-      let budget: ReturnType<typeof getBudgetWindow> | undefined
-      await Promise.all(grants.map(async share => {
+      const eligible: { share: ModelShare; model: Model; provider: Provider }[] = []
+      for (const share of grants) {
         const model = modelsById.get(share.sourceModelId)
         const source = eligibleSource(model, model && providersById.get(model.providerId))
-        if (!source) return
-        const paused = share.onlyDuringUnlimited && !(await (budget ??= getBudgetWindow())).bypassLimits
-        sources.set(share, { owner, ...source, paused, configuredTiers: await configuredModelTiers(source.model.id) })
-      }))
+        if (source) eligible.push({ share, ...source })
+      }
+      if (!eligible.length) return
+      const [tiers, window] = await Promise.all([
+        configuredModelTierLookup(),
+        eligible.some(({ share }) => share.onlyDuringUnlimited) ? getBudgetWindow() : undefined,
+      ])
+      for (const { share, model, provider } of eligible) {
+        const paused = share.onlyDuringUnlimited && !window?.bypassLimits
+        sources.set(share, { owner, model, provider, paused, configuredTiers: tiers(model.id) })
+      }
     })
   }))
   const views = shares.map(share => viewFor(share, sources.get(share)))
   return views.sort((left, right) => left.ownerWorkspaceName.localeCompare(right.ownerWorkspaceName) || left.sourceModelName.localeCompare(right.sourceModelName))
+}
+
+/** Provider detail needs only active recipient names, not a full share view per model. */
+export async function activeShareRecipients(modelIds: Set<string>) {
+  const owner = currentWorkspaceId()
+  const recipients = new Map<string, string[]>()
+  let names: Map<string, string> | undefined
+  for (const share of await readShares()) {
+    if (share.ownerWorkspaceId !== owner || share.status !== "active" || !modelIds.has(share.sourceModelId)) continue
+    if (!names) {
+      names = new Map()
+      for (const workspace of await listWorkspaces()) names.set(workspace.id, workspace.name)
+    }
+    const name = names.get(share.recipientWorkspaceId) || share.recipientWorkspaceId
+    const group = recipients.get(share.sourceModelId)
+    if (group) group.push(name)
+    else recipients.set(share.sourceModelId, [name])
+  }
+  for (const group of recipients.values()) group.sort((a, b) => a.localeCompare(b))
+  return recipients
 }
 
 export async function listModelSharesForSourceModel(sourceModelId: string, ownerWorkspaceId = currentWorkspaceId()) {

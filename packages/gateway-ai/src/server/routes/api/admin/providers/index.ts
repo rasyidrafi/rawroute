@@ -9,8 +9,11 @@ import { getProvider, listProviders, upsertProvider } from "../../../../store"
 import type { Protocol, Provider } from "../../../../../contracts/domain"
 
 export async function GET(request?: Request) {
-  if (request && new URL(request.url).searchParams.has("accountAdapters")) return Response.json(await accountAdapters(), { headers: { "Cache-Control": "no-store" } })
-  if (request && new URL(request.url).searchParams.has("usageLimits")) return usageLimits()
+  if (request?.url.includes("?")) {
+    const params = new URL(request.url).searchParams
+    if (params.has("accountAdapters")) return Response.json(await accountAdapters(), { headers: { "Cache-Control": "no-store" } })
+    if (params.has("usageLimits")) return usageLimits()
+  }
   const providers = await listProviders()
   return Response.json({ providers })
 }
