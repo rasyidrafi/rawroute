@@ -117,7 +117,7 @@ async function refresh(force: boolean, workspaceId: string): Promise<CodexDiscov
   if (lock === false) return previous || { ...status, error: "Model refresh is already running." }
   try {
     const provider = (await listProviders()).find((entry) => entry.prefix === "codex")
-    if (!provider) return status
+    if (!provider || provider.catalogLink) return status
 
     const initialRevision = routingConfigurationRevision()
     const listed = await listCodexAccounts()
@@ -237,7 +237,7 @@ async function refresh(force: boolean, workspaceId: string): Promise<CodexDiscov
         const saved = await reconcileDiscoveredModel(provider.id, { gatewayModelId, upstreamModel: id, name: observed.name, discovery, fixedCatalogLink })
         if (!model) status.added++
         const schedule = catalog && catalogPricing(catalog)
-        if (schedule) await syncModelPricingVersion({ ...schedule, modelId: saved.id })
+        if (schedule) await syncModelPricingVersion({ ...schedule, modelId: saved.id }, provider.id)
       } catch (error) {
         if (error instanceof Error && error.message === "Custom model owns this gateway ID.") status.skipped++
         else throw error

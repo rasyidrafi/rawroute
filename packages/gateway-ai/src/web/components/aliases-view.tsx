@@ -6,6 +6,7 @@ import { toast } from "sonner"
 
 import { CombosTable } from "./routing-table-layout"
 import { ComboForm } from "./combo-form"
+import { sharedModelLabel } from "../shared-model-label"
 import { ApiRequestError } from "@rawroute/platform/web/api"
 import { useDashboardApi } from "@rawroute/platform/web/api-context"
 import { DashboardPage } from "@rawroute/ui/page-layout"
@@ -28,8 +29,9 @@ type RoutingResponse = { combos: ModelCombo[]; models: Model[]; sharedModels: Sh
 function SourceWorkspace({ model }: { model: SharedModelView }) {
   const id = model.ownerWorkspaceId
   const name = model.ownerWorkspaceName || id
-  if (name !== id || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) return <>{name}</>
-  return <Tooltip><TooltipTrigger render={<button type="button" aria-label={id} />}>{id.slice(0, 8)}…{id.slice(-4)}</TooltipTrigger><TooltipContent>{id}</TooltipContent></Tooltip>
+  const label = sharedModelLabel(id)
+  if (name !== id || label === id) return <>{name}</>
+  return <Tooltip><TooltipTrigger render={<button type="button" aria-label={id} />}>{label}</TooltipTrigger><TooltipContent>{id}</TooltipContent></Tooltip>
 }
 
 export function AliasesView() {
@@ -98,7 +100,7 @@ export function AliasesView() {
             <TableCell text="label" className="whitespace-normal wrap-anywhere">{combo.name || combo.combo}</TableCell>
             <TableCell><CopyableGatewayId id={combo.combo} /></TableCell>
             <TableCell><ol className="flex flex-col gap-1 text-xs">{visibleMembers.map((member, index) => <li key={member.modelId} className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate font-mono">{member.modelId}</span>
+              <span className="truncate font-mono" title={member.modelId}>{member.sharedModelId ? sharedModelLabel(member.modelId) : member.modelId}</span>
               {missingLocal(member) && <Badge variant="destructive">Unavailable</Badge>}
               {member.sharedModelId && <Badge variant={sharedById.get(member.sharedModelId)?.status === "active" ? "secondary" : "destructive"}>{sharedById.get(member.sharedModelId)?.status === "active" ? "Shared" : "Unavailable"}</Badge>}
               {member.reasoning?.mode === "override" && <Badge variant="outline">{member.reasoning.effort}</Badge>}

@@ -69,6 +69,37 @@ async function setup(options: { enabled?: boolean; expiresAt?: string; accountId
   return { provider, account }
 }
 
+for (const backend of ["memory", "sqlite"]) {
+  test(`Codex accepts only behavior edits and lets a linked catalog take over discovery (${backend})`, async () => {
+    if (backend === "sqlite") await useSqlite()
+    const { applyCatalog, getProvider } = await import("../../../packages/gateway-ai/src/server/store")
+    const { POST } = await import("../../../packages/gateway-ai/src/server/routes/api/admin/providers/index")
+    const { provider } = await setup()
+    const save = (patch: Record<string, unknown>) => POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ provider: { originalId: provider.id, ...patch } }) }))
+    expect(provider.supportPromptCacheKey).toBe(true)
+    expect((await save({ supportPromptCacheKey: "false" })).status).toBe(400)
+    expect((await save({ ...provider, prefix: "other", baseUrl: "https://other.example" })).status).toBe(400)
+    const behavior = { supportPromptCacheKey: false, stripPromptCacheOptions: true, reasoningSummaries: true }
+    expect((await save(behavior)).status).toBe(200)
+    const original = await reconcileDiscoveredModel(provider.id, { gatewayModelId: "codex/a", upstreamModel: "a", name: "A", discovery: { stale: false, accountIds: ["acct"] }, fixedCatalogLink: { id: "openai/a", name: "A", source: "models.dev", provider: "openai" } })
+    const entry = (id: string) => ({ id: `remote/${id}`, provider: "remote", name: id, source: "models.dev" as const, family: null, contextLimit: null, contextTiers: [], pricing: { inputMicrosPerMillion: 1, outputMicrosPerMillion: 1, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 } })
+    const result = await applyCatalog(provider.id, { action: "link", providerId: "remote", autoEnable: false }, [entry("a"), entry("b"), entry("gpt-realtime")])
+    expect(result).toMatchObject({ matched: 1, added: 1, conflicts: 1 })
+    expect(await getProvider(provider.id)).toMatchObject({ ...behavior, prefix: "codex", baseUrl: provider.baseUrl, catalogLink: { providerId: "remote" } })
+    await refreshCodexModels(true)
+    expect(mocks.upstream).not.toHaveBeenCalled()
+    const models = await listProviderModels(provider.id)
+    const matched = models.find(model => model.id === original.id)
+    expect(matched).toMatchObject({ source: "linked", linked: { catalogId: "remote/a", followPricing: true } })
+    expect(matched?.fixedCatalogLink).toBeUndefined()
+    expect(matched?.discovery).toBeUndefined()
+    expect(models.find(model => model.upstreamModel === "b")?.enabled).toBe(false)
+    await applyCatalog(provider.id, { action: "unlink" }, [])
+    expect((await getProvider(provider.id))?.catalogLink).toBeUndefined()
+    expect((await listProviderModels(provider.id)).find(model => model.id === original.id)?.source).toBe("custom")
+  })
+}
+
 test("discovers direct Codex model slugs and preserves disabled model state", async () => {
   const { provider } = await setup()
   expect(await listProviderModels(provider.id)).toEqual([])

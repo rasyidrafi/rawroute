@@ -1,6 +1,6 @@
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
 
-import { listModels, listProviderModels, memoryModelExists, modelExistsInTransaction } from "./store"
+import { listModels, listProviderModels, memoryModelConfiguration, memoryModelExists, modelExistsInTransaction, modelInTransaction } from "./store"
 import type { ModelOwnedPricingVersion, PricingJob, PricingRates, PricingContextTier, PricingServiceTier } from "../contracts/domain"
 import { normalizeServiceTier } from "../contracts/service-tier"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
@@ -363,9 +363,10 @@ export async function saveModelPricingVersion(input: ModelPricingInput) {
 }
 
 /** Persist a model pricing schedule only when it differs from the active one. */
-export async function syncModelPricingVersion(input: ModelPricingInput) {
+export async function syncModelPricingVersion(input: ModelPricingInput, discoveryProviderId: string) {
+  // A catalog link can take ownership between discovery and this pricing write.
   if (isMemory()) {
-    if (!(await listPricingModels()).some(model => model.id === input.modelId)) throw new Error("Model not found.")
+    if (memoryModelConfiguration(discoveryProviderId, input.modelId)?.source !== "discovered") return
     const versions = [...workspaceState().modelVersions.values()].filter(version => version.modelId === input.modelId)
     const candidate = createModelPricingVersion(input, versions)
     const current = latestModelSchedule(versions)
@@ -374,7 +375,10 @@ export async function syncModelPricingVersion(input: ModelPricingInput) {
     modelPricingCommitted()
     return candidate
   }
-  return db().runTransaction(transaction => saveChangedModelPricingInTransaction(transaction, input), modelPricingCommitted)
+  return db().runTransaction(async transaction => {
+    if ((await modelInTransaction(transaction, discoveryProviderId, input.modelId))?.source !== "discovered") return
+    return saveChangedModelPricingInTransaction(transaction, input)
+  }, modelPricingCommitted)
 }
 
 export async function configuredModelTiers(modelId:string) {

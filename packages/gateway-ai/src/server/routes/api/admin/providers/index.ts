@@ -5,7 +5,7 @@ import { jsonError } from "@rawroute/observability/contracts/http"
 import { cleanId } from "../../../../model-identifiers"
 import { recordLog } from "../../../../logging"
 import { validateProviderHeaders } from "../../../../provider-headers"
-import { listProviders, upsertProvider } from "../../../../store"
+import { getProvider, listProviders, upsertProvider } from "../../../../store"
 import type { Protocol, Provider } from "../../../../../contracts/domain"
 
 export async function GET(request?: Request) {
@@ -22,6 +22,20 @@ export async function POST(request: Request) {
   if (!input) return jsonError("Provider payload is required.", 400)
 
   try {
+    if (input.originalId !== undefined && typeof input.originalId !== "string") throw new Error("Invalid provider ID.")
+    const behaviorKeys = ["supportPromptCacheKey", "stripPromptCacheOptions", "reasoningSummaries"] as const
+    for (const key of behaviorKeys) {
+      if (input[key] !== undefined && typeof input[key] !== "boolean") throw new Error(`${key} must be a boolean.`)
+    }
+    if (input.originalId && (await getProvider(input.originalId))?.prefix === "codex") {
+      const allowed = new Set<string>(["originalId", ...behaviorKeys])
+      if (Object.keys(input).some(key => !allowed.has(key)) || !behaviorKeys.some(key => input[key] !== undefined)) {
+        throw new Error("Only request behavior can be changed for Codex.")
+      }
+      const provider = await upsertProvider(input)
+      recordLog("admin.provider.saved", { providerId: provider.id }, { level: "info" })
+      return Response.json({ ok: true, providerId: provider.id })
+    }
     const prefix = cleanId(input.prefix || "")
     const name = typeof input.name === "string" ? input.name.trim() : ""
     const rawBaseUrl = typeof input.baseUrl === "string" ? input.baseUrl.trim().replace(/\/$/, "") : ""
@@ -29,9 +43,6 @@ export async function POST(request: Request) {
     if (prefix === "codex") throw new Error("This provider prefix is reserved by RawRoute.")
     if (!["openai-chat", "openai-responses", "anthropic-messages"].includes(input.protocol)) throw new Error("Invalid provider protocol.")
     if (input.authType !== undefined && !["bearer", "x-api-key", "none"].includes(input.authType)) throw new Error("Invalid provider authentication type.")
-    if (input.supportPromptCacheKey !== undefined && typeof input.supportPromptCacheKey !== "boolean") throw new Error("supportPromptCacheKey must be a boolean.")
-    if (input.stripPromptCacheOptions !== undefined && typeof input.stripPromptCacheOptions !== "boolean") throw new Error("stripPromptCacheOptions must be a boolean.")
-    if (input.reasoningSummaries !== undefined && typeof input.reasoningSummaries !== "boolean") throw new Error("reasoningSummaries must be a boolean.")
     new URL(rawBaseUrl)
     const baseUrl = normalizeProviderBaseUrl(input.protocol as Protocol, rawBaseUrl)
     const authType = (input.authType || "bearer") as Provider["authType"]

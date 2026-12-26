@@ -119,7 +119,7 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
     providerId: provider.id,
     providerName: provider.name,
     providerPrefix: provider.prefix,
-    promptCacheKey: provider.prefix === "codex" || protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true,
+    promptCacheKey: protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true,
     stripPromptCacheOptions: protocol !== "anthropic-messages" && provider.stripPromptCacheOptions === true,
     reasoningSummaries: protocol === "openai-responses" && provider.reasoningSummaries === true,
     requestDefaults: target.requestDefaults,

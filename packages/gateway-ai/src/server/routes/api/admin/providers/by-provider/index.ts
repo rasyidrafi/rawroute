@@ -30,11 +30,11 @@ export async function GET(_request: Request, params: { providerId: string }) {
   ])
   if (!provider) return jsonError("Provider not found.", 404)
   const apiKeys = provider.prefix === "codex" ? storedApiKeys.filter((apiKey) => apiKey.credentialKind === "codex-oauth") : storedApiKeys
-  if (provider.prefix === "codex") scheduleCodexModelRefresh()
+  if (provider.prefix === "codex" && !provider.catalogLink) scheduleCodexModelRefresh()
   const prices = await listActiveModelPriceSummaries(models.map(model => model.id))
   return Response.json({
     realtimeModels: provider.prefix === "codex" ? realtimeCatalog(provider, models, apiKeys) : undefined,
-    discovery: provider.prefix === "codex" ? await codexDiscoveryStatus() : undefined,
+    discovery: provider.prefix === "codex" && !provider.catalogLink ? await codexDiscoveryStatus() : undefined,
     provider,
     apiKeys: apiKeys.map((apiKey) => ({ ...apiKey, key: maskApiKey(apiKey.key) })),
     prices,

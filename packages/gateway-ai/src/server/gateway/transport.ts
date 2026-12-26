@@ -199,7 +199,7 @@ function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, 
   if (sessionKey) rememberCodexTransport(sessionKey, transport)
   return {
     transport,
-    cacheSession: caller ? codexCacheSession(payload, request.headers, caller.workspaceId, caller.gatewayKeyId, prepared.codexSessionHint) : undefined,
+    cacheSession: caller && resolved.promptCacheKey ? codexCacheSession(payload, request.headers, caller.workspaceId, caller.gatewayKeyId, prepared.codexSessionHint) : undefined,
     sessionState: codexTransportSessions.get(transport),
     capture: namespace ? { namespace, callerNamespace, sessionKey: session && callerNamespace ? `session:${callerNamespace}:${session}` : undefined, credentialId: credential.id, transport } : undefined,
   }
@@ -564,8 +564,7 @@ function providerHeadersMatch(current: Record<string, string>, prepared: Record<
 
 function providerConfigurationMatches(provider: Provider, resolved: ResolvedGatewayModel) {
   const upstream = resolved.upstream!
-  const promptCacheKey = provider.prefix === "codex"
-    || upstream.protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true
+  const promptCacheKey = upstream.protocol !== "anthropic-messages" && provider.supportPromptCacheKey === true
   return provider.enabled
     && provider.prefix === resolved.providerPrefix
     && provider.baseUrl === upstream.baseUrl

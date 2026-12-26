@@ -64,7 +64,8 @@ export function ProviderModelColumns({ selectAll }: { selectAll?: ReactNode }) {
 
 export function ProviderModelLoadingActions({ codex }: { codex: boolean }) {
   return <div className="flex flex-wrap gap-2">
-    <Button variant="outline" disabled>{codex ? <><RotateCcwIcon />Refresh models</> : <><Link2Icon />Link catalog</>}</Button>
+    <Button variant="outline" disabled><Link2Icon />Link catalog</Button>
+    {codex && <Button variant="outline" disabled><RotateCcwIcon />Refresh models</Button>}
     <Button disabled><PlusIcon />Add model</Button>
   </div>
 }

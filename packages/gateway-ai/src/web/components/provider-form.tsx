@@ -28,8 +28,18 @@ function initialAuthType(provider: Provider | null): AuthType {
   return supportedProviderAuthTypes().includes(configured) ? configured : "bearer"
 }
 
+function ProviderHeaders({ provider }: { provider: Provider | null }) {
+  if (provider?.prefix === "codex") return null
+  const headers = provider?.headers ?? {}
+  return <details className="rounded-md border bg-background">
+    <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium"><BracesIcon className="size-4" />Static headers (JSON){Object.keys(headers).length > 0 && <span className="text-xs font-normal text-muted-foreground">Configured</span>}<ChevronDownIcon className="ml-auto size-4" /></summary>
+    <div className="border-t p-3"><Textarea name="headers" placeholder='{"X-Client-Name": "rawroute"}' defaultValue={JSON.stringify(headers, null, 2)} variant="code" /></div>
+  </details>
+}
+
 export function ProviderForm({ provider, onSave }: { provider: Provider | null; onSave: (provider: Partial<Provider> & { originalId?: string }) => Promise<boolean> }) {
   const [pending, setPending] = useState(false)
+  const codex = provider?.prefix === "codex"
   const [protocol, setProtocol] = useState<Protocol>(provider?.protocol || "openai-chat")
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl || "")
   const [authType, setAuthType] = useState<AuthType>(() => initialAuthType(provider))
@@ -66,17 +76,15 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
       return
     }
     try {
-      await onSave({
-        originalId: provider?.id,
+      const behavior = { originalId: provider?.id, supportPromptCacheKey, stripPromptCacheOptions, reasoningSummaries }
+      await onSave(codex ? behavior : {
+        ...behavior,
         name: String(formData.get("name")),
         prefix: String(formData.get("prefix")),
         baseUrl,
         protocol,
         authType,
         headers,
-        supportPromptCacheKey,
-        stripPromptCacheOptions,
-        reasoningSummaries,
       })
     } finally {
       setPending(false)
@@ -87,9 +95,10 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
     <form onSubmit={submit}>
       <DialogHeader>
         <DialogTitle>{provider ? "Edit provider" : "Add provider"}</DialogTitle>
-        <DialogDescription>Connection settings for this provider. API keys are managed on the provider page.</DialogDescription>
+        <DialogDescription>{codex ? "Choose how RawRoute sends requests to Codex." : "Connection settings for this provider. API keys are managed on the provider page."}</DialogDescription>
       </DialogHeader>
       <div className="grid gap-4 py-4">
+        {!codex && <>
         <FormField label="Name"><Input name="name" defaultValue={provider?.name} placeholder="OpenAI" required /></FormField>
         <div className="grid gap-4 sm:grid-cols-2">
           <FormField label="Prefix"><Input name="prefix" defaultValue={provider?.prefix} placeholder="oa" required /></FormField>
@@ -109,6 +118,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
         </FormField>
         {protocol === "anthropic-messages" && <p className="-mt-2 text-xs text-muted-foreground">RawRoute appends /v1/messages. Enter the base URL with or without a trailing /v1.</p>}
         {protocol !== "anthropic-messages" && <p className="-mt-2 text-xs text-muted-foreground">Credentials use the selected authentication method. Static headers below are forwarded separately.</p>}
+        </>}
         {protocol !== "anthropic-messages" && <div className="grid gap-2">
           <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Request behavior</div>
           <div className="flex items-start justify-between gap-3">
@@ -124,10 +134,7 @@ export function ProviderForm({ provider, onSave }: { provider: Provider | null; 
             <Switch checked={reasoningSummaries} onCheckedChange={(checked) => setReasoningSummaries(checked)} disabled={pending} aria-label="Reasoning summaries" />
           </div>}
         </div>}
-        <details className="rounded-md border bg-background">
-          <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium"><BracesIcon className="size-4" />Static headers (JSON){Object.keys(provider?.headers || {}).length > 0 && <span className="text-xs font-normal text-muted-foreground">Configured</span>}<ChevronDownIcon className="ml-auto size-4" /></summary>
-          <div className="border-t p-3"><Textarea name="headers" placeholder='{"X-Client-Name": "rawroute"}' defaultValue={JSON.stringify(provider?.headers || {}, null, 2)} variant="code" /></div>
-        </details>
+        <ProviderHeaders provider={provider} />
       </div>
       <DialogFooter><FormSubmitButton pending={pending} idleLabel={provider ? "Update provider" : "Save provider"} pendingLabel={provider ? "Updating provider..." : "Saving provider..."} /></DialogFooter>
     </form>

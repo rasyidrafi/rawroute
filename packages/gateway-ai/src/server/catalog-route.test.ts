@@ -59,12 +59,14 @@ test("prune checks the current catalog and rejects malformed settings", async ()
   expect((await POST(request({ action: "prune" }), params)).status).toBe(400)
 })
 
-test("rejects invalid actions and Codex providers", async () => {
+test("rejects invalid actions and accepts Codex catalog links", async () => {
   expect((await POST(request({ action: "link", providerId: "alpha", autoEnable: "yes" }), params)).status).toBe(400)
   expect((await POST(request({ action: "link", providerId: "unknown", autoEnable: false }), params)).status).toBe(400)
   provider = { id: "codex", prefix: "codex" }
-  expect((await POST(request({ action: "unlink" }), params)).status).toBe(404)
   expect(calls).toEqual([])
+  expect((await GET(new Request("http://localhost"), params)).status).toBe(200)
+  expect((await POST(request({ action: "link", providerId: "alpha", autoEnable: false }), params)).status).toBe(200)
+  expect(calls).toHaveLength(1)
 })
 
 test("upstream fallback allows a preview but blocks an initial link with incomplete prices", async () => {

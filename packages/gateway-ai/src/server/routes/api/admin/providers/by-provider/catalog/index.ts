@@ -6,13 +6,13 @@ import { getProvider } from "../../../../../../store"
 
 export async function GET(_request: Request, params: { providerId: string }) {
   const provider = await getProvider(params.providerId)
-  if (!provider || provider.prefix === "codex") return jsonError("Provider not found.", 404)
+  if (!provider) return jsonError("Provider not found.", 404)
   return Response.json({ providers: await catalogProviders(), link: provider.catalogLink ?? null })
 }
 
 export async function POST(request: Request, params: { providerId: string }) {
   const provider = await getProvider(params.providerId)
-  if (!provider || provider.prefix === "codex") return jsonError("Provider not found.", 404)
+  if (!provider) return jsonError("Provider not found.", 404)
   const body: unknown = await request.json().catch(() => null)
   try {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Catalog action is required.")

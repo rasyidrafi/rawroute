@@ -178,7 +178,7 @@ function ProviderDetailContent({ providerId, data, mutate, refreshing }: { provi
       <ProviderCredentialsCard provider={provider} apiKeys={apiKeys} isOAuthProvider={isOAuthProvider} usageData={usageData} usageError={usageError} usageLoading={usageLoading} isPending={isPending} actions={actions} login={login} providerKeyOpen={providerKeyOpen} setProviderKeyOpen={setProviderKeyOpen} editingProviderApiKey={editingProviderApiKey} setEditingProviderApiKey={setEditingProviderApiKey} setToggleAccount={setToggleAccount} setResetAccount={setResetAccount} refreshing={refreshing} />
       <CodexResetDialog resetAccount={resetAccount} setResetAccount={setResetAccount} resetConfirmation={resetConfirmation} setResetConfirmation={setResetConfirmation} isPending={isPending} redeemReset={actions.redeemReset} />
       <CredentialToggleDialog toggleAccount={toggleAccount} setToggleAccount={setToggleAccount} isPending={isPending} onToggle={(account) => account.credentialKind === "codex-oauth" ? actions.setCodexAccountEnabled(account) : actions.setProviderApiKeyEnabled(account)} />
-      <ProviderModelsCard key={`${workspaceId}:${provider.id}`} data={data} mutate={mutate} refreshing={refreshing} />
+      <ProviderModelsCard key={`${workspaceId}:${provider.id}:${provider.catalogLink?.providerId ?? ""}`} data={data} mutate={mutate} refreshing={refreshing} />
       <ProviderRepricingHistory providerId={provider.id} models={data.models} />
     </DashboardPage>
 }
@@ -466,7 +466,7 @@ function ProviderModelName({ model }: { model: ProviderModelRowProps["model"] })
 function ProviderModelRow(props: ProviderModelRowProps) {
   const { model, provider, price, selected, onSelect } = props
   const copy = useDashboardClipboard()
-  const showProtocol = provider.prefix !== "codex"
+  const showProtocol = provider.prefix !== "codex" || !!provider.catalogLink
   const linkedDetails = model.linked
   const gatewayModelId = model.gatewayModelId || model.id
   return <TableRow variant={model.enabled ? "default" : "disabled"}>
@@ -482,7 +482,8 @@ function ProviderModelRow(props: ProviderModelRowProps) {
 
 function ProviderModelsDescription({ data }: { data: ProviderDetailResponse }) {
   const { provider } = data
-  return <CardDescription>{provider.prefix === "codex" ? <>{data.discovery?.succeededAt ? `Last synced: ${formatAppDate(data.discovery.succeededAt)}.` : "Waiting for first sync."}{data.discovery?.error && <details className="text-destructive"><summary>Couldn’t refresh models. Try again.</summary>{data.discovery.error}</details>}</> : provider.catalogLink ? <>Linked to {provider.catalogLink.providerId} · Last synced {formatAppDate(provider.catalogLink.lastSyncedAt)}</> : "Choose which models your apps can use."}</CardDescription>
+  if (provider.catalogLink) return <CardDescription>Linked to {provider.catalogLink.providerId} · Last synced {formatAppDate(provider.catalogLink.lastSyncedAt)}</CardDescription>
+  return <CardDescription>{provider.prefix === "codex" ? <>{data.discovery?.succeededAt ? `Last synced: ${formatAppDate(data.discovery.succeededAt)}.` : "Waiting for first sync."}{data.discovery?.error && <details className="text-destructive"><summary>Couldn’t refresh models. Try again.</summary>{data.discovery.error}</details>}</> : "Choose which models your apps can use."}</CardDescription>
 }
 
 function useProviderModelActions({ provider }: ProviderDetailResponse, mutate: KeyedMutator<ProviderDetailResponse>, resetModelPage: () => void) {
@@ -542,7 +543,7 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
   modelSelection: ReturnType<typeof useModelSelection>
 }) {
   const { provider } = data
-  const showProtocol = provider.prefix !== "codex"
+  const showProtocol = provider.prefix !== "codex" || !!provider.catalogLink
   const { isPending, resetLinkedModel, toggleDiscoveredModel, deleteModel } = actions
   const {
     query, setQuery, statusFilter, setStatusFilter, sourceFilter, setSourceFilter, selection, setSelectedModels,
@@ -582,7 +583,6 @@ function ProviderModelsTable({ data, mutate, actions, selectModel, modelSelectio
 
 function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetailResponse; mutate: KeyedMutator<ProviderDetailResponse>; refreshing: boolean }) {
   const { provider, models, apiKeys } = data
-  const showProtocol = provider.prefix !== "codex"
   const isCodex = provider.prefix === "codex"
   const hasCodexAccount = apiKeys.some(account => account.credentialKind === "codex-oauth")
   const { mutate: refreshCachedResource } = useSWRConfig()
@@ -602,7 +602,11 @@ function ProviderModelsCard({ data, mutate, refreshing }: { data: ProviderDetail
         <CardHeader>
           <CardTitle variant="icon"><BoxesIcon className="size-5" />Models</CardTitle>
           <ProviderModelsDescription data={data} />
-          <CardAction><div className="flex flex-wrap gap-2">{showProtocol && <ProviderCatalog providerId={provider.id} refresh={async () => { resetModelPage(); await mutate() }} />}{isCodex && hasCodexAccount && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}{(!isCodex || hasCodexAccount) && <Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button>}</div></CardAction>
+          <CardAction><div className="flex flex-wrap gap-2">
+            <ProviderCatalog providerId={provider.id} refresh={async () => { resetModelPage(); await mutate() }} />
+            {isCodex && !provider.catalogLink && hasCodexAccount && <Button variant="outline" disabled={refreshingModels} onClick={() => void refreshModels()}>{refreshingModels ? <LoadingSpinner /> : <RotateCcwIcon />}Refresh models</Button>}
+            {(!isCodex || hasCodexAccount) && <Button onClick={() => { if (params.has("modelId")) selectModel(null); setAdding(true) }}><PlusIcon />Add model</Button>}
+          </div></CardAction>
         </CardHeader>
         <Dialog open={adding || Boolean(editingModel)} onOpenChange={open => { if (!open) closeEditor() }}>
           <DialogContent>
@@ -757,7 +761,7 @@ function ProviderDetailsCard({ data, isOAuthProvider, mutate, refreshing }: { da
           <CardDescription><span className="font-mono">{provider.baseUrl}</span></CardDescription>
           <CardAction>
             <div className="flex gap-2">
-              {provider.prefix !== "codex" && <Button size="sm" variant="outline" onClick={() => { setEditingProvider(provider); setProviderOpen(true) }}><PencilIcon />Edit</Button>}
+              <Button size="sm" variant="outline" onClick={() => { setEditingProvider(provider); setProviderOpen(true) }}><PencilIcon />Edit</Button>
               {provider.prefix !== "codex" && <ConfirmAction buttonLabel="Delete provider" title={`Delete ${provider.name}?`} description={`This permanently deletes ${apiKeyCounts.configured} API keys and ${models.length} models attached to this provider.`} pending={isPending(`delete-provider:${provider.id}`)} onConfirm={() => deleteProvider(provider)}><Trash2Icon /></ConfirmAction>}
             </div>
           </CardAction>
@@ -784,7 +788,7 @@ function ProviderDetailsCard({ data, isOAuthProvider, mutate, refreshing }: { da
 function ProviderCacheFacts({ provider }: { provider: Provider }) {
   if (provider.protocol === "anthropic-messages") return null
   return <>
-    <DetailFact label="Prompt cache key" value={provider.prefix === "codex" || provider.supportPromptCacheKey === true ? "Enabled" : "Disabled"} dim />
+    <DetailFact label="Prompt cache key" value={provider.supportPromptCacheKey ? "Enabled" : "Disabled"} dim />
     <DetailFact label="Prompt cache options" value={provider.stripPromptCacheOptions ? "Removed" : "Forwarded"} />
   </>
 }

@@ -15,6 +15,7 @@ import { EmptyState } from "@rawroute/ui/empty-state"
 import { Input } from "@rawroute/ui/input"
 import { AdditionalPayload } from "./additional-payload"
 import { ComboModelPicker } from "./combo-model-picker"
+import { sharedModelLabel } from "../shared-model-label"
 import { comboMembers, memberPolicyConfigHash, normalizeComboCustomPayload, protectedComboPayloadFields } from "../../contracts/combo-reasoning"
 import { cn } from "@rawroute/ui/utils"
 import type { ComboMember, Model, ModelCombo, SharedModelView } from "../../contracts/domain"
@@ -57,7 +58,7 @@ function SortableMemberCard({ member, index, open, policy, payloadDraft, payload
       <Button {...attributes} {...listeners} type="button" size="icon-sm" variant="muted-ghost" className="cursor-grab touch-none active:cursor-grabbing" aria-label={`Drag ${member.modelId} to reorder`}><GripVerticalIcon /></Button>
       <span className="w-5 shrink-0 text-center text-xs tabular-nums text-muted-foreground">{index + 1}</span>
       <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={open} aria-controls={panelId} onClick={onToggle}>
-        <span className="min-w-0 truncate font-mono text-xs font-semibold">{member.modelId}</span>
+        <span className="min-w-0 truncate font-mono text-xs font-semibold" title={member.modelId}>{member.sharedModelId ? sharedModelLabel(member.modelId) : member.modelId}</span>
         {mode === "override" && <Badge variant="outline">{member.reasoning?.effort}</Badge>}
         {member.serviceTier && member.serviceTier !== "provider-default" && <Badge variant="outline">{member.serviceTier.replace(/^tier:/, "")}</Badge>}
         {member.customPayload && <Badge variant="outline">Custom</Badge>}
@@ -90,7 +91,7 @@ export function ComboForm({ combo, models, sharedModels, onSave }: { combo: Mode
   )
   const targets = useMemo(() => {
     const enabledModels = models.filter((model) => model.enabled && !modelUnavailable(model)).map((model) => ({ id: model.gatewayModelId || model.id, label: model.gatewayModelId || model.id, detail: model.name, provider: model.providerName || null, shared: false, tiers:model.configuredTiers||[], modelEffort:model.requestDefaults?.reasoning?.effort, modelTier:model.requestDefaults?.serviceTier }))
-    const shared = sharedModels.filter((model) => model.status === "active" || model.status === "paused").map((model) => ({ id: model.qualifiedModelId, label: model.qualifiedModelId, detail: model.status === "paused" ? `${model.sourceModelName} · Waiting for Unlimited Mode` : model.sourceModelName, provider: model.providerName || null, shared: true, tiers:model.configuredTiers||[], modelEffort:model.defaultEffort, modelTier:model.defaultTier }))
+    const shared = sharedModels.filter((model) => model.status === "active" || model.status === "paused").map((model) => ({ id: model.qualifiedModelId, label: sharedModelLabel(model.qualifiedModelId), detail: model.status === "paused" ? `${model.sourceModelName} · Waiting for Unlimited Mode` : model.sourceModelName, provider: model.providerName || null, shared: true, tiers:model.configuredTiers||[], modelEffort:model.defaultEffort, modelTier:model.defaultTier }))
     return [...enabledModels, ...shared].sort((left, right) => left.label.localeCompare(right.label))
   }, [models, sharedModels])
   const targetById = useMemo(() => new Map(targets.map((target) => [target.id, target])), [targets])

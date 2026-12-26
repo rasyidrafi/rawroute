@@ -1,5 +1,38 @@
 import { expect, test } from "./authenticated.fixture"
 
+test("Codex exposes only request behavior and switches to a selected catalog", async ({ page }) => {
+  await page.goto("/dashboard/ai/codex-providers")
+  const edit = page.getByRole("button", { name: "Edit", exact: true })
+  await edit.click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("switch")).toHaveCount(3)
+  await expect(dialog.getByRole("textbox")).toHaveCount(0)
+  await expect(dialog.getByRole("combobox")).toHaveCount(0)
+  const keys = dialog.getByRole("switch", { name: "Session prompt cache keys" })
+  await expect(keys).toBeChecked()
+  await keys.click()
+  await dialog.getByRole("button", { name: "Update provider" }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.reload()
+  await edit.click()
+  await expect(keys).not.toBeChecked()
+  await keys.click()
+  await dialog.getByRole("button", { name: "Update provider" }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.getByRole("button", { name: "Link catalog" }).click()
+  await dialog.getByRole("checkbox", { name: "Vendor" }).click()
+  await dialog.getByRole("button", { name: "Review changes" }).click()
+  await dialog.getByRole("button", { name: "Link catalog" }).click()
+  await expect(page.getByText(/Linked to vendor · Last synced/)).toBeVisible()
+  await expect(page.getByRole("button", { name: "Change catalog" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Refresh models" })).toHaveCount(0)
+  await expect(page.getByLabel("Filter by source")).toBeVisible()
+  await expect(page.getByText("codex/extra", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Unlink catalog?" }).click()
+  await page.getByRole("button", { name: "Unlink", exact: true }).last().click()
+  await expect(page.getByRole("button", { name: "Link catalog" })).toBeVisible()
+})
+
 test("link, filter, enable, reset and unlink a provider catalog", async ({ page }) => {
   const headers = { "x-rawroute-workspace-id": "default" }
   const created = await page.request.post("/api/admin/providers", { headers, data: { provider: { name: "Catalog provider", prefix: "catalogtest", baseUrl: "https://example.com/v1", protocol: "openai-chat", authType: "bearer" } } })

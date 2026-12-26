@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { ComboModelPicker, groupComboModelOptions } from "../../src/web/components/combo-model-picker"
+import { sharedModelLabel } from "../../src/web/shared-model-label"
+
+test("shared labels shorten only the workspace UUID and retain the full picker ID", () => {
+  const id = "b4d07234-d4a3-4582-b953-4277fcf70b1c/codex/gpt-6.3-astra"
+  const option = { id, label: sharedModelLabel(id), detail: "Astra", shared: true }
+  const html = renderToStaticMarkup(<ComboModelPicker value={id} options={[option]} onChange={() => {}} />)
+  expect(html).toContain(">b4d07234…0b1c/codex/gpt-6.3-astra<")
+  expect(html).toContain(`title="${id}"`)
+  expect(sharedModelLabel(`default/${id}`)).toBe(`default/${id}`)
+})
 
 const options = [
   { id: "vendor/zeta", label: "vendor/zeta", detail: "Zeta", shared: false, provider: "Vendor" },

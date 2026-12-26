@@ -37,7 +37,7 @@ export function ComboModelPicker({ value, options, onChange, disabled }: { value
         {selected
           ? <span className="flex min-w-0 max-w-full flex-1 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">
               <span className="max-w-full truncate font-medium">{selected.detail}</span>
-              {selected.detail !== selected.label && <span title={selected.label} className="max-w-full truncate font-mono text-xs text-muted-foreground">{selected.label}</span>}
+              {selected.detail !== selected.label && <span title={selected.id} className="max-w-full truncate font-mono text-xs text-muted-foreground">{selected.label}</span>}
             </span>
           : <span className="min-w-0 flex-1 truncate text-muted-foreground">Select a local or shared model</span>}
         {selected?.shared && <Badge variant="secondary">Shared</Badge>}
@@ -48,10 +48,10 @@ export function ComboModelPicker({ value, options, onChange, disabled }: { value
           <CommandInput placeholder="Search name, ID, or provider..." aria-label="Search models" value={search} onValueChange={setSearch} />
           <CommandList variant="padded" className="overscroll-contain" aria-label="Models">
             {groups.map((group) => <CommandGroup variant="flush" key={group.provider} heading={`${group.provider} (${group.models.length})`}>
-              {group.models.map((option) => <CommandItem key={option.id} value={`${option.detail} ${option.label} ${option.provider || ""}`} onSelect={() => select(option.id)}>
+              {group.models.map((option) => <CommandItem key={option.id} value={`${option.detail} ${option.id} ${option.provider || ""}`} keywords={[option.label]} onSelect={() => select(option.id)}>
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{option.detail}</div>
-                  {option.detail !== option.label && <div className="truncate font-mono text-xs text-muted-foreground">{option.label}</div>}
+                  {option.detail !== option.label && <div title={option.id} className="truncate font-mono text-xs text-muted-foreground">{option.label}</div>}
                 </div>
                 {option.shared && <Badge variant="secondary">Shared</Badge>}
                 {value === option.id && <CheckIcon aria-hidden className="size-4" />}

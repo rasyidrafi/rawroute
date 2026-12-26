@@ -88,7 +88,7 @@ function AliasesSkeleton() {
 function ProviderDetailSkeleton({ codex }: { codex: boolean }) {
   return <>
     <div><Skeleton className="mb-3 h-8 w-28" /><Skeleton className="h-8 w-56 max-w-full" /><Skeleton className="mt-1 h-5 w-40" /></div>
-    <LoadingCard title="Provider details" action={!codex} description={<Skeleton className="h-5 w-64 max-w-full" />}>
+    <LoadingCard title="Provider details" action description={<Skeleton className="h-5 w-64 max-w-full" />}>
       <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">{["Gateway prefix", "Protocol", "Authentication", "Prompt cache key", ...(codex ? ["Reasoning summaries"] : []), codex ? "Configured accounts" : "Configured keys", "Configured models"].map(label => <div key={label}><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><Skeleton className="mt-1 h-5 w-24 max-w-full" /></div>)}</div>
     </LoadingCard>
     {codex && <RadarCard />}

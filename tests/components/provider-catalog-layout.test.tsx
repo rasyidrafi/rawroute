@@ -23,7 +23,7 @@ test("Codex loading keeps its own actions and columns", () => {
   expect(markup).toContain("Refresh models")
   expect(markup).not.toContain("Built-in voice and screen models")
   expect(markup).not.toContain("Loading built-in realtime models")
-  expect(markup).not.toContain("Link catalog")
+  expect(markup).toContain("Link catalog")
   expect(markup).not.toContain("Select all visible models")
   expect(markup).not.toContain("Filter by source")
 })

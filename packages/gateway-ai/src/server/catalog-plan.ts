@@ -1,4 +1,5 @@
 import type { CatalogReview } from "../contracts/catalog"
+import { builtInCodexModels, isLiveTarget, modelUnavailable } from "../contracts/catalog"
 import type { CanonicalModelSummary, Model, PricingRates, Provider } from "../contracts/domain"
 import { gatewayModelId } from "./model-identifiers"
 import type { ModelPricingInput } from "./model-pricing"
@@ -13,6 +14,7 @@ export type CatalogAction =
 export type CatalogCounts = { added: number; matched: number; custom: number; conflicts: number }
 
 type Change = { model: Model; pricing?: ModelPricingInput }
+const reservedCodexModels = new Set(builtInCodexModels)
 
 function upstream(entry: CanonicalModelSummary) {
   const prefix = `${entry.provider}/`
@@ -84,8 +86,21 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
   }
   const review: CatalogReview | undefined = action.action === "preview" ? { added: [], matched: [], conflicts: [], custom: [], unlisted: [] } : undefined
   const switching = !!link && link.providerId !== action.providerId
-  const originallyLinked = new Set(models.filter(model => model.source === "linked").map(model => model.id))
-  const working = models.map(model => switching && model.source === "linked" ? detached(model) : model)
+  const detachedIds = new Set<string>()
+  const working = models.map(model => {
+    if (switching && model.source === "linked") {
+      detachedIds.add(model.id)
+      return detached(model)
+    }
+    if (provider.prefix !== "codex" || model.source !== "discovered" || isLiveTarget(provider, model)) return model
+    // The selected catalog takes over discovery. Keep IDs, routing references and disabled states.
+    detachedIds.add(model.id)
+    const custom = detached(model)
+    custom.enabled = model.enabled && !modelUnavailable(model)
+    delete custom.discovery
+    delete custom.fixedCatalogLink
+    return custom
+  })
   const occupied = new Set(reserved)
   const claimed = new Set<Model>()
   const uniqueEntries = new Map<string, CanonicalModelSummary>()
@@ -96,6 +111,7 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
       counts.conflicts++
       review?.conflicts.push({ name: entry.name, upstreamId, reason })
     }
+    if (provider.prefix === "codex" && reservedCodexModels.has(upstreamId)) { conflict("Built-in Codex model"); continue }
     const linked = working.filter(model => model.source === "linked" && model.linked?.catalogId === entry.id)
     const candidates = linked.length ? linked : working.filter(model => model.source === "custom" && model.upstreamModel === upstreamId)
     if (candidates.length > 1 || (candidates.length === 1 && claimed.has(candidates[0]))) { conflict("Multiple local matches"); continue }
@@ -105,13 +121,16 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
       claimed.add(existing)
       counts.matched++
       review?.matched.push({ name: existing.name, upstreamId, gatewayId: existing.gatewayModelId })
-      const followPricing = existing.linked?.followPricing ?? false
+      const fromDiscovery = !switching && detachedIds.has(existing.id)
+      const followPricing = existing.linked?.followPricing ?? fromDiscovery
+      if (fromDiscovery) existing.catalogReference = { id: entry.id, source: entry.source, name: entry.name, provider: entry.provider }
       const name = existing.name === existing.linked?.originalName ? entry.name : existing.name
       changes.push({ pricing: followPricing ? pricing(entry) : undefined, model: { ...existing, name, source: "linked", linked: { catalogId: entry.id, promotion: entry.promotion, offer: entry.offer, subscriberPerk: entry.subscriberPerk, listed: true, originalName: entry.name, followPricing } } })
       continue
     }
     let id: string
     try { id = gatewayModelId(provider.prefix, upstreamId) } catch { conflict("Invalid gateway ID"); continue }
+    if (id.startsWith("codex/") && reservedCodexModels.has(id.slice(6))) { conflict("Built-in Codex model"); continue }
     if (occupied.has(id)) { conflict(`Gateway ID ${id} is already in use`); continue }
     occupied.add(id)
     counts.added++
@@ -124,7 +143,7 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
     if (model.linked && uniqueEntries.has(model.linked.catalogId)) continue
     review?.[model.linked ? "unlisted" : "custom"].push({ name: model.name, upstreamId: model.upstreamModel, gatewayId: model.gatewayModelId })
     if (model.source === "linked" && model.linked) changes.push({ model: { ...model, linked: { ...model.linked, listed: false } } })
-    else { counts.custom++; if (switching && originallyLinked.has(model.id)) changes.push({ model }) }
+    else { counts.custom++; if (detachedIds.has(model.id)) changes.push({ model }) }
   }
   if (action.action !== "preview") link = { providerId: action.providerId, autoEnable: action.autoEnable, autoDelete: action.autoDelete ?? false, lastSyncedAt: "" }
   return { counts, link, review, changes: action.action === "preview" ? [] : changes }

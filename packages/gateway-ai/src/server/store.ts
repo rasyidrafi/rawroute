@@ -142,7 +142,7 @@ function initialGatewayApiKey(): ApiKey {
 }
 
 function providerFromSnapshot(snapshot: DocumentSnapshot): Provider {
-  const data = snapshot.data() as Partial<Provider>
+  const data = snapshot.data() as Partial<Provider> & { codexSessionPromptCacheKey?: boolean }
   return {
     id: snapshot.id,
     name: data.name || "",
@@ -152,7 +152,8 @@ function providerFromSnapshot(snapshot: DocumentSnapshot): Provider {
     protocol: data.protocol || "openai-chat",
     authType: data.authType || "bearer",
     headers: data.headers || {},
-    supportPromptCacheKey: data.supportPromptCacheKey === true,
+    // Older Codex records stored false even though session keys were always on.
+    supportPromptCacheKey: data.prefix === "codex" ? data.codexSessionPromptCacheKey !== false : data.supportPromptCacheKey === true,
     stripPromptCacheOptions: data.stripPromptCacheOptions === true,
     reasoningSummaries: data.reasoningSummaries === true,
     enabled: data.enabled !== false,
@@ -219,7 +220,7 @@ function storedProvider(provider: Provider) {
     protocol: provider.protocol,
     authType: provider.authType,
     headers: provider.headers,
-    supportPromptCacheKey: provider.supportPromptCacheKey,
+    ...(provider.prefix === "codex" ? { codexSessionPromptCacheKey: provider.supportPromptCacheKey } : { supportPromptCacheKey: provider.supportPromptCacheKey }),
     stripPromptCacheOptions: provider.stripPromptCacheOptions,
     reasoningSummaries: provider.reasoningSummaries,
     enabled: provider.enabled,
@@ -1574,7 +1575,7 @@ async function sqliteUpsertProvider(input: Partial<Provider> & { originalId?: st
       protocol: input.protocol || existing?.protocol || "openai-chat",
       authType: input.authType || existing?.authType || "bearer",
       headers: input.headers || existing?.headers || {},
-      supportPromptCacheKey: input.supportPromptCacheKey !== undefined ? input.supportPromptCacheKey : (existing?.supportPromptCacheKey ?? expected?.supportPromptCacheKey ?? false),
+      supportPromptCacheKey: input.supportPromptCacheKey ?? existing?.supportPromptCacheKey ?? expected?.supportPromptCacheKey ?? (desiredPrefix === "codex"),
       stripPromptCacheOptions: input.stripPromptCacheOptions ?? existing?.stripPromptCacheOptions ?? expected?.stripPromptCacheOptions ?? false,
       reasoningSummaries: input.reasoningSummaries !== undefined ? input.reasoningSummaries : (existing?.reasoningSummaries ?? expected?.reasoningSummaries ?? false),
       enabled: input.enabled !== undefined ? input.enabled : existing?.enabled !== false,
@@ -1734,6 +1735,7 @@ export async function sqliteUpsertModelInTransaction(transaction: Transaction, p
     if (!providerDocSnapshot.exists) throw new Error("Provider is missing.")
     if (discover) {
       if (providerDocSnapshot.data()?.prefix !== "codex") throw new Error("Discovery requires a Codex provider.")
+      if (providerDocSnapshot.data()?.catalogLink) throw new Error("Codex uses a linked catalog.")
       const matches = await transaction.get(modelsRef(providerId).where("gatewayModelId", "==", input.gatewayModelId).limit(1))
       input = { ...input, originalId: matches.docs[0]?.id }
     }
@@ -2046,7 +2048,7 @@ function memoryUpsertProvider(input: Partial<Provider> & { originalId?: string }
     protocol: input.protocol || existing?.protocol || "openai-chat",
     authType: input.authType || existing?.authType || "bearer",
     headers: input.headers || existing?.headers || {},
-    supportPromptCacheKey: input.supportPromptCacheKey !== undefined ? input.supportPromptCacheKey : (existing?.supportPromptCacheKey ?? expected?.supportPromptCacheKey ?? false),
+    supportPromptCacheKey: input.supportPromptCacheKey ?? existing?.supportPromptCacheKey ?? expected?.supportPromptCacheKey ?? (input.prefix === "codex"),
     stripPromptCacheOptions: input.stripPromptCacheOptions ?? existing?.stripPromptCacheOptions ?? expected?.stripPromptCacheOptions ?? false,
     reasoningSummaries: input.reasoningSummaries !== undefined ? input.reasoningSummaries : (existing?.reasoningSummaries ?? expected?.reasoningSummaries ?? false),
     enabled: input.enabled !== undefined ? input.enabled : existing?.enabled !== false,
@@ -2163,6 +2165,7 @@ function memoryUpsertModel(providerId: string, input: Partial<Model> & { origina
   const slot = state.models.get(providerId) || new Map<string, Model>()
   if (discover) {
     if (provider.prefix !== "codex") throw new Error("Discovery requires a Codex provider.")
+    if (provider.catalogLink) throw new Error("Codex uses a linked catalog.")
     input = { ...input, originalId: [...slot.values()].find((model) => model.gatewayModelId === input.gatewayModelId)?.id }
   }
   const existing = input.originalId ? slot.get(input.originalId) : undefined
@@ -2425,12 +2428,16 @@ export async function applyCatalog(providerId: string, action: CatalogAction, en
   const prune = action.action === "prune" || (action.action === "sync" && action.autoDelete === true)
   const audit = { action: "config.update", resource: "model", result: "success", workspaceId: currentWorkspaceId() } as const
   function prepare(provider: Provider | undefined, models: Model[], reserved: Set<string>) {
-    if (!provider || provider.prefix === "codex") throw new Error("Provider not found.")
+    if (!provider) throw new Error("Provider not found.")
     if (action.action === "sync" && (provider.catalogLink?.providerId !== action.providerId || provider.catalogLink.autoEnable !== action.autoEnable || (provider.catalogLink.autoDelete ?? false) !== (action.autoDelete ?? false))) throw new Error("Catalog link changed. Refresh and retry.")
     const plan = planCatalog(provider, models, reserved, action, entries)
     if (action.action === "reset" && !plan.changes.length) throw new Error("Model is no longer listed in this catalog.")
     const now = new Date().toISOString()
     const next = { ...provider, catalogLink: plan.link }
+    if (action.action === "link") {
+      const enabled = new Set(models.filter(model => model.enabled).map(model => model.id))
+      next.enabledModelCount -= plan.changes.filter(({ model }) => enabled.has(model.id) && !model.enabled).length
+    }
     if (action.action === "toggle") {
       const ids = new Set(action.ids)
       const enabled = models.filter(model => ids.has(model.id) && model.enabled).length
