@@ -605,6 +605,19 @@ function providerJsonResponse(body: Uint8Array, response: Response, prepared: Pr
   }
 }
 
+function orderRetryCredentials(retry: GatewayRetry, credentials: ProviderApiKey[], keys: string[], probeKey?: string) {
+  const byKey = new Map<string, ProviderApiKey>()
+  keys.forEach((key, index) => {
+    // Preserve the first match even if a snapshot contains duplicate IDs.
+    if (!byKey.has(key)) byKey.set(key, credentials[index]!)
+  })
+  const ordered = retry.orderedTargets(keys)
+  const prioritized = probeKey && byKey.has(probeKey)
+    ? [...ordered.filter(key => key === probeKey), ...ordered.filter(key => key !== probeKey)]
+    : ordered
+  return prioritized.map(key => byKey.get(key)!)
+}
+
 async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayModel, converted: PreparedProviderRequest, clientProtocol: Protocol, caller?: GatewayCaller, retry?: GatewayRetry, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
   const credentials = eligibleCredentials(resolved).filter((credential): credential is ProviderApiKey => credential !== undefined)
@@ -622,9 +635,9 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
   let skippedByRetry = false
   const pinned = preferred?.continuation === true
   const targetKey = (credential: ProviderApiKey) => retry!.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId || "", resolved.upstreamModel, credential.id)
-  const orderedCredentials = retry ? retry.orderedTargets(credentials.map(targetKey)).map(key => credentials.find(credential => targetKey(credential) === key)!) : credentials
-  if (probeKey && retry) orderedCredentials.sort((a, b) => Number(targetKey(b) === probeKey) - Number(targetKey(a) === probeKey))
-  const memberKeys = retry ? credentials.filter(credential => !pinned || credential.id === preferred?.credentialId).map(targetKey) : []
+  const keys = retry ? credentials.map(targetKey) : []
+  const orderedCredentials = retry ? orderRetryCredentials(retry, credentials, keys, probeKey) : credentials
+  const memberKeys = pinned ? keys.filter((_, index) => credentials[index]!.id === preferred?.credentialId) : keys
   for (const [index, credential] of orderedCredentials.entries()) {
     if (request.signal.aborted) throw request.signal.reason
     if (retry && gatewayDrainSignal().aborted) return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
@@ -781,15 +794,17 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           if (retry) retry.pin(retry.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId!, resolved.upstreamModel, continuation.credential.credentialId || "__none__"))
         }
 
-        if (retry) memberKeys = credentials.filter(candidate => !continuation.credential || (candidate?.id || null) === continuation.credential.credentialId).map(candidate => targetKey(candidate)!)
+        const keys: string[] = []
         if (retry) for (const candidate of credentials) {
           const key = targetKey(candidate)!
+          keys.push(key)
           if (!retry.canDispatch(key)) {
             attemptedCredentialIds.add(candidate?.id || "__none__")
             skippedByRetry = true
             if (!skippedFailure && retry.previousFailure()) skippedFailure = retry.previousFailure()
           }
         }
+        memberKeys = continuation.credential ? keys.filter((_, index) => (credentials[index]?.id || null) === continuation.credential!.credentialId) : keys
         if (upstream.authType === "none" && attemptedCredentialIds.has("__none__")) {
           return lastFailure ? blockedFailure(lastFailure) : { kind: "blocked", response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
         }
@@ -798,11 +813,8 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         let lease: Extract<ProviderCredentialAdmission, { ok: true }> | undefined
         if (usesCredentialScheduler) {
           const eligible = credentials.filter((value): value is ProviderApiKey => value !== undefined)
-          const rotate = retry && (override !== undefined || retry.hasDispatched(eligible.map(candidate => targetKey(candidate)!)))
-          const ordered = rotate && retry
-            ? retry.orderedTargets(eligible.map(candidate => targetKey(candidate)!)).map(key => eligible.find(candidate => targetKey(candidate) === key)!)
-            : eligible
-          if (override) ordered.sort((a, b) => Number(targetKey(b) === override) - Number(targetKey(a) === override))
+          const rotate = retry && (override !== undefined || retry.hasDispatched(keys))
+          const ordered = rotate && retry ? orderRetryCredentials(retry, eligible, keys, override) : eligible
           override = undefined
           let admission: ProviderCredentialAdmission
           do {

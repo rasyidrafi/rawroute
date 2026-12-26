@@ -272,6 +272,29 @@ test("managed Chat replay restores custom tools without changing the legacy path
   expect(bodies[2].messages).toMatchObject([{ role: "tool", tool_call_id: custom.id, content: "result" }])
 })
 
+test("branched history counts UTF-8, escapes and array separators exactly at the turn limit", () => {
+  const cache = new ResponseStateCache()
+  const scope = { workspaceId: "workspace", keyId: "key", model: "model" }
+  function turn(input: unknown[], output: unknown[], previous_response_id?: string) {
+    const payload = { store: true, input, previous_response_id }
+    const state = cache.resolve(payload, scope)
+    if (!state || state instanceof Response) throw new Error("Expected gateway state")
+    const prepared = cache.prepare(state, "route", payload)
+    if (prepared instanceof Response) throw new Error("Expected provider input")
+    const raw = encoder.encode(JSON.stringify({ ...terminal, output }))
+    return JSON.parse(new TextDecoder().decode(prepared.output.json(raw)))
+  }
+  const first = { role: "user", content: '🧪\n"' }
+  const overhead = encoder.encode(JSON.stringify([first, toolResult, toolCall])).byteLength
+  first.content += "x".repeat(2 * 1024 * 1024 - overhead)
+  const parent = turn([first], [])
+  const exact = turn([toolResult], [toolCall], parent.id)
+  expect(exact.store).toBe(true)
+  expect(turn([], [], exact.id).store).toBe(true)
+  expect(turn([{ ...toolResult, output: toolResult.output + "x" }], [toolCall], parent.id).store).toBe(false)
+  expect(turn([toolResult], [{ ...toolCall, name: toolCall.name + "x" }], parent.id).store).toBe(false)
+})
+
 test("expiration and route scope fail before replay, absent store preserves native passthrough", () => {
   let now = 0
   const cache = new ResponseStateCache(() => now, 100)

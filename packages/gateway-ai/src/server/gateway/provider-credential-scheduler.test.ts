@@ -26,6 +26,37 @@ function admitted(result: ReturnType<ReturnType<typeof createProviderCredentialS
 }
 
 describe("provider credential capacity scheduler", () => {
+  test("keeps rolling counts, refunds and lowered-limit retries exact across prefix compaction", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const scope = { ownerWorkspaceId: "owner", providerId: "provider" }
+    const acquire = (rpmLimit: number) => scheduler.acquire({ ...scope, credentials: [key("a", { rpmLimit })] })
+    for (; now < 8; now++) admitted(acquire(8)).release()
+
+    now = 60_001
+    admitted(acquire(8)).cancelBeforeDispatch()
+    expect(scheduler.isAdmissible({ ...scope, credential: key("a", { rpmLimit: 7 }) })).toBe(true)
+    expect(acquire(4)).toEqual({ ok: false, reason: "rpm_limit", retryAfterMs: 3 })
+    now = 60_003
+    expect(acquire(4)).toEqual({ ok: false, reason: "rpm_limit", retryAfterMs: 1 })
+    now++
+    admitted(acquire(4)).release()
+    expect(acquire(4)).toEqual({ ok: false, reason: "rpm_limit", retryAfterMs: 1 })
+  })
+
+  test("retains session bindings when RPM history expires and a fresh reservation is refunded", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const input = { ownerWorkspaceId: "owner", providerId: "provider", credentials: [key("a"), key("b")] }
+    const sticky = { ...input, sessionScopeHash: session("original") }
+    admitted(scheduler.acquire({ ...sticky, requiredCredentialId: "b" })).release()
+    now = 60_000
+    admitted(scheduler.acquire(sticky)).cancelBeforeDispatch()
+    const retry = admitted(scheduler.acquire(sticky))
+    expect(retry.credential.id).toBe("b")
+    retry.release()
+  })
+
   test("expires RPM attempts at the exact rolling-window boundary", () => {
     let now = 100
     const scheduler = createProviderCredentialScheduler({ now: () => now })

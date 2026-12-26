@@ -85,7 +85,9 @@ export class GatewayRetry {
 
   canDispatch(key: string) {
     if (this.pinned && this.pinned !== key) return false
-    if (this.dispatches >= MAX_DISPATCHES || this.blocked.has(key) || this.invalidModels.has(this.modelKey(key)) || this.admissionBlockedTargets.has(key)) return false
+    if (this.dispatches >= MAX_DISPATCHES || this.blocked.has(key) || this.admissionBlockedTargets.has(key)) return false
+    // Only decode credential keys after a model-wide rejection in this request.
+    if (this.invalidModels.size && this.invalidModels.has(this.modelKey(key))) return false
     const target = this.targets.get(key)
     if (!target) return true
     if (this.round === 0 || target.normalAt > this.now()) return false

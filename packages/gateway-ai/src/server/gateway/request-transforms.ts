@@ -2,14 +2,20 @@ import { decodePayload, prepareProviderRequest as prepare, ProtocolConversionErr
 import { record, rules, type Rule } from "../../contracts/request-transforms"
 
 type Dict = Record<string, unknown>
-function matches(item: unknown, conditions?: Dict) {
-  if (!conditions) return true
-  return record(item) && Object.entries(conditions).every(([key, test]) => {
-    const value = item[key]
-    return Object.hasOwn(item, key) && (record(test)
-      ? typeof value === "string" && value.startsWith(String(test.startsWith))
-      : value === test)
-  })
+function matcher(conditions?: Dict) {
+  if (!conditions) return () => true
+  const tests = Object.entries(conditions)
+  return (item: unknown) => {
+    if (!record(item)) return false
+    for (const [key, test] of tests) {
+      if (!Object.hasOwn(item, key)) return false
+      const value = item[key]
+      if (record(test)) {
+        if (typeof value !== "string" || !value.startsWith(String(test.startsWith))) return false
+      } else if (value !== test) return false
+    }
+    return true
+  }
 }
 function location(root: Dict, path: string, create: boolean) {
   const parts = path.split(".")
@@ -39,20 +45,23 @@ function apply(root: Dict, rule: Rule) {
   const { parent, key } = at
   const current = Object.hasOwn(parent, key) ? parent[key] : undefined
   switch (rule.op) {
-    case "filter":
+    case "filter": {
       if (!Array.isArray(current)) break
-      if (!rule.field) parent[key] = current.filter(item => !matches(item, rule.remove))
+      const remove = matcher(rule.remove)
+      const where = matcher(rule.where)
+      if (!rule.field) parent[key] = current.filter(item => !remove(item))
       else for (const item of current) {
-        if (!record(item) || !matches(item, rule.where)) continue
+        if (!record(item) || !where(item)) continue
         const nested = location(item, rule.field, false)
         if (!nested) continue
         const entries = nested.parent[nested.key]
-        if (Array.isArray(entries)) nested.parent[nested.key] = entries.filter(entry => !matches(entry, rule.remove))
+        if (Array.isArray(entries)) nested.parent[nested.key] = entries.filter(entry => !remove(entry))
       }
       if (rule.path === "tools" && rule.field === "tools") {
-        parent[key] = current.filter(tool => !record(tool) || tool.type !== "namespace" || !matches(tool, rule.where) || !Array.isArray(tool.tools) || tool.tools.length)
+        parent[key] = current.filter(tool => !record(tool) || tool.type !== "namespace" || !where(tool) || !Array.isArray(tool.tools) || tool.tools.length)
       }
       break
+    }
     case "delete": delete parent[key]; break
     case "set": parent[key] = structuredClone(rule.value); break
     case "merge": {
@@ -106,7 +115,7 @@ function prepareTransformedRequest(body: Uint8Array, resolved: Options, protocol
   const base = staticFields(defaults)
   const override = staticFields(custom)
   for (const rule of [...rules(defaults), ...resolved.aliasTransforms ?? [], ...rules(custom)]) {
-    if (!matches(input, rule.when)) continue
+    if (rule.when && !matcher(rule.when)(input)) continue
     apply(input, rule)
     // Static fields are applied again after conversion. Don't restore filtered entries.
     if (rule.op === "filter" || rule.op === "delete") {

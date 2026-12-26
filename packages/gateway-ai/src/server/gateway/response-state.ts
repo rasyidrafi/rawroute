@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import { responseReferences, takeSseEvent } from "@zenmux/rosetta-ai/rawroute"
 import type { ResolvedGatewayModel } from "./model-resolution"
@@ -15,6 +16,13 @@ export type ContinuationState = { caller: string; parent?: string; entry?: Entry
 
 function object(value: unknown): Json | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined
+}
+
+// History consists of parsed JSON items. Count only the appended array, dropping
+// its brackets and adding a comma when the existing array isn't empty ([]).
+function appendedBytes(bytes: number, items: Json[]) {
+  if (!items.length) return bytes
+  return bytes + Buffer.byteLength(JSON.stringify(items)) - 2 + (bytes > 2 ? 1 : 0)
 }
 
 function fingerprint(value: unknown) {
@@ -150,20 +158,21 @@ export class ResponseStateCache {
     const adaptation = chat ? replayChatInput(history) : undefined
     const upstream: Json = { ...payload, input: adaptation?.input ?? history, store: false }
     delete upstream.previous_response_id
-    const oversized = state.store && encoder.encode(JSON.stringify(history)).byteLength > maxTurnBytes
-    return { upstream, finalize: adaptation?.finalize, output: this.capture(state, route, history, state.store && !oversized) }
+    const bytes = state.store ? appendedBytes(state.entry?.bytes ?? 2, input as Json[]) : undefined
+    return { upstream, finalize: adaptation?.finalize, output: this.capture(state, route, history, bytes) }
   }
 
-  private capture(state: ContinuationState, route: string, input: Json[], canStore: boolean) {
+  private capture(state: ContinuationState, route: string, input: Json[], inputBytes: number | undefined) {
     const id = prefix + crypto.randomUUID()
+    const canStore = inputBytes !== undefined && inputBytes <= maxTurnBytes
     const save = (response: Json): boolean => {
       if (!canStore || response.status !== "completed" || response.error != null || response.incomplete_details != null || !Array.isArray(response.output)) return false
       const output = response.output.map(object)
       if (!output.every(isReplayable)) return false
+      const bytes = appendedBytes(inputBytes, output as Json[])
+      if (bytes > maxTurnBytes) return false
       // Keep opaque reasoning and item IDs paired with the original tool calls.
       const history = [...input, ...output as Json[]]
-      const bytes = encoder.encode(JSON.stringify(history)).byteLength
-      if (bytes > maxTurnBytes) return false
       this.prune()
       this.entries.set(id, { caller: state.caller, route, history, bytes, expires: this.now() + this.ttl })
       this.bytes += bytes

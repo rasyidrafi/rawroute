@@ -45,6 +45,17 @@ test("ordered conditional rules run model first then member, preserving static f
   expect(result.payload.metadata).not.toHaveProperty("label")
 })
 
+test("nested filters require every condition and prune only matching empty namespaces", () => {
+  const member = { type: "function", name: "drop_me" }
+  const kept = [null, { name: "drop_me" }, { ...member, type: "custom" }, bash]
+  const namespace = { type: "namespace", name: "muse", tools: [member] }
+  const other = { ...namespace, name: "other" }
+  const tools = [namespace, other, { ...namespace, tools: [...Array(1000).fill(member), ...kept] }]
+  const rule = { ...filter, remove: { name: { startsWith: "drop_" }, type: "function" } }
+  const result = prepareProviderRequest(encode({ ...input, tools }), { ...target, aliasTransforms: [rule] }, "openai-responses")
+  expect(result.payload.tools).toEqual([other, { ...namespace, tools: kept }])
+})
+
 test("both editors reject invalid, protected and unsafe transforms", () => {
   for (const normalize of [normalizeComboCustomPayload, normalizeModelDefaultPayload]) {
     for (const rule of [{ op: "eval", path: "tools" }, { ...filter, remove: {} }, { op: "rename", path: "tags", to: "model" }, ...["stream", "input", "messages", "extra_body.model", "a.__proto__.x", "constructor", "service_tier"].map(path => ({ op: "delete", path }))]) {

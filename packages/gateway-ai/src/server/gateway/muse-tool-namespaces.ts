@@ -59,6 +59,7 @@ export function museToolNamespaces(payload: Payload) {
     const decoder = new TextDecoder()
     const encoder = new TextEncoder()
     let buffer = ""
+    let trailingCR = false
     function drain(controller: TransformStreamDefaultController<Uint8Array>) {
       while (true) {
         const next = takeSseEvent(buffer)
@@ -80,7 +81,14 @@ export function museToolNamespaces(payload: Payload) {
     }
     return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
-        buffer += decoder.decode(chunk, { stream: true })
+        const text = decoder.decode(chunk, { stream: true })
+        if (!text) return
+        buffer += text
+        // Don't rescan a growing data line on every chunk. A pending CR
+        // can complete a separator even when the new text has no newline.
+        const check = trailingCR || /[\r\n]/.test(text)
+        trailingCR = text.endsWith("\r")
+        if (!check) return
         drain(controller)
       },
       flush(controller) {

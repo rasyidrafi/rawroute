@@ -8,6 +8,7 @@ import { normalizeRoutingFailure } from "./gateway"
 import type { Protocol } from "../../contracts/domain"
 import { resolveGatewayModel, type ResolvedGatewayModel } from "./model-resolution"
 import { createProviderCredentialScheduler, type ProviderCredentialScheduler } from "./provider-credential-scheduler"
+import { GatewayRetry } from "./retry"
 import { prepareProviderRequest, proxyToProvider } from "./transport"
 
 const encoder = new TextEncoder()
@@ -110,6 +111,40 @@ afterEach(async () => {
   await closeLocalDatabase()
   Object.assign(process.env, { STORAGE_BACKEND: "memory", SQLITE_PATH: ":memory:" })
   _resetMemoryBackend()
+})
+
+describe("retry credential ordering", () => {
+  test("prioritizes a Codex probe without disturbing rotation or repeatedly serializing targets", async () => {
+    const retry = new GatewayRetry()
+    const apiKeys = Array.from({ length: 64 }, (_, index) => ({
+      ...resolved.upstream!.apiKeys[0]!, id: `oauth-${index}`, credentialKind: "codex-oauth" as const,
+    }))
+    const model = { ...resolved, upstream: { ...resolved.upstream!, codex: true, apiKeys } }
+    const keys = apiKeys.map(key => retry.key(ownerWorkspace.id, providerId, model.upstreamModel, key.id))
+    retry.dispatched(keys[2]!)
+    const serialize = spyOn(retry, "key")
+    const checked = spyOn(retry, "canDispatch").mockReturnValue(false)
+    const body = encoder.encode(JSON.stringify(requestForProtocol("openai-responses")))
+    const prepared = prepareProviderRequest(body, model, "openai-responses")
+    await runInWorkspace(ownerWorkspace, () => proxyToProvider(new Request("http://rawroute.test"), model, prepared, "openai-responses", caller, scheduler, retry, keys[5]))
+    expect(checked.mock.calls.map(([key]) => key)).toEqual([keys[5], keys[3], keys[4], ...keys.slice(6), ...keys.slice(0, 3)])
+    expect(serialize.mock.calls.length).toBeLessThanOrEqual(2 * keys.length)
+  })
+
+  test("an ordinary probe cannot override a pinned retry target", async () => {
+    const retry = new GatewayRetry()
+    const keys = resolved.upstream!.apiKeys.map(key => retry.key(ownerWorkspace.id, providerId, resolved.upstreamModel, key.id))
+    retry.pin(keys[1]!)
+    const sent: Array<string | null> = []
+    globalThis.fetch = (async (_url, init) => {
+      sent.push(new Headers(init?.headers).get("authorization"))
+      return jsonResponse("retry-pinned")
+    }) as typeof fetch
+    const body = encoder.encode(JSON.stringify(requestForProtocol("openai-responses")))
+    const prepared = prepareProviderRequest(body, resolved, "openai-responses")
+    await runInWorkspace(ownerWorkspace, () => proxyToProvider(new Request("http://rawroute.test", { method: "POST", body }), resolved, prepared, "openai-responses", caller, scheduler, retry, keys[0]))
+    expect(sent).toEqual(["Bearer synthetic-key-second"])
+  })
 })
 
 describe("Muse Ember Responses tool namespaces", () => {

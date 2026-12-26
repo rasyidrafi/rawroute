@@ -1,6 +1,6 @@
 import { resolveSharedModelForRecipient } from "../model-shares"
 import { listAliases, listModels, listProviderApiKeys, listProviders } from "../store"
-import type { AuthType, Model, Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
+import type { AuthType, Model, ModelAlias, Protocol, Provider, ProviderApiKey } from "../../contracts/domain"
 import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { attachWorkspaceActivity } from "@rawroute/platform/server/workspace-activity"
 import { getWorkspace } from "@rawroute/platform/server/runtime"
@@ -54,6 +54,22 @@ function modelGatewayId(model: { gatewayModelId?: string; id: string }) {
 }
 
 // The store replaces its workspace-scoped arrays on refresh or invalidation.
+// Aliases can refresh independently of the provider and model snapshots.
+const aliasIndexes = new WeakMap<ModelAlias[], Map<string, ModelAlias>>()
+
+function findAlias(aliases: ModelAlias[], model: string) {
+  if (aliases.length < 16) return aliases.find(entry => entry.alias === model)
+  let index = aliasIndexes.get(aliases)
+  if (!index) {
+    index = new Map<string, ModelAlias>()
+    for (const entry of aliases) {
+      if (!index.has(entry.alias)) index.set(entry.alias, entry)
+    }
+    aliasIndexes.set(aliases, index)
+  }
+  return index.get(model)
+}
+
 // Reuse lookups only while both snapshots match; never cache credentials.
 interface RoutingIndex {
   providers: Provider[]
@@ -138,7 +154,7 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
 
 export async function resolveGatewayModel(model: string, sharedModelId?: string): Promise<ResolvedGatewayModel> {
   const [aliases, models, providers] = await Promise.all([listAliases(), listModels(), listProviders()])
-  const alias = aliases.find((entry) => entry.alias === model)
+  const alias = findAlias(aliases, model)
   const shareId = sharedModelId || alias?.sharedModelId
   if (shareId) {
     const consumerWorkspaceId = currentWorkspaceId()
