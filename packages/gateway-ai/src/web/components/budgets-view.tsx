@@ -156,7 +156,10 @@ export function BudgetsView() {
   const totalSpentMicros = useMemo(() => (data?.budgets || []).reduce((total, budget) => total + (budget.spentMicros ?? 0), 0), [data?.budgets])
   const totalUsagePercent = budgetUsagePercent(totalAllocatedMicros, totalSpentMicros)
   const usageUnavailable = data?.budgets.some(budget => budget.usageAvailable === false || budget.spentMicros === null)
-  const availableApiKeys = (data?.apiKeys || []).filter((key) => !data?.budgets.some((budget) => budget.apiKeyId === key.id))
+  const availableApiKeys = useMemo(() => {
+    const allocated = new Set(data?.budgets.map(budget => budget.apiKeyId))
+    return (data?.apiKeys ?? []).filter(key => !allocated.has(key.id)).map(key => ({ value: key.id, label: key.name }))
+  }, [data?.apiKeys, data?.budgets])
   const actions = createBudgetActions({ apiPost, apiDelete, apiPatch, mutate: refreshBudgets, setPending, clearSelectedApiKey: () => setApiKeyId("") })
   const sortedBudgets = useMemo(() => sortBudgetEntries(data?.budgets || [], sortBy), [data?.budgets, sortBy])
   useBudgetAutoRefresh(data?.window, mutate)
@@ -178,7 +181,7 @@ export function BudgetsView() {
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex min-w-0 basis-64 grow flex-col gap-2">
-            <Select items={availableApiKeys.map(key => ({ value: key.id, label: key.name }))} value={apiKeyId} onValueChange={(value) => setApiKeyId(value || "")}><SelectTrigger className="w-full min-w-0" aria-label="Gateway key"><SelectValue className="min-w-0" placeholder="Select gateway key" /></SelectTrigger><SelectContent><SelectGroup>{availableApiKeys.map((key) => <SelectItem key={key.id} value={key.id}>{key.name}</SelectItem>)}</SelectGroup></SelectContent></Select>
+            <Select items={availableApiKeys} value={apiKeyId} onValueChange={(value) => setApiKeyId(value || "")}><SelectTrigger className="w-full min-w-0" aria-label="Gateway key"><SelectValue className="min-w-0" placeholder="Select gateway key" /></SelectTrigger><SelectContent><SelectGroup>{availableApiKeys.map((key) => <SelectItem key={key.value} value={key.value}>{key.label}</SelectItem>)}</SelectGroup></SelectContent></Select>
             {!availableApiKeys.length && <EmptyState title={data.apiKeys.length ? "All gateway keys have budgets" : "No gateway keys available"} description={data.apiKeys.length ? "Create another gateway key to add a separate budget." : "Create a gateway key on the Endpoint & API key page before configuring a budget."} icon={KeyRoundIcon} variant="compact" treatment="embedded" className="max-w-sm items-start text-left" />}
           </div>
           <div className="relative min-w-0 basis-40 grow"><DollarSignIcon aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input inset="icon" aria-label="Weekly USD" value={limit} onChange={(event) => setLimit(sanitizeNonNegativeDraft(event.target.value))} type="number" min="0.01" step="0.01" placeholder="e.g. 25.00" /></div>

@@ -11,7 +11,7 @@ export type LogAdmission = { kind: "global" } | WorkspaceLogAdmission;
 export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LOG_CAPACITY) {
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > LOG_CAPACITY ||
       !Number.isInteger(totalCapacity) || totalCapacity < capacity) throw new Error("Invalid log capacity");
-  type Buffer = { entries: LogEntry[]; evicted: number; touched: number };
+  type Buffer = { entries: { entry: LogEntry; sequence: number }[]; evicted: number; touched: number };
   type Admission = { token: symbol; touched: number };
   const buffers = new Map<string, Buffer>();
   const admissions = new Map<string, Admission>();
@@ -23,10 +23,16 @@ export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LO
   function scopeFor(scope: LogScope): { scope: LogScope["kind"]; workspaceId: string | null } {
     return scope.kind === "global" ? { scope: "global", workspaceId: null } : { scope: "workspace", workspaceId: scope.workspaceId };
   }
-  function trimAdmissions(): void {
-    if (admissions.size < MAX_WORKSPACE_LOG_SCOPES) return;
-    const oldest = [...admissions.entries()].sort((left, right) => left[1].touched - right[1].touched)[0];
-    if (oldest) admissions.delete(oldest[0]);
+  function leastRecent(items: ReadonlyMap<string, { touched: number }>, exclude?: string): string | undefined {
+    let oldest: string | undefined;
+    let touched = Infinity;
+    for (const [id, item] of items) {
+      if (id !== exclude && item.touched < touched) {
+        oldest = id;
+        touched = item.touched;
+      }
+    }
+    return oldest;
   }
   function validAdmission(scope: LogAdmission): boolean {
     if (scope.kind === "global") return true;
@@ -37,14 +43,10 @@ export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LO
     const scopeKey = key(scope);
     const found = buffers.get(scopeKey);
     if (found || !create) return found;
-    if (scope.kind === "workspace") {
-      const workspaceBuffers = [...buffers.keys()].filter((item) => item.startsWith("workspace:"));
-      if (workspaceBuffers.length >= MAX_WORKSPACE_LOG_SCOPES) {
-        const oldest = workspaceBuffers
-          .map((item) => [item, buffers.get(item)!] as const)
-          .sort((left, right) => left[1].touched - right[1].touched)[0];
-        if (oldest) { totalEntries -= oldest[1].entries.length; buffers.delete(oldest[0]); }
-      }
+    if (scope.kind === "workspace" && buffers.size >= MAX_WORKSPACE_LOG_SCOPES + Number(buffers.has("global"))) {
+      const oldest = leastRecent(buffers, "global")!;
+      totalEntries -= buffers.get(oldest)!.entries.length;
+      buffers.delete(oldest);
     }
     const created = { entries: [], evicted: 0, touched: ++sequence };
     buffers.set(scopeKey, created);
@@ -52,12 +54,19 @@ export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LO
   }
   function evictTotal(): void {
     while (totalEntries > totalCapacity) {
-      const oldest = [...buffers.entries()]
-        .filter(([, item]) => item.entries.length)
-        .sort((left, right) => entrySequence(left[1].entries[0]!) - entrySequence(right[1].entries[0]!))[0];
+      // Only queue heads can be oldest. Compare numeric order, not public IDs.
+      let oldest: Buffer | undefined;
+      let minSequence = Infinity;
+      for (const candidate of buffers.values()) {
+        const head = candidate.entries[0];
+        if (head && head.sequence < minSequence) {
+          oldest = candidate;
+          minSequence = head.sequence;
+        }
+      }
       if (!oldest) return;
-      oldest[1].entries.shift();
-      oldest[1].evicted++;
+      oldest.entries.shift();
+      oldest.evicted++;
       totalEntries--;
     }
   }
@@ -66,7 +75,7 @@ export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LO
     admitWorkspace(workspaceId: string): WorkspaceLogAdmission {
       let current = admissions.get(workspaceId);
       if (!current) {
-        trimAdmissions();
+        if (admissions.size >= MAX_WORKSPACE_LOG_SCOPES) admissions.delete(leastRecent(admissions)!);
         current = { token: Symbol(workspaceId), touched: ++sequence };
         admissions.set(workspaceId, current);
       } else {
@@ -83,7 +92,7 @@ export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LO
         timestamp: new Date().toISOString(), ...scopeFor(scope),
       };
       if (target.entries.length === capacity) { target.entries.shift(); target.evicted++; totalEntries--; }
-      target.entries.push(entry);
+      target.entries.push({ entry, sequence });
       target.touched = ++sequence;
       totalEntries++;
       evictTotal();
@@ -94,7 +103,7 @@ export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LO
       const structuredScope = scopeFor(scope);
       return {
         ...structuredScope,
-        entries: [...(target?.entries ?? [])].reverse().map((entry) => ({ ...entry, details: { ...entry.details } })),
+        entries: (target?.entries ?? []).map(({ entry }) => ({ ...entry, details: { ...entry.details } })).reverse(),
         capacity,
         evicted: target?.evicted ?? 0,
       };
@@ -119,10 +128,6 @@ export function createLogStore(capacity = LOG_CAPACITY, totalCapacity = TOTAL_LO
       admissions.delete(workspaceId);
     },
   };
-}
-
-function entrySequence(entry: LogEntry): number {
-  return Number(entry.id.slice(entry.id.lastIndexOf(":") + 1));
 }
 
 type LogStore = ReturnType<typeof createLogStore>;

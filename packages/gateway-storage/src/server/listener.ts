@@ -5,7 +5,7 @@ import { getWorkspace } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { runWithGatewayAuditIdentity } from "@rawroute/observability/server/audit-context"
 import { runInRequest, requestContext } from "@rawroute/observability/server/request-context"
-import { classifyStorageRequest, StorageProtocolError, storageErrorResponse } from "./protocol"
+import { classifyStorageRequest, StorageProtocolError, storageErrorResponse, xmlEscape } from "./protocol"
 import { lookupStorageCredential, authorizeStorage, connectionCredentials, storageRemoteAudit, beginMultipart, updateMultipart, finishMultipart, getMultipart, listClientMultiparts } from "./repository"
 import { verifyStorageSignature, StorageSignatureError } from "./signature"
 import { storageUploadBody, StorageStreamAdmission, StorageBodyError } from "./streams"
@@ -20,8 +20,7 @@ const maximumWorkspaceRequests = 16
 const maximumConnections = 128
 const drainTimeoutMs = 30_000
 
-const escapeXml = (value: unknown) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
-const element = (name: string, value: unknown) => `<${name}>${escapeXml(value)}</${name}>`
+const element = (name: string, value: unknown) => `<${name}>${xmlEscape(value)}</${name}>`
 function incomingBody(incoming: IncomingMessage, onRead: () => void) {
   const iterator = incoming[Symbol.asyncIterator]()
   let started = false
@@ -143,7 +142,7 @@ async function dispatch(request: Request, rawUrl: string, incoming: IncomingMess
     let response: Response
     switch (operation.action) {
       case "HeadBucket": await client.headBucket(signal); response = new Response(null); break
-      case "GetBucketLocation": { await client.getBucketLocation(signal); response = xml("LocationConstraint", escapeXml(region === "us-east-1" ? "" : region)); break }
+      case "GetBucketLocation": { await client.getBucketLocation(signal); response = xml("LocationConstraint", xmlEscape(region === "us-east-1" ? "" : region)); break }
       case "ListMultipartUploads": {
         const q = operation.query
         const maximum = Number(q["max-uploads"] || 1000)

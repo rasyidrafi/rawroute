@@ -24,23 +24,45 @@ export function requestLogCursor(query: RequestLogQuery, workspace: string, even
   return Buffer.from(JSON.stringify({ from: query.from, to: query.to, status: query.status, model: query.model, key: query.key, workspace, at: event.completedAt, id: event.id })).toString("base64url")
 }
 
+function compareLatest(a: UsageEvent, b: UsageEvent) {
+  return b.completedAt.localeCompare(a.completedAt) || a.id.localeCompare(b.id)
+}
+
 export function requestLogLatest(events: UsageEvent[]) {
-  return [...events].sort((a, b) => b.completedAt.localeCompare(a.completedAt) || a.id.localeCompare(b.id))[0]!
+  let latest = events[0]!
+  for (let i = 1; i < events.length; i++) {
+    if (compareLatest(events[i]!, latest) < 0) latest = events[i]!
+  }
+  return latest
 }
 
 export function selectRequestLogGroups(events: UsageEvent[], query: RequestLogQuery) {
-  return groupRequestLogEvents(events.filter(event => event.completedAt < query.to)).filter(attempts => {
+  const limit = 26 // 25 requests plus the next-page probe
+  const page: { latest: UsageEvent; attempts: UsageEvent[] }[] = []
+  const candidates = events.filter(event => event.completedAt < query.to && (!query.key || event.gatewayKeyId === query.key))
+  for (const attempts of groupRequestLogEvents(candidates)) {
     const latest = requestLogLatest(attempts)
+    if (latest.completedAt < query.from) continue
+    if (query.after && !(latest.completedAt < query.after.at || latest.completedAt === query.after.at && latest.id > query.after.id)) continue
+    if (page.length === limit && compareLatest(latest, page[limit - 1]!.latest) >= 0) continue
+    if (query.model && !attempts.some(event => [event.gatewayModelId, event.requestedModel, event.routing?.modelId].some(id => id === query.model || (query.upstream && id === query.upstream)))) continue
     const final = attempts.at(-1)!
     const complete = requestLogComplete(final)
     const success = final.status >= 200 && final.status < 300
-    const recovered = complete && success && attempts.some(event => event.status < 200 || event.status >= 300)
-    return latest.completedAt >= query.from && (!query.model || attempts.some(event => [event.gatewayModelId, event.requestedModel, event.routing?.modelId].some(id => id === query.model || (query.upstream && id === query.upstream))))
-      && (!query.key || latest.gatewayKeyId === query.key)
-      && (query.status === "all" || query.status === "incomplete" && !complete || query.status === "success" && complete && success || query.status === "failed" && complete && !success || query.status === "recovered" && recovered)
-      && (!query.after || latest.completedAt < query.after.at || latest.completedAt === query.after.at && latest.id > query.after.id)
-  }).sort((a, b) => {
-    const left = requestLogLatest(a), right = requestLogLatest(b)
-    return right.completedAt.localeCompare(left.completedAt) || left.id.localeCompare(right.id)
-  }).slice(0, 26).flat()
+    if (query.status === "incomplete" && complete) continue
+    if (query.status === "failed" && (!complete || success)) continue
+    if ((query.status === "success" || query.status === "recovered") && (!complete || !success)) continue
+    if (query.status === "recovered" && !attempts.some(event => event.status < 200 || event.status >= 300)) continue
+
+    // Insert after equal groups to preserve stable ordering without sorting the entire history.
+    let low = 0, high = page.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (compareLatest(latest, page[mid]!.latest) < 0) high = mid
+      else low = mid + 1
+    }
+    page.splice(low, 0, { latest, attempts })
+    if (page.length > limit) page.pop()
+  }
+  return page.flatMap(group => group.attempts)
 }

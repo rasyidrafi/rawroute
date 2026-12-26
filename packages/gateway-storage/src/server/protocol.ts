@@ -81,7 +81,12 @@ export function classifyStorageRequest(request: Request, rawUrl?: string) {
   return { action, bucket, key, query, range }
 }
 
-function xmlEscape(value: string) { return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;") }
+export function xmlEscape(value: unknown) {
+  const text = String(value ?? "")
+  // Most fields in a listing need no escaping. Avoid five scans per field.
+  if (!/[&<>"']/.test(text)) return text
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
+}
 
 /** Only closed, static messages go on the wire; never echo URLs or errors. */
 export function storageErrorResponse(code: "AccessDenied" | "SignatureDoesNotMatch" | "InvalidRequest" | "NotImplemented" | "MethodNotAllowed" | "NoSuchBucket" | "NoSuchKey" | "NoSuchUpload" | "InvalidRange" | "EntityTooLarge" | "IncompleteBody" | "XAmzContentSHA256Mismatch" | "SlowDown" | "InternalError", requestId: string, status: number) {

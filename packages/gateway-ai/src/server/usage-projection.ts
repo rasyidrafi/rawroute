@@ -26,7 +26,8 @@ export function usageWorkspace(collection: string, kind: "usageEvents" | "usageR
   return parts.length === 3 && parts[0] === `${usagePrefix(database)}_workspaces` && parts[2] === kind ? parts[1] : undefined
 }
 
-export function emptyUsageMeasures(): UsageMeasures { return Object.fromEntries(usageMeasures.map(key => [key, 0])) as UsageMeasures }
+const zeroMeasures = Object.fromEntries(usageMeasures.map(key => [key, 0])) as UsageMeasures
+export function emptyUsageMeasures(): UsageMeasures { return { ...zeroMeasures } }
 export function validUsageInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 }
 
 function hourIdentity(at: number) {
@@ -150,13 +151,27 @@ export function usageEventMeasures(event: Record<string, unknown>): UsageMeasure
   return result
 }
 
+// Settlements usually share the previous event's calendar intervals. Cache only
+// resolved bounds, never event data; folds and split days use real UTC endpoints.
+type CalendarBounds = ReturnType<typeof usageCalendarBucket>
+let lastIntervals: { zone: string; hourly: CalendarBounds; daily: CalendarBounds } | undefined
+
+function eventIntervals(at: string) {
+  const zone = getAppTimeZone()
+  const last = lastIntervals
+  if (last?.zone === zone && last.hourly.bucketStart <= at && at < last.hourly.bucketEnd
+    && last.daily.bucketStart <= at && at < last.daily.bucketEnd) return last
+  return lastIntervals = { zone, hourly: usageCalendarBucket(at, "hourly"), daily: usageCalendarBucket(at, "daily") }
+}
+
 export function eventUsageBuckets(workspaceId: string, event: Record<string, unknown>): UsageBucket[] {
   if (typeof event.completedAt !== "string") throw new Error("Usage projection requires a completion timestamp")
   const completedAt = new Date(event.completedAt).toISOString()
   if (completedAt !== event.completedAt) throw new Error("Usage projection requires canonical UTC completion timestamps")
   const measures = usageEventMeasures(event)
+  const intervals = eventIntervals(completedAt)
   return (["hourly", "daily"] as const).map(granularity => ({
-    workspaceId, granularity, ...usageCalendarBucket(completedAt, granularity),
+    workspaceId, granularity, ...intervals[granularity],
     gatewayKeyId: typeof event.gatewayKeyId === "string" ? event.gatewayKeyId : "",
     gatewayModelId: typeof event.gatewayModelId === "string" ? event.gatewayModelId : "",
     provenance: "runtime", ...measures, latestEventAt: completedAt,
@@ -276,6 +291,33 @@ function refreshUsageLatest(db: Database, collection: string, bucket: UsageBucke
   bucket.latestSuccessAt = [raw?.latestSuccessAt, ...historical.map(row => row.latestSuccessAt)].filter((at): at is string => Boolean(at)).sort().at(-1) || null
 }
 
+function updateBucketSql(replaceDuration: boolean) {
+  return `UPDATE usage_buckets SET ${usageMeasures.map(key => `${key} = ${key === "durationSumMs" && replaceDuration ? "?" : `${key} + ?`}`).join(",")},
+      provenance = CASE WHEN provenance <> ? THEN 'mixed' ELSE provenance END,
+      latestEventAt = CASE WHEN latestEventAt IS NULL OR ? > latestEventAt THEN ? ELSE latestEventAt END,
+      latestSuccessAt = CASE WHEN latestSuccessAt IS NULL OR ? > latestSuccessAt THEN ? ELSE latestSuccessAt END
+      WHERE ${bucketIdentity}`
+}
+const incrementBucket = updateBucketSql(false)
+const adjustBucketDuration = updateBucketSql(true)
+
+function projectionChanges(workspaceId: string, before: Record<string, unknown> | undefined, after: Record<string, unknown> | undefined) {
+  // Appends already have one positive delta per distinct granularity.
+  if (!before) return after ? eventUsageBuckets(workspaceId, after).map(bucket => ({ bucket, delta: bucket })) : []
+  const changes = new Map<string, { bucket: UsageBucket; delta: UsageMeasures }>()
+  for (const [event, sign] of [[before, -1], [after, 1]] as const) {
+    if (!event) continue
+    for (const bucket of eventUsageBuckets(workspaceId, event)) {
+      const key = usageBucketKey(bucket)
+      const change = changes.get(key) || { bucket, delta: emptyUsageMeasures() }
+      change.bucket = bucket
+      for (const measure of usageMeasures) change.delta[measure] += sign * bucket[measure]
+      changes.set(key, change)
+    }
+  }
+  return changes.values()
+}
+
 /** Runs only inside the document writer's existing SQLite transaction, after its raw mutation. */
 export function projectSqliteUsage(db: Database, collection: string, workspaceId: string, before: Record<string, unknown> | undefined, after: Record<string, unknown> | undefined) {
   if (after) {
@@ -294,18 +336,7 @@ export function projectSqliteUsage(db: Database, collection: string, workspaceId
       }
     }
   }
-  const changes = new Map<string, { bucket: UsageBucket; delta: UsageMeasures }>()
-  for (const [event, sign] of [[before, -1], [after, 1]] as const) {
-    if (!event) continue
-    for (const bucket of eventUsageBuckets(workspaceId, event)) {
-      const key = usageBucketKey(bucket)
-      const change = changes.get(key) || { bucket, delta: emptyUsageMeasures() }
-      change.bucket = bucket
-      for (const measure of usageMeasures) change.delta[measure] += sign * bucket[measure]
-      changes.set(key, change)
-    }
-  }
-  for (const { bucket, delta } of changes.values()) {
+  for (const { bucket, delta } of projectionChanges(workspaceId, before, after)) {
     const latestEventAt = after ? bucket.latestEventAt : null
     const latestSuccessAt = after ? bucket.latestSuccessAt : null
     let durationSum: number | undefined
@@ -314,11 +345,8 @@ export function projectSqliteUsage(db: Database, collection: string, workspaceId
       if (!previous) throw new Error("Missing usage projection bucket")
       durationSum = adjustedDurationSum(previous.durationSumMs, delta.durationSumMs, previous.durationCount + delta.durationCount)
     }
-    const changed = db.query(`UPDATE usage_buckets SET ${usageMeasures.map(key => `${key} = ${key === "durationSumMs" && durationSum !== undefined ? "?" : `${key} + ?`}`).join(",")},
-      provenance = CASE WHEN provenance <> ? THEN 'mixed' ELSE provenance END,
-      latestEventAt = CASE WHEN latestEventAt IS NULL OR ? > latestEventAt THEN ? ELSE latestEventAt END,
-      latestSuccessAt = CASE WHEN latestSuccessAt IS NULL OR ? > latestSuccessAt THEN ? ELSE latestSuccessAt END
-      WHERE ${bucketIdentity}`).run(...usageMeasures.map(key => key === "durationSumMs" && durationSum !== undefined ? durationSum : delta[key]), bucket.provenance, latestEventAt, latestEventAt, latestSuccessAt, latestSuccessAt, ...identity(bucket))
+    const changed = db.query(durationSum === undefined ? incrementBucket : adjustBucketDuration)
+      .run(...usageMeasures.map(key => key === "durationSumMs" && durationSum !== undefined ? durationSum : delta[key]), bucket.provenance, latestEventAt, latestEventAt, latestSuccessAt, latestSuccessAt, ...identity(bucket))
     if (!changed.changes) {
       if (delta.requests <= 0) throw new Error("Missing usage projection bucket")
       putUsageBucket(db, { ...bucket, ...delta, latestEventAt, latestSuccessAt })
