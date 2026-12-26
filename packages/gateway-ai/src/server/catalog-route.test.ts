@@ -10,10 +10,10 @@ mock.module("./store", () => ({
 mock.module("./models-dev", () => ({
   clearModelsDevCanonicalCache: () => {},
   getModelsDevProviders: async () => { if (offline) throw new Error("offline"); return [{ id: "alpha", name: "Alpha", count: 1 }] },
-  getModelsDevCanonicalModels: async (writingProvider?: string) => {
+  getModelsDevCanonicalModels: async (writingProvider?: string, providerId?: string) => {
     if (offline) throw new Error("offline")
     if (writingProvider === "beta") throw new Error("incomplete")
-    return [{ id: "alpha/a", provider: "alpha" }, { id: "beta/b", provider: "beta" }]
+    return [{ id: "alpha/a", provider: "alpha" }, { id: "beta/b", provider: "beta" }].filter(model => !providerId || model.provider === providerId)
   },
 }))
 const { GET, POST } = await import("./routes/api/admin/providers/by-provider/catalog/index")

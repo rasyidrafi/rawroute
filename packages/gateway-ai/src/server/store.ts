@@ -858,6 +858,24 @@ export async function deleteProvider(providerId: string): Promise<void> {
   invalidateRoutingCaches()
 }
 
+// Index each complete SQLite snapshot once. Replacing the snapshot also retires
+// its groups; callers still get their own arrays as they did with filter().
+function providerGroups<T extends { providerId: string }>(compare?: (left: T, right: T) => number) {
+  const snapshots = new WeakMap<T[], Map<string, T[]>>()
+  return (rows: T[], providerId: string) => {
+    let groups = snapshots.get(rows)
+    if (!groups) {
+      groups = Map.groupBy(rows, row => row.providerId)
+      if (compare) for (const group of groups.values()) group.sort(compare)
+      snapshots.set(rows, groups)
+    }
+    return groups.get(providerId)
+  }
+}
+
+const groupedModels = providerGroups<Model>()
+const groupedCredentials = providerGroups<ProviderApiKey>(compareProviderApiKeys)
+
 export async function listProviderApiKeys(providerId: string): Promise<ProviderApiKey[]> {
   if (isMemoryBackend()) {
     const map = ensureMemorySeeded().providerApiKeys.get(providerId) || new Map<string, ProviderApiKey>()
@@ -865,7 +883,7 @@ export async function listProviderApiKeys(providerId: string): Promise<ProviderA
   }
   const state = workspaceCacheState()
   if (state.allProviderApiKeysCache.value && state.allProviderApiKeysCache.expiresAt > Date.now()) {
-    return state.allProviderApiKeysCache.value.filter((apiKey) => apiKey.providerId === providerId).sort(compareProviderApiKeys)
+    return groupedCredentials(state.allProviderApiKeysCache.value, providerId)?.slice() ?? []
   }
   return cachedRead(providerScopedCache(state.providerApiKeysCache, providerId), () => sqliteListProviderApiKeys(providerId))
 }
@@ -940,7 +958,7 @@ export async function getProviderApiKey(providerId: string, apiKeyId: string): P
   const cached = state.providerApiKeysCache.get(providerId)
   if (cached?.value && cached.expiresAt > Date.now()) return cached.value.find((apiKey) => apiKey.id === apiKeyId)
   if (state.allProviderApiKeysCache.value && state.allProviderApiKeysCache.expiresAt > Date.now()) {
-    return state.allProviderApiKeysCache.value.find((apiKey) => apiKey.providerId === providerId && apiKey.id === apiKeyId)
+    return groupedCredentials(state.allProviderApiKeysCache.value, providerId)?.find(apiKey => apiKey.id === apiKeyId)
   }
   const snapshot = await providerApiKeyRef(providerId, apiKeyId).get()
   return snapshot.exists ? providerApiKeyFromSnapshot(snapshot, providerId) : undefined
@@ -1003,7 +1021,7 @@ export async function listProviderModels(providerId: string): Promise<Model[]> {
   }
   const state = workspaceCacheState()
   if (state.modelsCache.value && state.modelsCache.expiresAt > Date.now()) {
-    return state.modelsCache.value.filter((model) => model.providerId === providerId)
+    return groupedModels(state.modelsCache.value, providerId)?.slice() ?? []
   }
   return cachedRead(providerScopedCache(state.providerModelsCache, providerId), () => sqliteListProviderModels(providerId))
 }
@@ -1538,17 +1556,16 @@ async function sqliteUpsertProvider(input: Partial<Provider> & { originalId?: st
     if (prefixMatches.docs.some((document) => document.id !== originalId)) throw new Error("Provider prefix is already in use.")
 
     const existingModels = existing && existing.prefix !== desiredPrefix
-      ? await transaction.get(modelsRef(existing.id))
+      ? new Map((await transaction.get(modelsRef(existing.id))).docs.map(snapshot => [snapshot.id, modelFromSnapshot(snapshot, id)]))
       : undefined
     const migratedModels = existingModels
-      ? migrateProviderModels(existingModels.docs.map((snapshot) => modelFromSnapshot(snapshot, id)), desiredPrefix)
+      ? migrateProviderModels(existingModels.values(), desiredPrefix)
       : undefined
     const migratedReservations = migratedModels
       ? await Promise.all([...migratedModels.values()].map(async (model) => {
           const owner = gatewayIdOwner("model", `${id}:${model.id}`)
           const normalizedId = await assertSqliteGatewayIdAvailable(transaction, model.gatewayModelId, owner)
-          const previous = existingModels!.docs.find((snapshot) => snapshot.id === model.id)!
-          const previousId = normalizedGatewayId(modelFromSnapshot(previous, id).gatewayModelId)
+          const previousId = normalizedGatewayId(existingModels!.get(model.id)!.gatewayModelId)
           const previousReservation = previousId !== normalizedId ? await sqliteGatewayIdReservation(transaction, previousId, owner) : undefined
           return { model, owner, normalizedId, previousReservation }
         }))

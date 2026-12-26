@@ -8,6 +8,21 @@ const model = (overrides: Partial<Model> = {}): Model => ({ id: "existing", prov
 const link = { action: "link", providerId: "remote", autoEnable: false } as const
 
 describe("catalog planner", () => {
+  test("linked matches take precedence even when ambiguous; switching reindexes detached models", () => {
+    const linked = model({ source: "linked", linked: { catalogId: "remote/a", listed: true, originalName: "A" } })
+    const custom = model({ id: "custom" })
+    const entries = [entry("a"), entry("a")]
+    const result = planCatalog(provider, [custom, linked], new Set(), link, entries)
+    expect(result.changes.map(change => change.model.id)).toEqual([linked.id])
+    const ambiguous = planCatalog(provider, [custom, linked, { ...linked, id: "second" }], new Set(), link, entries)
+    expect(ambiguous.counts).toEqual({ added: 0, matched: 0, conflicts: 1, custom: 1 })
+    expect(ambiguous.changes).toEqual([])
+    const previous = { ...provider, catalogLink: { providerId: "previous", autoEnable: false, lastSyncedAt: "" } }
+    const old = model({ source: "linked", linked: { catalogId: "previous/a", listed: true, originalName: "A" } })
+    const switched = planCatalog(previous, [old], new Set(), link, [entry("a"), { ...entry("a"), id: "a" }])
+    expect(switched.counts).toEqual({ added: 0, matched: 1, conflicts: 1, custom: 0 })
+    expect(switched.changes[0].model.id).toBe(old.id)
+  })
   test("matches exactly and preserves user settings on link and sync", () => {
     const original = model({ requestDefaults: { serviceTier: "fast" } })
     const result = planCatalog(provider, [original], new Set([original.gatewayModelId]), link, [entry("a")])

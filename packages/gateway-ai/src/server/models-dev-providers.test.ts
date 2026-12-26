@@ -14,11 +14,35 @@ describe("models.dev provider catalog", () => {
     } })
     expect(await client.getProviders()).toEqual([{ id: "alpha", name: "Alpha", count: 2 }, { id: "beta", name: "beta", count: 1 }])
     expect((await client.getModels()).map(model => model.id)).toEqual(["alpha/one", "alpha/two", "beta/three"])
+    const selected = await client.getModels(undefined, "alpha")
+    expect(selected.map(model => model.id)).toEqual(["alpha/one", "alpha/two"])
+    selected.pop()
+    expect(await client.getModels("alpha", "alpha")).toHaveLength(2)
+    expect(await client.getModels(undefined, "missing")).toEqual([])
     expect(requests).toBe(1)
     client.clear()
     await client.getProviders()
     expect(requests).toBe(2)
   })
+})
+
+test("context overrides replace their own side, preserving the opposite side and sparse editor rates", async () => {
+  const cost = { text: {
+    input: { price: 1, overrides: [
+      { when: { context: { gte: 30 } }, price: 4 },
+      { when: { context: { gt: 9 } }, price: 99 },
+      { when: { context: { gte: 10 } }, cache: { read: 0 } },
+    ] },
+    output: { overrides: [{ when: { context: { gt: 19 } }, price: 3 }] },
+  }, multipliers: [{ when: { speed: { equals: "fast" } }, factor: 2 }] }
+  const client = createModelsDevCatalogClient({ fetchFn: async () => Response.json({ p: { models: { m: { cost } } } }) })
+  const [model] = await client.getModels()
+  expect(model.contextTiers.map(t => [t.thresholdTokens, t.inputMicrosPerMillion, t.outputMicrosPerMillion])).toEqual([
+    [10, 1_000_000, 0], [20, 1_000_000, 3_000_000], [30, 4_000_000, 3_000_000],
+  ])
+  expect(model.pricingInput?.contextTiers.map(t => t.cacheReadMicrosPerMillion)).toEqual([0, 0, undefined])
+  expect(model.pricingInput?.serviceTiers[0].contextTiers.map(t => t.outputMicrosPerMillion)).toEqual([undefined, 6_000_000, 6_000_000])
+  expect(model.serviceTiers?.[0].contextTiers[0].outputMicrosPerMillion).toBe(0)
 })
 
 test("bridge adds only Bynara and shares concurrent loads", async () => {
@@ -77,6 +101,8 @@ test("Kenari union preserves upstream metadata, exact IDs, and the list price on
   client.clear()
   expect((await client.getModels()).map(model => model.id)).toEqual(["kenari/original", "kenari/sale"])
   await expect(client.getModels("kenari")).rejects.toThrow("incomplete")
+  await expect(client.getModels("kenari", "kenari")).rejects.toThrow("incomplete")
+  expect(await client.getModels(undefined, "kenari")).toHaveLength(2)
   const disabled = createModelsDevCatalogClient({ fetchFn: async () => Response.json(upstream) })
   expect(await disabled.getModels("kenari")).toHaveLength(2)
 })

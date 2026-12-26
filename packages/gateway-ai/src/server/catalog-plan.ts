@@ -103,6 +103,18 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
   })
   const occupied = new Set(reserved)
   const claimed = new Set<Model>()
+  // Index after detaching. Null marks ambiguity and must not fall back to a custom match.
+  const linkedById = new Map<string, Model | null>()
+  const customByUpstream = new Map<string, Model | null>()
+  for (const model of working) {
+    if (model.source === "linked" && model.linked) {
+      const id = model.linked.catalogId
+      linkedById.set(id, linkedById.has(id) ? null : model)
+    } else if (model.source === "custom") {
+      const id = model.upstreamModel
+      customByUpstream.set(id, customByUpstream.has(id) ? null : model)
+    }
+  }
   const uniqueEntries = new Map<string, CanonicalModelSummary>()
   for (const entry of entries) if (!uniqueEntries.has(entry.id)) uniqueEntries.set(entry.id, entry)
   for (const entry of uniqueEntries.values()) {
@@ -112,15 +124,15 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
       review?.conflicts.push({ name: entry.name, upstreamId, reason })
     }
     if (provider.prefix === "codex" && reservedCodexModels.has(upstreamId)) { conflict("Built-in Codex model"); continue }
-    const linked = working.filter(model => model.source === "linked" && model.linked?.catalogId === entry.id)
-    const candidates = linked.length ? linked : working.filter(model => model.source === "custom" && model.upstreamModel === upstreamId)
-    if (candidates.length > 1 || (candidates.length === 1 && claimed.has(candidates[0]))) { conflict("Multiple local matches"); continue }
-    const existing = candidates[0]
+    const linked = linkedById.get(entry.id)
+    const existing = linked === undefined ? customByUpstream.get(upstreamId) : linked
+    if (existing === null || (existing && claimed.has(existing))) { conflict("Multiple local matches"); continue }
     if (existing && action.action === "sync" && existing.source === "custom") { counts.conflicts++; continue }
     if (existing) {
       claimed.add(existing)
       counts.matched++
       review?.matched.push({ name: existing.name, upstreamId, gatewayId: existing.gatewayModelId })
+      if (review) continue
       const fromDiscovery = !switching && detachedIds.has(existing.id)
       const followPricing = existing.linked?.followPricing ?? fromDiscovery
       if (fromDiscovery) existing.catalogReference = { id: entry.id, source: entry.source, name: entry.name, provider: entry.provider }
@@ -135,6 +147,7 @@ export function planCatalog(provider: Provider, models: Model[], reserved: Set<s
     occupied.add(id)
     counts.added++
     review?.added.push({ name: entry.name, upstreamId, gatewayId: id })
+    if (review) continue
     changes.push({ model: { id: "", providerId: provider.id, gatewayModelId: id, name: entry.name, upstreamModel: upstreamId, enabled: action.autoEnable, source: "linked", linked: { catalogId: entry.id, promotion: entry.promotion, offer: entry.offer, subscriberPerk: entry.subscriberPerk, listed: true, originalName: entry.name, followPricing: true }, catalogReference: { id: entry.id, source: entry.source, name: entry.name, provider: entry.provider }, createdAt: "" }, pricing: pricing(entry) })
   }
   for (const model of working) {

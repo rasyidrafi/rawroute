@@ -33,7 +33,8 @@ function toCatalogModel(provider: string, modelId: string, value: unknown): Cata
   const family = typeof detail.family === "string" && detail.family.trim() ? detail.family.trim() : null
   const promotion = bridgeCatalogIds.has(provider) ? bridgePromotion(detail) : undefined
   const offer = bridgeCatalogIds.has(provider) ? bridgeOffer(detail) : undefined
-  const model: CatalogModel = { id, name, provider, family, ...modelsDevPricing(detail), pricingInput: modelsDevPricingInput(detail), contextLimit: contextLimit(detail), source: "models.dev" }
+  const pricingInput = modelsDevPricingInput(detail)
+  const model: CatalogModel = { id, name, provider, family, ...modelsDevPricing(detail, pricingInput), pricingInput, contextLimit: contextLimit(detail), source: "models.dev" }
   const perk = asRecord(detail.x_subscriber_perk)
   if (provider === "kenari" && perk?.model === modelId && perk.reset_utc_hour === 0 &&
       typeof perk.daily_tokens === "number" && Number.isSafeInteger(perk.daily_tokens) && perk.daily_tokens > 0 &&
@@ -54,18 +55,18 @@ function toCatalogModel(provider: string, modelId: string, value: unknown): Cata
 }
 
 function buildCatalogModels(catalog: RawCatalog) {
-  const models: CatalogModel[] = []
+  const byId = new Map<string, CatalogModel>()
   for (const [provider, providerValue] of Object.entries(catalog)) {
     const providerRecord = asRecord(providerValue)
     const catalogModels = asRecord(providerRecord?.models)
     if (!catalogModels) continue
     for (const [modelId, value] of Object.entries(catalogModels)) {
       const model = toCatalogModel(provider, modelId, value)
-      if (model) models.push(model)
+      if (model) byId.set(model.id, model)
     }
   }
-  const unique = new Map(models.map((model) => [model.id, model]))
-  return [...unique.values()].sort((left, right) => left.id.localeCompare(right.id))
+  const models = [...byId.values()].sort((left, right) => left.id.localeCompare(right.id))
+  return { models, byId }
 }
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -115,14 +116,18 @@ async function fetchCatalog(fetchFn: FetchLike, url: string, timeout: number, un
 }
 
 function indexCatalog(raw: RawCatalog) {
-  const models = buildCatalogModels(raw)
-  const counts = new Map<string, number>()
-  for (const model of models) counts.set(model.provider, (counts.get(model.provider) || 0) + 1)
-  const providers = [...counts].map(([id, count]) => {
+  const { models, byId } = buildCatalogModels(raw)
+  const byProvider = new Map<string, CatalogModel[]>()
+  for (const model of models) {
+    const group = byProvider.get(model.provider)
+    if (group) group.push(model)
+    else byProvider.set(model.provider, [model])
+  }
+  const providers = [...byProvider].map(([id, group]) => {
     const name = asRecord(raw[id])?.name
-    return { id, name: typeof name === "string" && name.trim() ? name.trim() : id, count }
+    return { id, name: typeof name === "string" && name.trim() ? name.trim() : id, count: group.length }
   }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-  return { models, providers }
+  return { models, providers, byId, byProvider }
 }
 
 // Exact model IDs define the union. Keep upstream metadata and use the
@@ -176,7 +181,7 @@ export class IncompleteBridgeCatalog extends Error {}
 export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: FetchLike; bridgeUrl?: string; socket?: string }) {
   const ttlMs = args?.ttlMs ?? MODELS_DEV_TTL_MS
   const fetchFn = args?.fetchFn ?? fetch
-  type CatalogState = { missing: Set<string>; expiresAt: number; models: CatalogModel[]; providers: ModelsDevProvider[]; byId: Map<string, CatalogModel> }
+  type CatalogState = ReturnType<typeof indexCatalog> & { missing: Set<string>; expiresAt: number }
   let cachedCatalog: CatalogState | undefined
   let pendingLoad: Promise<CatalogState> | undefined
   let generation = 0
@@ -213,20 +218,19 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
         expiresAt = Math.min(expiresAt, Date.now() + 30_000)
       }
     }
-    const { models, providers } = indexCatalog(raw)
-    for (const model of models) {
+    const catalog = indexCatalog(raw)
+    for (const model of catalog.models) {
       const cutoff = model.promotion?.endsAt ?? model.offer?.endsAt
       if (cutoff) expiresAt = Math.min(expiresAt, Date.parse(cutoff))
     }
-    return { models, providers, expiresAt, missing }
+    return { ...catalog, expiresAt, missing }
   }
 
-  async function getCatalog() {
+  async function getCatalog(): Promise<CatalogState> {
     if (cachedCatalog && cachedCatalog.expiresAt > Date.now()) return cachedCatalog
     if (!pendingLoad) {
       const loadGeneration = generation
-      const promise = loadCatalog(loadGeneration).then(({ models, providers, expiresAt, missing }) => {
-        const catalog = { models, providers, missing, byId: new Map(models.map((model) => [model.id, model])), expiresAt }
+      const promise = loadCatalog(loadGeneration).then(catalog => {
         if (loadGeneration === generation) cachedCatalog = catalog
         return catalog
       }).finally(() => {
@@ -244,13 +248,13 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
       cachedCatalog = undefined
       pendingLoad = undefined
     },
-    async getModels(syncProvider?: string) {
+    async getModels(syncProvider?: string, providerId?: string) {
       const catalog = await getCatalog()
       // Reads can fall back to upstream. A partial sync would delist local
       // additions and overwrite the saved end time with a transient sale price.
       if (syncProvider && catalog.missing.has(syncProvider))
         throw new IncompleteBridgeCatalog("The provider catalog is temporarily incomplete. Try syncing again later.")
-      return catalog.models
+      return providerId === undefined ? catalog.models : catalog.byProvider.get(providerId)?.slice() ?? []
     },
     async getProviders() {
       return (await getCatalog()).providers
@@ -272,9 +276,9 @@ export function createModelsDevCatalogClient(args?: { ttlMs?: number; fetchFn?: 
 
 const modelsDevCatalogClient = createModelsDevCatalogClient({ bridgeUrl: process.env.RAWROUTE_BRIDGE_URL, socket: process.env.RAWROUTE_BRIDGE_SOCKET })
 
-export function buildModelsDevCanonicalModels(catalog: RawCatalog) { return buildCatalogModels(catalog) }
+export function buildModelsDevCanonicalModels(catalog: RawCatalog) { return buildCatalogModels(catalog).models }
 
-export async function getModelsDevCanonicalModels(syncProvider?: string) { return modelsDevCatalogClient.getModels(syncProvider) }
+export async function getModelsDevCanonicalModels(syncProvider?: string, providerId?: string) { return modelsDevCatalogClient.getModels(syncProvider, providerId) }
 export async function getModelsDevProviders() { return modelsDevCatalogClient.getProviders() }
 
 function normalizeSearch(value: string) {

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
 import { listModels, listProviders, memoryModelConfiguration, modelInTransaction } from "./store"
 import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/storage-config"
-import type { ModelShare, SharedModelView } from "../contracts/domain"
+import type { Model, ModelShare, Provider, SharedModelView } from "../contracts/domain"
 import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { getWorkspace, listWorkspaces } from "@rawroute/platform/server/runtime"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
@@ -98,16 +98,21 @@ async function writeShares(shares: ModelShare[]) {
   }, invalidateSharesCache)
 }
 
+function eligibleSource(model: Model | undefined, provider: Provider | undefined) {
+  if (!model || !provider || !model.enabled || modelUnavailable(model) || isLiveTarget(provider, model) || provider.enabled === false) return undefined
+  return { model, provider }
+}
+
 async function activeSource(share: ModelShare, includeTiers=true) {
   const owner = await getWorkspace(share.ownerWorkspaceId)
   if (!owner || owner.status !== "active") return undefined
   return runInWorkspace(owner, async () => {
     const [models, providers] = await Promise.all([listModels(), listProviders()])
-    const model = models.find((entry) => entry.id === share.sourceModelId)
-    const provider = model ? providers.find((entry) => entry.id === model.providerId) : undefined
-    if (!model || !provider || !model.enabled || modelUnavailable(model) || isLiveTarget(provider, model) || provider.enabled === false) return undefined
+    const entry = models.find((model) => model.id === share.sourceModelId)
+    const source = eligibleSource(entry, entry && providers.find((provider) => provider.id === entry.providerId))
+    if (!source) return undefined
     const paused = share.onlyDuringUnlimited && !(await getBudgetWindow()).bypassLimits
-    return { owner, model, provider, paused, configuredTiers:includeTiers ? await configuredModelTiers(model.id) : undefined }
+    return { owner, ...source, paused, configuredTiers:includeTiers ? await configuredModelTiers(source.model.id) : undefined }
   })
 }
 
@@ -130,9 +135,39 @@ function viewFor(share: ModelShare, source: Awaited<ReturnType<typeof activeSour
   }
 }
 
+function firstById<T extends { id: string }>(rows: T[]) {
+  const index = new Map<string, T>()
+  for (const row of rows) if (!index.has(row.id)) index.set(row.id, row)
+  return index
+}
+
 export async function listSharedModelsForRecipient(recipientWorkspaceId = currentWorkspaceId()) {
   const shares = (await readShares()).filter((share) => share.recipientWorkspaceId === recipientWorkspaceId)
-  const views = await Promise.all(shares.map(async (share) => viewFor(share, share.status === "active" ? await activeSource(share) : undefined)))
+  const byOwner = Map.groupBy(shares.filter(share => share.status === "active"), share => share.ownerWorkspaceId)
+  const sources = new Map<ModelShare, Awaited<ReturnType<typeof activeSource>>>()
+  await Promise.all(Array.from(byOwner, async ([ownerId, grants]) => {
+    // A single grant needs no catalog indexes.
+    if (grants.length === 1) {
+      sources.set(grants[0], await activeSource(grants[0]))
+      return
+    }
+    const owner = await getWorkspace(ownerId)
+    if (owner?.status !== "active") return
+    await runInWorkspace(owner, async () => {
+      const [models, providers] = await Promise.all([listModels(), listProviders()])
+      const modelsById = firstById(models)
+      const providersById = firstById(providers)
+      let budget: ReturnType<typeof getBudgetWindow> | undefined
+      await Promise.all(grants.map(async share => {
+        const model = modelsById.get(share.sourceModelId)
+        const source = eligibleSource(model, model && providersById.get(model.providerId))
+        if (!source) return
+        const paused = share.onlyDuringUnlimited && !(await (budget ??= getBudgetWindow())).bypassLimits
+        sources.set(share, { owner, ...source, paused, configuredTiers: await configuredModelTiers(source.model.id) })
+      }))
+    })
+  }))
+  const views = shares.map(share => viewFor(share, sources.get(share)))
   return views.sort((left, right) => left.ownerWorkspaceName.localeCompare(right.ownerWorkspaceName) || left.sourceModelName.localeCompare(right.sourceModelName))
 }
 
