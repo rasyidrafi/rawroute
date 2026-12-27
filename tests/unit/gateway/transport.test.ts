@@ -172,6 +172,7 @@ for (const client of protocols) for (const upstream of protocols) {
     const body = clientRequest(client, "client-model", true)
     const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, client)
     const executed = await proxyToProvider(requestFor(client, body), target, prepared, client)
+    expect(new Headers(fetchMock.mock.calls.at(-1)?.[1]?.headers).get("accept")).toBe("text/event-stream")
     expect(executed.response.headers.get("content-type")).toContain("text/event-stream")
     const text = await executed.response.text()
     const usage = await executed.streamUsage
@@ -262,6 +263,27 @@ test("tries eligible credentials in configured order without forwarding the gate
   expect(attempts.map((attempt) => attempt.authorization)).toEqual(["Bearer provider-secret-one", "Bearer provider-secret-two"])
   expect(JSON.stringify(attempts)).not.toContain("rawroute-gateway-secret")
 })
+
+for (const protocol of protocols) {
+  test(`${protocol} sends only protocol and configured headers, never arbitrary client headers`, async () => {
+    const target = resolved(protocol)
+    const body = clientRequest(protocol)
+    const request = requestFor(protocol, body)
+    for (const name of ["Cookie", "CF-Ray", "CDN-Loop", "X-Forwarded-For", "Origin", "Session-Id", "X-Custom", "Accept"]) {
+      request.headers.set(name, "client-only")
+    }
+    request.headers.set("anthropic-version", "2023-06-01")
+    request.headers.set("anthropic-beta", "sample-beta")
+    fetchMock.mockImplementation(async () => Response.json(upstreamResponse(protocol)))
+    await proxyToProvider(request, target, prepareProviderRequest(Buffer.from(JSON.stringify(body)), target, protocol), protocol)
+    const sent = new Headers(fetchMock.mock.calls[0]?.[1]?.headers)
+    expect(Object.fromEntries(sent)).toEqual({
+      "content-type": "application/json",
+      accept: "application/json",
+      ...(protocol === "anthropic-messages" ? { "anthropic-version": "2023-06-01", "anthropic-beta": "sample-beta" } : {}),
+    })
+  })
+}
 
 test("sends Anthropic's fixed version default and keeps an explicit version override", async () => {
   const apiKey = { id: "anthropic-key", providerId: "provider", name: "Anthropic", key: "provider-anthropic-secret", enabled: true, createdAt: "2026-01-01" }

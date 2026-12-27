@@ -305,21 +305,22 @@ function endpointUrl(baseUrl: string, protocol: Protocol, search: string) {
   return url.toString()
 }
 
-function upstreamHeaders(request: Request, providerHeaders: Record<string, string>, credential: ProviderApiKey | undefined, authType: "bearer" | "x-api-key" | "none", protocol: Protocol) {
-  const headers = new Headers()
-  for (const [name, value] of request.headers.entries()) {
-    const lower = name.toLowerCase()
-    if (hopByHopHeaders.has(lower) || lower === "authorization" || lower === "x-api-key" || lower.startsWith("x-rawroute-combo-")) continue
-    if (lower === "x-rawroute-retry-deadline" || lower === "x-rawroute-no-dispatch") continue
-    headers.set(name, value)
+function upstreamHeaders(request: Request, upstream: NonNullable<ResolvedGatewayModel["upstream"]>, stream: boolean, credential?: ProviderApiKey) {
+  const { protocol, authType } = upstream
+  // Start from provider configuration, not the incoming proxy/browser headers.
+  const headers = new Headers(upstream.headers)
+  if (protocol === "anthropic-messages") {
+    for (const name of ["anthropic-version", "anthropic-beta"]) {
+      const value = request.headers.get(name)
+      if (value && !headers.has(name)) headers.set(name, value)
+    }
   }
-  for (const [name, value] of Object.entries(providerHeaders)) headers.set(name, value)
+  if (!headers.has("accept")) headers.set("accept", stream ? "text/event-stream" : "application/json")
   headers.delete("x-rawroute-combo-terminal")
   headers.delete("x-rawroute-combo-member-unavailable")
   headers.delete("x-rawroute-retry-deadline")
   headers.delete("x-rawroute-no-dispatch")
   headers.set("content-type", "application/json")
-  headers.set("accept", request.headers.get("accept") || "application/json")
   if (credential && authType === "bearer") headers.set("authorization", `Bearer ${credential.key}`)
   if (credential && authType === "x-api-key") headers.set("x-api-key", credential.key)
   if (protocol === "anthropic-messages" && !headers.has("anthropic-version")) headers.set("anthropic-version", DEFAULT_ANTHROPIC_API_VERSION)
@@ -474,11 +475,14 @@ function bodyView(bytes: Uint8Array) {
 
 async function makeCodexUpstreamResponse(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey, prepared: PreparedProviderRequest, abort: AbortController, caller?: GatewayCaller, retry?: GatewayRetry, target?: string) {
   const upstream = resolved.upstream!
-  const headers = upstreamHeaders(request, upstream.headers, credential, upstream.authType, upstream.protocol)
+  const headers = upstreamHeaders(request, upstream, prepared.stream, credential)
   const signal = AbortSignal.any([request.signal, abort.signal])
   const loadSession = () => codexSession(resolved, credential)
   const { transport, sessionState, capture, cacheSession } = codexReplayTransport(request, resolved, credential, prepared, caller, loadSession)
-  if (cacheSession && !headers.get("session-id")) headers.set("session-id", cacheSession)
+  // Codex alone uses the client session hint; otherwise use the scoped cache session.
+  const hint = request.headers.get("session-id")
+  const sessionId = hint && /^[a-zA-Z0-9._:-]{1,256}$/.test(hint) ? hint : cacheSession
+  if (sessionId && !headers.has("session-id")) headers.set("session-id", sessionId)
   if (retry && target) codexRetrySignals.set(signal, { retry, target })
   const path = `/v1/responses${new URL(request.url).search}`
   const body = bodyView(prepared.body)
@@ -725,7 +729,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
     ? museToolNamespaces(prepared.payload)
     : undefined
   const url = endpointUrl(upstream.baseUrl, upstream.protocol, new URL(request.url).search)
-  const baseHeaders = upstreamHeaders(request, upstream.headers, undefined, upstream.authType, upstream.protocol)
+  const baseHeaders = upstreamHeaders(request, upstream, prepared.stream)
   const continuation = responseReferencesForOrdinaryRequest(prepared.payload, clientProtocol, resolved, caller)
   if (continuation.error) return { response: continuation.error }
   const namespace = continuation.namespace

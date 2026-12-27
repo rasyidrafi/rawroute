@@ -96,6 +96,32 @@ afterEach(async () => {
   await closeLocalCache()
 })
 
+test("Codex dispatch keeps client credentials, browser and proxy headers out of provider requests", async () => {
+  await runInWorkspace(workspace, async () => {
+    const target = resolved(await addAccount("acct-headers", "provider-access"))
+    target.upstream!.headers = { "x-provider-setting": "configured" }
+    const body = { model: "codex/gpt-5", input: "hello" }
+    const client = request(body)
+    client.headers.set("session-id", "invalid session hint")
+    const privateHeaders = ["cookie", "cf-ray", "cf-connecting-ip", "cdn-loop", "x-forwarded-for", "forwarded", "origin", "referer", "sec-fetch-mode", "x-stainless-lang", "x-private-header", "user-agent"]
+    for (const name of privateHeaders) client.headers.set(name, "client-only")
+    const sent: Headers[] = []
+    globalThis.fetch = mock(async (input, init) => {
+      if (String(input).includes("/models")) return Response.json({ object: "list", data: [] })
+      if (String(input).includes("registry.npmjs.org")) return Response.json({ version: "1.0.0" })
+      sent.push(new Headers(init?.headers))
+      return Response.json(completedResponse("headers-response", "ok"))
+    }) as unknown as typeof fetch
+    const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses")
+    await proxyToProvider(client, target, prepared, "openai-responses", { workspaceId: workspace.id, gatewayKeyId: "test-key" })
+    expect(sent).toHaveLength(1)
+    expect(privateHeaders.filter(name => sent[0]!.get(name) === "client-only")).toEqual([])
+    expect(sent[0]!.get("x-provider-setting")).toBe("configured")
+    expect(sent[0]!.get("authorization")).toBe("Bearer provider-access")
+    expect(sent[0]!.get("session-id")).toMatch(/^[a-f0-9]{64}$/)
+  })
+})
+
 test("continues a Codex retry after slow preparation", async () => {
   const first = await runInWorkspace(workspace, () => addAccount("acct-deadline-a", "first-token"))
   const second = await runInWorkspace(workspace, () => addAccount("acct-deadline-b", "expired-token", new Date(Date.now() - 60_000).toISOString()))
