@@ -241,14 +241,27 @@ function providerResponseHeaders(source: Headers) {
   headers.delete("x-rawroute-retry-deadline")
   headers.delete("x-rawroute-no-dispatch")
   headers.delete("x-rawroute-quota-failure")
+  headers.delete("x-rawroute-retryable")
   return headers
 }
 
+// Client-visible retry contract for ACP/Pi-style agents: every gateway
+// failure says explicitly whether retrying can help, so clients never have
+// to guess from the status code alone. Terminal failures (continuation
+// gone, ambiguous outcome, conversion) are retryable=0; transient capacity
+// failures are retryable=1; Retry-After is only sent when actually known.
+function retryableHeader(status: number, terminal = false) {
+  return !terminal && (status === 429 || status >= 500) ? "1" : "0"
+}
+
 function localProviderError(status: number, code: string, message: string, options: { retryAfterSeconds?: number; terminal?: boolean } = {}) {
-  return Response.json({ error: { code, message } }, {
+  const retryable = retryableHeader(status, options.terminal)
+  const retryAfterSeconds = options.retryAfterSeconds
+  return Response.json({ error: { code, message, retryable: retryable === "1" } }, {
     status,
     headers: {
-      ...(options.retryAfterSeconds !== undefined ? { "retry-after": String(options.retryAfterSeconds) } : {}),
+      "x-rawroute-retryable": retryable,
+      ...(retryAfterSeconds !== undefined ? { "retry-after": String(retryAfterSeconds) } : {}),
       ...(options.terminal ? { "x-rawroute-combo-terminal": "1" } : {}),
     },
   })
@@ -310,7 +323,7 @@ function upstreamHeaders(request: Request, providerHeaders: Record<string, strin
   for (const [name, value] of request.headers.entries()) {
     const lower = name.toLowerCase()
     if (hopByHopHeaders.has(lower) || lower === "authorization" || lower === "x-api-key" || lower.startsWith("x-rawroute-combo-")) continue
-    if (lower === "x-rawroute-retry-deadline" || lower === "x-rawroute-no-dispatch") continue
+    if (lower === "x-rawroute-retry-deadline" || lower === "x-rawroute-no-dispatch" || lower === "x-rawroute-retryable") continue
     headers.set(name, value)
   }
   for (const [name, value] of Object.entries(providerHeaders)) headers.set(name, value)
@@ -522,6 +535,7 @@ function responseFromProviderFailure(failure: ProviderFailure, clientProtocol: P
   const responseHeadersForFailure = responseHeaders(failure.headers)
   if (classifyUpstreamFailure(failure.status, failure.body) === "quota") responseHeadersForFailure.set("x-rawroute-quota-failure", "1")
   if (terminal) responseHeadersForFailure.set("x-rawroute-combo-terminal", "1")
+  responseHeadersForFailure.set("x-rawroute-retryable", retryableHeader(failure.status, terminal))
   if (clientProtocol === upstreamProtocol) {
     return { usage, response: new Response(bodyView(failure.body), { status: failure.status, statusText: failure.statusText, headers: responseHeadersForFailure }) }
   }
@@ -1005,7 +1019,7 @@ export async function proxyToProvider(
   onFailure?: FailureObserver,
 ): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream
-  if (!upstream) return { response: Response.json({ error: { message: "Provider configuration is unavailable." } }, { status: 503 }) }
+  if (!upstream) return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.") }
   if (upstream.codex) return proxyToCodexProvider(request, resolved, prepared, clientProtocol, caller, retry, probeKey, onFailure)
   return proxyToOrdinaryProvider(request, resolved, prepared, clientProtocol, caller, scheduler, retry, probeKey, onFailure)
 }

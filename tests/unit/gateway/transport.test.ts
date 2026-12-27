@@ -565,3 +565,25 @@ test("provider reasoning summaries opt-in yields to combo custom payload reasoni
   const prepared = prepareProviderRequest(new TextEncoder().encode(JSON.stringify(clientRequest("openai-chat"))), target, "openai-chat")
   expect(JSON.parse(new TextDecoder().decode(prepared.body)).reasoning).toMatchObject({ summary: "concise" })
 })
+
+test("local capacity failures carry an explicit retryable contract for agent clients", async () => {
+  const target = { ...resolved("openai-responses"), providerId: undefined }
+  const body = clientRequest("openai-responses")
+  const result = await proxyToProvider(requestFor("openai-responses", body), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses"), "openai-responses")
+  expect(result.response.status).toBe(503)
+  expect(result.response.headers.get("x-rawroute-retryable")).toBe("1")
+  expect(result.response.headers.get("retry-after")).toBeNull()
+  await expect(result.response.json()).resolves.toMatchObject({ error: { code: "provider_configuration_unavailable", retryable: true } })
+})
+
+test("upstream failures are marked retryable by status and cannot spoof the marker", async () => {
+  fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "busy" } }), {
+    status: 503,
+    headers: { "content-type": "application/json", "x-rawroute-retryable": "0" },
+  }))
+  const target = resolved("openai-responses")
+  const body = clientRequest("openai-responses")
+  const result = await proxyToProvider(requestFor("openai-responses", body), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses"), "openai-responses")
+  expect(result.response.status).toBe(503)
+  expect(result.response.headers.get("x-rawroute-retryable")).toBe("1")
+})
