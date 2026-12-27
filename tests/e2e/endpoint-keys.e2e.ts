@@ -10,6 +10,35 @@ async function authenticate(page: Page) {
   }
 }
 
+test("Dangerously Open Mode registers a first hit and keeps the key after deactivation", async ({ page }) => {
+  await authenticate(page)
+  const headers = { "x-rawroute-workspace-id": "default" }
+  const token = `sk-open-${randomUUID()}`
+  const request = (value: string) => page.request.get("/v1/models", { headers: { authorization: `Bearer ${value}` } })
+  const keys = async () => (await (await page.request.get("/api/admin/endpoint-key", { headers })).json() as { apiKeys: { id: string; key: string }[] }).apiKeys
+  const existing = new Set((await keys()).map(key => key.id))
+  await page.goto("/dashboard/ai/endpoint")
+  await page.getByRole("button", { name: "Activate", exact: true }).click()
+  try {
+    await page.getByRole("button", { name: "Activate Dangerously Open Mode" }).click()
+    const deactivate = page.getByRole("button", { name: "Deactivate", exact: true })
+    await expect(deactivate).toBeVisible()
+    expect((await page.request.get("/v1/models")).status()).toBe(401)
+    expect((await request(token)).ok()).toBe(true)
+    const badge = page.getByText("Open Mode", { exact: true })
+    await expect(badge).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText("Value not stored")).toBeVisible()
+    await deactivate.click()
+    await expect(badge).toHaveCount(0)
+    await expect(page.getByText("Value not stored")).toBeVisible()
+    expect((await request(token)).ok()).toBe(true)
+    expect((await request(`${token}-new`)).status()).toBe(401)
+  } finally {
+    await page.request.patch("/api/admin/endpoint-key", { headers, data: { openMode: false } })
+    for (const key of await keys()) if (!key.key && !existing.has(key.id)) await page.request.delete(`/api/admin/api-keys/${key.id}`, { headers })
+  }
+})
+
 test("gateway API keys can be rotated to a custom token without changing identity", async ({ page }) => {
   await authenticate(page)
   const keyName = `Rotation test ${randomUUID()}`

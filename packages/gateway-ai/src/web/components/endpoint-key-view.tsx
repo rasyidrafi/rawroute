@@ -1,7 +1,7 @@
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { useDashboardClipboard } from "@rawroute/platform/web/use-dashboard-clipboard"
-import { useState } from "react"
-import { CheckIcon, CopyIcon, KeyRoundIcon, PencilIcon, PlusIcon, RouteIcon, Trash2Icon } from "lucide-react"
+import { useEffect, useState } from "react"
+import { CheckIcon, CopyIcon, KeyRoundIcon, PencilIcon, PlusIcon, RouteIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
 import useSWR from "swr"
 import { toast } from "sonner"
 
@@ -18,7 +18,53 @@ import { EmptyState } from "@rawroute/ui/empty-state"
 import { RefreshScrim } from "@rawroute/ui/loading-layout"
 import type { ApiKey } from "../../contracts/domain"
 
-type EndpointKeyResponse = { endpoint: string; apiKeys: ApiKey[] }
+type EndpointKeyResponse = { endpoint: string; apiKeys: (ApiKey & { fromOpenMode?: boolean })[]; openMode: "active" | "off" | "unavailable" }
+
+function OpenModeCard({ mode, refresh }: { mode: EndpointKeyResponse["openMode"]; refresh: () => Promise<unknown> }) {
+  const { apiPatch } = useDashboardApi()
+  const [confirming, setConfirming] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const active = mode === "active"
+  const unavailable = mode === "unavailable"
+
+  useEffect(() => {
+    if (!active && !unavailable) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh()
+    }, active ? 3000 : 10000)
+    return () => window.clearInterval(timer)
+  }, [active, unavailable, refresh])
+
+  async function toggle(enabled: boolean) {
+    setSaving(true)
+    try {
+      await apiPatch("/api/admin/endpoint-key", { openMode: enabled })
+      toast.success(enabled ? "Dangerously Open Mode activated" : "Registration stopped. Existing keys still work.")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not update Dangerously Open Mode")
+    } finally {
+      setConfirming(false)
+      await refresh()
+      setSaving(false)
+    }
+  }
+
+  return <Card>
+    <CardHeader>
+      <CardTitle variant="icon"><TriangleAlertIcon className="size-5 text-destructive" />Dangerously Open Mode {active && <Badge variant="destructive">Active</Badge>}</CardTitle>
+      <CardDescription>{unavailable ? "Active in another workspace. Deactivate it there first." : active ? "Anyone with an unknown key can use this workspace. Deactivating stops new registrations but keeps existing keys valid." : "Automatically register unknown API keys on their first request."}</CardDescription>
+      <CardAction><Button variant="outline" disabled={saving || unavailable} onClick={() => active ? void toggle(false) : setConfirming(true)}>{active ? "Deactivate" : "Activate"}</Button></CardAction>
+    </CardHeader>
+    <Dialog open={confirming && !active && !unavailable} onOpenChange={setConfirming}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Activate Dangerously Open Mode?</DialogTitle>
+          <DialogDescription>Anyone who supplies an unknown API key can use this workspace, spend its budget and access gateway tools. Requests without a key still fail. Registered keys keep working after deactivation until you delete or replace them.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter><Button variant="outline" disabled={saving} onClick={() => setConfirming(false)}>Cancel</Button><Button variant="destructive" disabled={saving} onClick={() => void toggle(true)}>Activate Dangerously Open Mode</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </Card>
+}
 
 export function EndpointKeyView() {
   const copy = useDashboardClipboard()
@@ -31,7 +77,7 @@ export function EndpointKeyView() {
 
   if (error) return <LoadError title="Dashboard unavailable" error={error} retrying={isValidating} onRetry={() => void mutate()} />
   if (isLoading || !data) return <DashboardContentSkeleton variant="endpoint-key" />
-  const refreshing = isValidating
+  const refreshing = isValidating && (pending.size > 0 || data.openMode === "off")
 
   const isPending = (key: string) => pending.has(key)
 
@@ -76,7 +122,7 @@ export function EndpointKeyView() {
       const response = await apiPatch<{ apiKey: ApiKey }>(`/api/admin/api-keys/${editingKey.id}`, { name, key })
       setEditingKey(null)
       if (key) {
-        setRevealedKey({ value: response.apiKey.key, title: "API key replaced", description: "Copy the new key for your clients. The previous token no longer works for new requests." })
+        setRevealedKey({ value: response.apiKey.key, title: "API key replaced", description: data?.openMode === "off" ? "Copy the new key for your clients. The previous token no longer works for new requests." : "Copy the new key for your clients. The previous token can register again while Dangerously Open Mode is active." })
       } else {
         toast.success("API key name updated")
       }
@@ -104,6 +150,7 @@ export function EndpointKeyView() {
           </div>
         </CardContent>
       </Card>
+      <OpenModeCard mode={data.openMode} refresh={mutate} />
       <Card className="relative" aria-busy={refreshing || undefined}>
         {refreshing && <RefreshScrim />}
         <CardHeader>
@@ -113,22 +160,22 @@ export function EndpointKeyView() {
         </CardHeader>
       <Dialog open={keyOpen} onOpenChange={setKeyOpen}><DialogContent><ApiKeyForm onSave={createKey} /></DialogContent></Dialog>
       <Dialog open={Boolean(editingKey)} onOpenChange={(open) => { if (!open && editingKey && !isPending(`edit-api-key:${editingKey.id}`)) setEditingKey(null) }}>
-        <DialogContent>{editingKey && <ApiKeyForm key={editingKey.id} name={editingKey.name} onSave={editKey} />}</DialogContent>
+        <DialogContent>{editingKey && <ApiKeyForm key={editingKey.id} name={editingKey.name} openMode={data.openMode === "active" || data.openMode === "unavailable"} onSave={editKey} />}</DialogContent>
       </Dialog>
       <Dialog open={Boolean(revealedKey)} onOpenChange={(open) => { if (!open) setRevealedKey(undefined) }}><DialogContent><DialogHeader><DialogTitle>{revealedKey?.title}</DialogTitle><DialogDescription>{revealedKey?.description}</DialogDescription></DialogHeader><div className="flex items-center gap-2 py-5"><code className="min-w-0 flex-1 rounded-md border bg-muted/30 p-3 text-xs break-all">{revealedKey?.value}</code><Button aria-label="Copy revealed API key" size="icon-sm" variant="outline" onClick={() => { if (revealedKey) { void copy(revealedKey.value, "Copied") } }}><CopyIcon /></Button></div><DialogFooter><Button onClick={() => setRevealedKey(undefined)}><CheckIcon />Done</Button></DialogFooter></DialogContent></Dialog>
         <CardContent spacing="compact-stack">
-          {!data.apiKeys.length && <EmptyState title="No gateway API keys" description="Create a key before sending requests through this workspace." icon={KeyRoundIcon} variant="compact" treatment="embedded" refreshing={refreshing} />}
+          {!data.apiKeys.length && <EmptyState title="No gateway API keys" description={data.openMode === "active" ? "New keys appear here on their first request." : "Create a key before sending requests through this workspace."} icon={KeyRoundIcon} variant="compact" treatment="embedded" refreshing={refreshing} />}
           {data.apiKeys.map((key) => {
             const pendingKey = `delete-api-key:${key.id}`
             return <div key={key.id} className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">{key.name}</div>
-                <code className="block truncate text-xs text-muted-foreground">{maskApiKey(key.key)}</code>
+                <div className="flex flex-wrap items-center gap-2 text-sm font-medium">{key.name}{key.fromOpenMode && <Badge variant="destructive">Open Mode</Badge>}</div>
+                <code className="block truncate text-xs text-muted-foreground">{key.key ? maskApiKey(key.key) : "Value not stored"}</code>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                <Button aria-label={`Copy ${key.name}`} size="icon-sm" variant="outline" onClick={() => { void copy(key.key, "Copied") }}><CopyIcon /></Button>
+                {key.key && <Button aria-label={`Copy ${key.name}`} size="icon-sm" variant="outline" onClick={() => { void copy(key.key, "Copied") }}><CopyIcon /></Button>}
                 <Button aria-label={`Edit ${key.name}`} size="icon-sm" variant="outline" onClick={() => setEditingKey(key)}><PencilIcon /></Button>
-                <ConfirmAction title={`Delete ${key.name}?`} description="Clients using this key will immediately lose access." pending={isPending(pendingKey)} onConfirm={() => deleteKey(key)}><Trash2Icon /></ConfirmAction>
+                <ConfirmAction title={`Delete ${key.name}?`} description={data.openMode === "off" ? "Clients using this key will immediately lose access." : "While Dangerously Open Mode is active, this key can register again on its next request."} pending={isPending(pendingKey)} onConfirm={() => deleteKey(key)}><Trash2Icon /></ConfirmAction>
               </div>
             </div>
           })}

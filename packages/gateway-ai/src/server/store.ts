@@ -12,7 +12,8 @@ import { localCacheDelete, localCacheGet, localCacheSet } from "@rawroute/platfo
 import { planCatalog, type CatalogAction } from "./catalog-plan"
 import type { CanonicalModelSummary, ApiKey, AppData, Model, ModelAlias, ModelCombo, Provider, ProviderApiKey, ProviderApiKeyInput } from "../contracts/domain"
 import { DEFAULT_WORKSPACE_ID, type WorkspaceStorageMode } from "@rawroute/platform/contracts/workspace"
-import { currentWorkspaceId, workspaceContext } from "@rawroute/platform/server/workspace-context"
+import { currentWorkspaceId, runInWorkspace, workspaceContext } from "@rawroute/platform/server/workspace-context"
+import { getWorkspace } from "@rawroute/platform/server/runtime"
 import { stageAudit, appendMemoryAudit, type AuditAction, type AuditResource } from "@rawroute/platform/server/audit"
 import { deleteMemoryCodexCredentialSecrets, deleteWorkspaceMemoryCodexCredentials, resetCodexCredentialMemory, stageCodexCredentialSecretsRemoval } from "./codex-credential-secrets"
 
@@ -122,6 +123,16 @@ export function normalizeApiKeyValue(value: string) {
 
 export function apiKeyValueHash(value: string) {
   return createHash("sha256").update(normalizeApiKeyValue(value), "utf8").digest("hex")
+}
+
+type StoredGatewayKey = ApiKey & { keyHash?: string; openSession?: string }
+
+export function gatewayKeyHash(key: StoredGatewayKey) {
+  return key.keyHash ?? apiKeyValueHash(key.key)
+}
+
+export function publicGatewayKey({ id, name, key, createdAt }: ApiKey): ApiKey {
+  return { id, name, key, createdAt }
 }
 
 function validateGatewayApiKeyValue(value: unknown) {
@@ -385,7 +396,8 @@ function cacheApiKeyLookup(hash: string, value: IndexedApiKey | undefined) {
     const oldest = apiKeyLookupCache.keys().next().value
     if (oldest !== undefined) apiKeyLookupCache.delete(oldest)
   }
-  apiKeyLookupCache.set(hash, { value: value || null, expiresAt: Date.now() + (value ? apiKeyCacheTtlMs : apiKeyNegativeCacheTtlMs) })
+  const metadata = value ? { ...value, apiKey: { ...value.apiKey, key: "" } } : null
+  apiKeyLookupCache.set(hash, { value: metadata, expiresAt: Date.now() + (value ? apiKeyCacheTtlMs : apiKeyNegativeCacheTtlMs) })
 }
 
 function apiKeyCacheKey(hash: string) {
@@ -579,7 +591,7 @@ interface MemoryState {
   initialized: boolean
 }
 
-interface MemoryRoot { states: Map<string, MemoryState> }
+interface MemoryRoot { states: Map<string, MemoryState>; openMode?: OpenMode }
 declare global { var __rawrouteMemoryStore: MemoryRoot | undefined }
 function memoryRoot(): MemoryRoot {
   return globalThis.__rawrouteMemoryStore ||= { states: new Map<string, MemoryState>() }
@@ -632,7 +644,7 @@ function memoryFindApiKeyByHash(hash: string) {
   const indexedOwner = memoryApiKeyOwner(hash)
   if (indexedOwner) {
     const indexedApiKey = memoryRoot().states.get(indexedOwner.workspaceId)?.apiKeys.get(indexedOwner.apiKeyId)
-    if (indexedApiKey && apiKeyValueHash(indexedApiKey.key) === hash) {
+    if (indexedApiKey && gatewayKeyHash(indexedApiKey) === hash) {
       return { workspaceId: indexedOwner.workspaceId, apiKey: indexedApiKey }
     }
     memoryRoot().states.get(indexedOwner.workspaceId)?.apiKeyIndexes.delete(hash)
@@ -641,7 +653,7 @@ function memoryFindApiKeyByHash(hash: string) {
   let found: { workspaceId: string; apiKey: ApiKey } | undefined
   for (const [workspaceId, state] of memoryRoot().states) {
     for (const apiKey of state.apiKeys.values()) {
-      if (apiKeyValueHash(apiKey.key) !== hash) continue
+      if (gatewayKeyHash(apiKey) !== hash) continue
       if (found) return undefined
       found = { workspaceId, apiKey }
     }
@@ -655,7 +667,7 @@ function memoryApiKeyValueExists(hash: string) {
   if (memoryFindApiKeyByHash(hash)) return true
   for (const state of memoryRoot().states.values()) {
     for (const apiKey of state.apiKeys.values()) {
-      if (apiKeyValueHash(apiKey.key) === hash) return true
+      if (gatewayKeyHash(apiKey) === hash) return true
     }
   }
   return false
@@ -1104,7 +1116,7 @@ export async function listApiKeys(): Promise<ApiKey[]> {
   const state = workspaceCacheState()
   const apiKeys = await cachedRead(state.apiKeysCache, sqliteListApiKeys)
   if (!state.apiKeyHashIndex && state.apiKeysCache.value === apiKeys && state.apiKeysCache.expiresAt > Date.now()) {
-    state.apiKeyHashIndex = new Map(apiKeys.map((apiKey) => [apiKeyValueHash(apiKey.key), apiKey]))
+    state.apiKeyHashIndex = new Map(apiKeys.map((apiKey) => [gatewayKeyHash(apiKey), apiKey]))
   }
   return apiKeys
 }
@@ -1184,6 +1196,99 @@ async function readDeletedApiKeyNames(): Promise<Map<string, { name: string; wor
   return promise
 }
 
+// A new session keeps old badges from returning when the mode is reactivated.
+type OpenMode = { workspaceId: string; session: string }
+
+function openModeRef() {
+  return getLocalDatabase().collection(`${collectionPrefix()}_ai_settings`).doc("open_mode")
+}
+
+async function readOpenMode() {
+  if (isMemoryBackend()) return memoryRoot().openMode
+  return (await openModeRef().get()).data() as OpenMode | undefined
+}
+
+export async function endpointKeys() {
+  const [mode, keys] = await Promise.all([readOpenMode(), listApiKeys()])
+  const openMode = !mode ? "off" : mode.workspaceId === currentWorkspaceId() ? "active" : "unavailable"
+  const apiKeys = keys.map((key: StoredGatewayKey) => ({
+    ...publicGatewayKey(key),
+    ...(openMode === "active" && key.openSession === mode?.session ? { fromOpenMode: true } : {}),
+  }))
+  return { openMode, apiKeys }
+}
+
+export async function setOpenMode(enabled: boolean) {
+  const workspaceId = currentWorkspaceId()
+  const next = { workspaceId, session: crypto.randomUUID() }
+  if (isMemoryBackend()) {
+    const root = memoryRoot()
+    if (root.openMode && root.openMode.workspaceId !== workspaceId) return false
+    if (Boolean(root.openMode) !== enabled) memorySecurityMutation("gateway-key", "config.update", () => {
+      if (enabled) root.openMode = next
+      else delete root.openMode
+    })
+    return true
+  }
+  return getLocalDatabase().runTransaction(async transaction => {
+    const ref = openModeRef()
+    const current = await transaction.get(ref)
+    if (current.exists && current.data()?.workspaceId !== workspaceId) return false
+    if (current.exists === enabled) return true
+    if (enabled) {
+      if ((await transaction.get(workspaceRootRef(workspaceId))).data()?.status !== "active") return false
+      transaction.set(ref, next)
+    } else transaction.delete(ref)
+    stageAudit(transaction, { workspaceId, action: "config.update", resource: "gateway-key", result: "success" })
+    return true
+  })
+}
+
+export async function registerOpenModeKey(value: string): Promise<IndexedApiKey | undefined> {
+  const key = normalizeApiKeyValue(value)
+  if (!key || key.length > 256 || key.startsWith("ek-rr-")) return undefined
+  const mode = await readOpenMode()
+  if (!mode) return undefined
+  const workspace = await getWorkspace(mode.workspaceId)
+  if (workspace?.status !== "active") return undefined
+  return runInWorkspace(workspace, async () => {
+    const hash = apiKeyValueHash(key)
+    const id = crypto.randomUUID()
+    const apiKey: StoredGatewayKey = {
+      id, name: `Auto-registered ${id.slice(0, 8)}`, createdAt: new Date().toISOString(),
+      key: "", keyHash: hash, openSession: mode.session,
+    }
+    // Recheck both ownership and uniqueness at commit, including concurrent first hits.
+    if (isMemoryBackend()) {
+      const state = ensureMemorySeeded()
+      if (memoryRoot().openMode?.session !== mode.session || memoryApiKeyValueExists(hash)) return findIndexedApiKeyByValue(key)
+      memorySecurityMutation("gateway-key", "credential.create", () => {
+        state.apiKeys.set(id, apiKey)
+        state.apiKeyIndexes.set(hash, id)
+      })
+    } else {
+      const created = await getLocalDatabase().runTransaction(async transaction => {
+        if ((await transaction.get(openModeRef())).data()?.session !== mode.session) return false
+        if ((await transaction.get(workspaceRootRef(workspace.id))).data()?.status !== "active") return false
+        if ((await transaction.get(apiKeyIndexRef(hash))).exists) return false
+        transaction.create(apiKeyRef(id), storedApiKey(apiKey))
+        transaction.create(apiKeyIndexRef(hash), apiKeyIndexDocument(apiKey))
+        return true
+      })
+      if (!created) {
+        invalidateApiKeyLookupCache([hash])
+        return findIndexedApiKeyByValue(key)
+      }
+    }
+    // Public registrations should not evict the whole model and provider catalog.
+    const cache = workspaceCacheState()
+    clearReadCache(cache.apiKeysCache)
+    cache.apiKeyHashIndex = undefined
+    invalidateApiKeyLookupCache([hash])
+    return { workspaceId: workspace.id, workspaceStorageMode: "scoped" as const, apiKey: publicGatewayKey(apiKey) }
+  })
+}
+
 export async function createApiKey(name: string, customKey?: string): Promise<ApiKey> {
   const apiKey = isMemoryBackend() ? memorySecurityMutation("gateway-key", "credential.create", () => memoryCreateApiKey(name, customKey)) : await sqliteCreateApiKey(name, customKey)
   invalidateGatewayApiKeyCaches([apiKeyValueHash(apiKey.key)])
@@ -1210,7 +1315,7 @@ export async function updateApiKeyName(apiKeyId: string, name: string): Promise<
     const updated = { ...existing, name: normalizedName }
     state.apiKeys.set(apiKeyId, updated)
     appendMemoryAudit({ resource: "gateway-key", action: "credential.update", workspaceId: currentWorkspaceId(), result: "success" })
-    invalidateGatewayApiKeyCaches([apiKeyValueHash(updated.key)])
+    invalidateGatewayApiKeyCaches([gatewayKeyHash(updated)])
     return updated
   }
   const sqlite = getLocalDatabase()
@@ -1220,10 +1325,10 @@ export async function updateApiKeyName(apiKeyId: string, name: string): Promise<
     if (!snapshot.exists) throw new Error("API key not found.")
     const updated = { ...apiKeyFromSnapshot(snapshot), name: normalizedName }
     transaction.update(ref, { name: normalizedName })
-    transaction.set(apiKeyIndexRef(apiKeyValueHash(updated.key)), apiKeyIndexDocument(updated), { merge: true })
+    transaction.set(apiKeyIndexRef(gatewayKeyHash(updated)), apiKeyIndexDocument(updated), { merge: true })
     return updated
   })
-  invalidateGatewayApiKeyCaches([apiKeyValueHash(updated.key)])
+  invalidateGatewayApiKeyCaches([gatewayKeyHash(updated)])
   return updated
 }
 export async function deleteApiKey(apiKeyId: string): Promise<void> {
@@ -1386,7 +1491,9 @@ export async function findIndexedApiKeyByValue(value: string): Promise<IndexedAp
   }
   const hash = apiKeyValueHash(normalized)
   const cached = apiKeyLookupCache.get(hash)
-  if (cached && cached.expiresAt > Date.now()) return cached.value || undefined
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value ? { ...cached.value, apiKey: { ...cached.value.apiKey, key: normalized } } : undefined
+  }
 
   const existing = apiKeyLookupInflight.get(hash)
   if (existing) return existing
@@ -1995,13 +2102,13 @@ async function sqliteRotateApiKey(apiKeyId: string, customKey?: string, name?: s
       if (!snapshot.exists) throw new Error("API key not found.")
       const existing = apiKeyFromSnapshot(snapshot)
       const replacement = customKey === undefined ? `sk-rr-${crypto.randomUUID().replaceAll("-", "")}` : customKey
-      const previousHash = apiKeyValueHash(existing.key)
+      const previousHash = gatewayKeyHash(existing)
       const replacementHash = apiKeyValueHash(replacement)
       if (replacementHash === previousHash) throw new ApiKeyConflictError()
 
-      const updated = { ...existing, name: name ?? existing.name, key: replacement }
+      const updated = { ...publicGatewayKey(existing), name: name ?? existing.name, key: replacement }
       transaction.create(apiKeyIndexRef(replacementHash), apiKeyIndexDocument(updated))
-      transaction.update(ref, { name: updated.name, key: replacement })
+      transaction.set(ref, storedApiKey(updated))
       transaction.delete(apiKeyIndexRef(previousHash))
       return { apiKey: updated, previousHash }
     })
@@ -2018,7 +2125,7 @@ async function sqliteDeleteApiKey(apiKeyId: string): Promise<string | undefined>
     const target = await transaction.get(ref)
     if (!target.exists) return undefined
     const apiKey = apiKeyFromSnapshot(target)
-    const hash = apiKeyValueHash(apiKey.key)
+    const hash = gatewayKeyHash(apiKey)
     if (apiKey.name.trim()) {
       transaction.set(deletedApiKeyNamesRef().doc(apiKeyId), { apiKeyId, name: apiKey.name.trim(), workspaceId: currentWorkspaceId(), deletedAt: new Date().toISOString() })
     }
@@ -2365,11 +2472,11 @@ function memoryRotateApiKey(apiKeyId: string, customKey?: string, name?: string)
   if (!existing) throw new Error("API key not found.")
 
   const replacement = customKey === undefined ? `sk-rr-${crypto.randomUUID().replaceAll("-", "")}` : customKey
-  const previousHash = apiKeyValueHash(existing.key)
+  const previousHash = gatewayKeyHash(existing)
   const replacementHash = apiKeyValueHash(replacement)
   if (replacementHash === previousHash || memoryApiKeyValueExists(replacementHash)) throw new ApiKeyConflictError()
 
-  const updated = { ...existing, name: name ?? existing.name, key: replacement }
+  const updated = { ...publicGatewayKey(existing), name: name ?? existing.name, key: replacement }
   state.apiKeys.set(apiKeyId, updated)
   state.apiKeyIndexes.delete(previousHash)
   state.apiKeyIndexes.set(replacementHash, apiKeyId)
@@ -2382,7 +2489,7 @@ function memoryDeleteApiKey(apiKeyId: string): string | undefined {
   const apiKey = state.apiKeys.get(apiKeyId)
   state.apiKeys.delete(apiKeyId)
   if (apiKey?.name.trim()) state.deletedApiKeyNames.set(apiKeyId, apiKey.name.trim())
-  const hash = apiKey ? apiKeyValueHash(apiKey.key) : undefined
+  const hash = apiKey ? gatewayKeyHash(apiKey) : undefined
   if (hash) state.apiKeyIndexes.delete(hash)
 
   return hash
@@ -2410,7 +2517,8 @@ export function _resetMemoryBackend() {
 function deleteMemoryWorkspace(workspaceId: string) {
   if (workspaceId === DEFAULT_WORKSPACE_ID) throw new Error("Default workspace cannot be deleted.")
   const state = memoryRoot().states.get(workspaceId)
-  const hashes = state ? [...state.apiKeys.values()].map((apiKey) => apiKeyValueHash(apiKey.key)) : []
+  const hashes = state ? [...state.apiKeys.values()].map(gatewayKeyHash) : []
+  if (memoryRoot().openMode?.workspaceId === workspaceId) delete memoryRoot().openMode
   memoryRoot().states.delete(workspaceId)
   deleteWorkspaceMemoryCodexCredentials(workspaceId)
   workspaceCacheStates.delete(workspaceId)
@@ -2423,6 +2531,9 @@ export async function cleanupAiWorkspace(workspaceId: string) {
     deleteMemoryWorkspace(workspaceId)
     return () => {}
   }
+  await getLocalDatabase().runTransaction(async transaction => {
+    if ((await transaction.get(openModeRef())).data()?.workspaceId === workspaceId) transaction.delete(openModeRef())
+  })
   const apiKeys = await workspaceRootRef(workspaceId).collection("apiKeys").get()
   const hashes: string[] = []
   for (let offset = 0; offset < apiKeys.docs.length; offset += 400) {
@@ -2431,7 +2542,7 @@ export async function cleanupAiWorkspace(workspaceId: string) {
     for (const apiKey of apiKeys.docs.slice(offset, offset + 400)) {
       const value = apiKey.data()?.key
       if (typeof value !== "string") continue
-      const hash = apiKeyValueHash(value)
+      const hash = gatewayKeyHash(apiKeyFromSnapshot(apiKey))
       hashes.push(hash)
       batch.delete(apiKeyIndexesRef().doc(hash))
       operations += 1

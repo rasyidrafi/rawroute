@@ -1,4 +1,4 @@
-import { findIndexedApiKeyByValue } from "./store"
+import { findIndexedApiKeyByValue, registerOpenModeKey } from "./store"
 import type { AuthenticatedGatewayKey } from "../contracts/domain"
 import { getWorkspace } from "@rawroute/platform/server/runtime"
 
@@ -7,8 +7,8 @@ export async function authenticateProxyKey(request: Request) {
   const supplied = authorization?.slice(0, 7).toLowerCase() === "bearer "
     ? authorization.slice(7)
     : request.headers.get("x-api-key")
-  if (!supplied) return undefined
-  const indexed = await findIndexedApiKeyByValue(supplied)
+  if (!supplied?.trim()) return undefined
+  const indexed = await findIndexedApiKeyByValue(supplied) ?? await registerOpenModeKey(supplied)
   if (!indexed) return undefined
   const workspace = await getWorkspace(indexed.workspaceId)
   if (!workspace || workspace.status !== "active") return undefined

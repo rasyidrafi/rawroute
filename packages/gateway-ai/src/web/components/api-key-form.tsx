@@ -11,7 +11,7 @@ function generateKey() {
   return `sk-rr-${Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")}`
 }
 
-export function ApiKeyForm({ onSave, name }: { onSave: (name: string, key?: string) => Promise<boolean>; name?: string }) {
+export function ApiKeyForm({ onSave, name, openMode }: { onSave: (name: string, key?: string) => Promise<boolean>; name?: string; openMode?: boolean }) {
   const editing = name !== undefined
   const [keyName, setKeyName] = useState(name ?? "")
   const [value, setValue] = useState("")
@@ -43,7 +43,7 @@ export function ApiKeyForm({ onSave, name }: { onSave: (name: string, key?: stri
           <Input id="gateway-api-key-value" name="key" autoComplete="off" value={value} onChange={event => setValue(event.target.value)} maxLength={256} placeholder={editing ? "Keep current key" : "Optional custom secret"} disabled={pending} />
           {editing && <Button type="button" variant="outline" disabled={pending} onClick={() => setValue(generateKey())}><RefreshCwIcon />Generate</Button>}
         </div>
-        {editing && <div role="status" className="text-sm text-destructive empty:hidden">{replacement && "Saving will immediately disable the current key for new requests."}</div>}
+        {editing && <div role="status" className="text-sm text-destructive empty:hidden">{replacement && (openMode ? "The previous key can register again while Dangerously Open Mode is active." : "Saving will immediately disable the current key for new requests.")}</div>}
       </div>
     </div>
     <DialogFooter>

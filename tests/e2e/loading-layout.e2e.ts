@@ -231,6 +231,10 @@ for (const route of ["endpoint", "providers", "aliases", "budgets", "providers/c
     await page.goto(({ endpoint: "/dashboard/ai/endpoint", providers: "/dashboard/ai/providers", aliases: "/dashboard/ai/routing", budgets: "/dashboard/ai/budgets", "providers/codex": "/dashboard/ai/codex-providers" } as Record<string, string>)[route]!)
     await data.reached
     const selector = 'main [data-slot="card-header"]'
+    if (route === "endpoint") {
+      await expect(page.getByText("Dangerously Open Mode", { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Activate", exact: true })).toBeDisabled()
+    }
     await expect(page.locator(selector).first()).toBeVisible()
     await expectSeparatedSkeletons(page)
     const initial = (await geometry(page, selector))[0]!

@@ -72,7 +72,7 @@ function WorkspaceImages({ guide }: { guide: boolean }) {
   if (guide) return <ImagesGuide settings={settings} />
   if (!data && error) return <LoadError title="Gateway keys unavailable" error={error} retrying={isValidating} onRetry={() => void mutate()} />
   if (!data) return <ImagesSkeleton guide={false} />
-  const keys = data.apiKeys
+  const keys = data.apiKeys.filter(key => key.key)
   const selected = keys.length === 1 ? keys[0] : keys.find(key => key.id === keyId)
   function change(field: keyof ImageSettings) {
     return (value: string) => setSettings(previous => ({ ...previous, [field]: value }))

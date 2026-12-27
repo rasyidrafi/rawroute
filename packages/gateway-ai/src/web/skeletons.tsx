@@ -5,7 +5,8 @@ import { CombosTableSkeleton } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
 import { ImagesSkeleton } from "./components/images-view"
-import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, WalletCardsIcon } from "lucide-react"
+import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, TriangleAlertIcon, WalletCardsIcon } from "lucide-react"
+import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { Button } from "@rawroute/ui/button"
 import { Input } from "@rawroute/ui/input"
 import { IntegrationsView } from "./components/integrations-view"
@@ -74,6 +75,7 @@ function ProviderApiKeyDetailSkeleton() {
 
 function EndpointKeySkeleton() {
   return <><LoadingCard title={<><RouteIcon className="size-5" />API Endpoint</>} description="Use this base URL with the native protocol endpoint supported by each model."><div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3"><Skeleton className="h-5 w-16 shrink-0" /><Skeleton className="h-5 min-w-0 flex-1" /><Skeleton className="size-7 shrink-0" /></div></LoadingCard>
+    <Card><CardHeader><CardTitle variant="icon"><TriangleAlertIcon className="size-5 text-destructive" />Dangerously Open Mode</CardTitle><CardDescription>Automatically register unknown API keys on their first request.</CardDescription><CardAction><Button variant="outline" disabled>Activate</Button></CardAction></CardHeader></Card>
     <LoadingCard title="Gateway API keys" description="Use a workspace API key to connect your app." action={<Button disabled><PlusIcon />Create key</Button>}><div className="flex flex-col gap-3">{Array.from({ length: 3 }, (_, index) => <div key={index} className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3"><div className="flex min-w-0 flex-1 flex-col gap-2"><Skeleton className="h-4 w-40 max-w-full" /><Skeleton className="h-3 w-56 max-w-full" /></div>{[0, 1, 2].map(key => <Skeleton key={key} className="size-7 shrink-0" />)}</div>)}</div></LoadingCard></>
 }
 

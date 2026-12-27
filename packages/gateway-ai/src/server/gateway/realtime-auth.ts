@@ -7,7 +7,7 @@ import { liveTranscriptionModel } from "../../contracts/catalog"
 import { validTranscriptionSession } from "./live-transcription"
 import { invalidLiveTools, liveToolsFailure, safeDepth, validRealtimeSession } from "./realtime-input"
 import { authenticateProxyKey } from "../auth"
-import { apiKeyValueHash, listApiKeys } from "../store"
+import { apiKeyValueHash, gatewayKeyHash, listApiKeys } from "../store"
 
 export type RealtimePrincipal = {
   auth: AuthenticatedGatewayKey
@@ -108,7 +108,7 @@ export async function authenticateRealtime(request: Request): Promise<RealtimePr
   if (entry.expiresAt <= Date.now()) { secrets.delete(hash); return undefined }
   const workspace = await getWorkspace(entry.workspaceId)
   if (!workspace || workspace.status !== "active") { secrets.delete(hash); return undefined }
-  const apiKey = await runInWorkspace(workspace, async () => (await listApiKeys()).find(key => key.id === entry.apiKeyId && apiKeyValueHash(key.key) === entry.issuerHash))
+  const apiKey = await runInWorkspace(workspace, async () => (await listApiKeys()).find(key => key.id === entry.apiKeyId && gatewayKeyHash(key) === entry.issuerHash))
   if (!apiKey || entry.expiresAt <= Date.now() || secrets.get(hash) !== entry) { secrets.delete(hash); return undefined }
   return {
     auth: { workspace, apiKey }, owner: entry.owner, session: structuredClone(entry.session),
