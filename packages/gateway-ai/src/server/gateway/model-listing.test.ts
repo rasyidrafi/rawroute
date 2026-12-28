@@ -33,6 +33,11 @@ test("public listing preserves catalog order, target identity and current share 
       expect(gatewayModelListing(providers, models, aliases, combos, shares, accounts)).toEqual([...expected, ...images])
     }
     check()
+    provider.protocol = "openai-responses"
+    model.protocolOverride = "openai-chat"
+    check()
+    expect(gatewayModelListing(providers, models, aliases, combos, shares, accounts).find(row => row.id === "public")?.protocol).toBe("openai-chat")
+    expect(gatewayModelListing(providers, models, aliases, combos, shares, accounts).find(row => row.id === "alias-doc")?.protocol).toBe("openai-chat")
     shares[0].status = "paused"
     observeRealtime(account, "gpt-realtime-mini", false)
     model.enabled = false

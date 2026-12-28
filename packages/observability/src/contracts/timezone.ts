@@ -86,14 +86,19 @@ function numericParts(value: Date, timeZone = configuredTimeZone()) {
 
 function timeZoneOffsetMs(value: Date, timeZone = configuredTimeZone()) {
   const parts = numericParts(value, timeZone)
-  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) - value.getTime()
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, value.getUTCMilliseconds()) - value.getTime()
 }
 
 function fromZonedParts(parts: Omit<ZonedParts, "millisecond"> & { millisecond?: number }) {
   const utcGuess = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second, parts.millisecond || 0)
-  let result = new Date(utcGuess - timeZoneOffsetMs(new Date(utcGuess)))
-  result = new Date(utcGuess - timeZoneOffsetMs(result))
-  return result
+  // Start with the earlier offset so repeated times use their first occurrence.
+  const earlierOffset = timeZoneOffsetMs(new Date(utcGuess - DAY_MS))
+  const first = new Date(utcGuess - earlierOffset)
+  const actualOffset = timeZoneOffsetMs(first)
+  if (actualOffset === earlierOffset) return first
+  const corrected = new Date(utcGuess - actualOffset)
+  // In a DST gap neither offset matches. Move forward by the gap, not back into yesterday.
+  return timeZoneOffsetMs(corrected) === actualOffset ? corrected : first
 }
 
 export function getAppTimeZone() {

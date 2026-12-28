@@ -307,15 +307,24 @@ class Deployment:
                         self.m["old"]["Image"], "-c", RESTORE if restore else SNAPSHOT, timeout=300)
 
     def export_source(self, destination):
+        def extract(archive, target):
+            with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+                for member in source.getmembers():
+                    path = PurePosixPath(member.name)
+                    if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+                        raise Failure("Source archive contains unsupported links or special files.")
+                    if (path.name.startswith(".env") and path.name != ".env.example") or path.suffix == ".pem" or path.name.startswith("service-account") or path.parts[0] in (".git", ".local-deploy", "data", ".rawroute"):
+                        raise Failure("Source archive contains a private/runtime path; refusing to build.")
+                source.extractall(target)
+
         archive = self.runner.run("git", "-C", str(ROOT), "archive", "--format=tar", self.m["revision"]).stdout
-        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-            for member in source.getmembers():
-                path = PurePosixPath(member.name)
-                if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-                    raise Failure("Source archive contains unsupported links or special files.")
-                if (path.name.startswith(".env") and path.name != ".env.example") or path.suffix == ".pem" or path.name.startswith("service-account") or path.parts[0] in (".git", ".local-deploy", "data", ".rawroute"):
-                    raise Failure("Source archive contains a private/runtime path; refusing to build.")
-            source.extractall(destination)
+        extract(archive, destination)
+        entry = self.runner.text("git", "-C", str(ROOT), "ls-tree", self.m["revision"], "vendor/rosetta-ai")
+        fields = entry.split()
+        if len(fields) != 4 or fields[:2] != ["160000", "commit"] or fields[3] != "vendor/rosetta-ai":
+            raise Failure("Committed Rosetta submodule revision is missing.")
+        archive = self.runner.run("git", "-C", str(ROOT / "vendor/rosetta-ai"), "archive", "--format=tar", fields[2]).stdout
+        extract(archive, os.path.join(destination, "vendor/rosetta-ai"))
 
     def prepare(self):
         print("Building committed source while production stays online…", flush=True)
@@ -350,7 +359,7 @@ writeFileSync('/data/cliproxy/config.yaml','config-version: 8\\noauth:\\n  auth-
                         self.m["new_image"], "-e", fixture)
         catalog = self.directory / "smoke-catalog.json"
         atomic_write(catalog, b'{"fixture":{"models":{"test":{"cost":{"text":{"input":{"price":1},"output":{"price":1}}}}}}}')
-        convert(self, self.m["smoke_volume"], prefix, timezone, "smoke-usage")
+        convert(self, self.m["smoke_volume"], timezone, "smoke-usage")
         convert_codex_credentials(self, self.m["smoke_volume"], "smoke-codex-credentials", production=False)
         convert_schemas(self, self.m["smoke_volume"], str(catalog), production=False)
         self.runner.run("docker", "run", "--rm", "--name", self.m["helper"], "--label", f"{LABEL}={self.m['transaction']}",
@@ -444,7 +453,7 @@ writeFileSync('/data/cliproxy/config.yaml','config-version: 8\\noauth:\\n  auth-
         self.copy_volume(VOLUME, self.m["backup_volume"])
         self.save(snapshot_complete=True, phase="snapshot-ready")
         env = environment(self.m["old"]["Config"])
-        convert(self, VOLUME, env.get("DATABASE_COLLECTION_PREFIX") or "rawroute", env.get("TIMEZONE") or "Asia/Jakarta")
+        convert(self, VOLUME, env.get("TIMEZONE") or "Asia/Jakarta")
         convert_codex_credentials(self, VOLUME)
         convert_schemas(self, VOLUME, self.m["catalog"])
         self.save(phase="rename-intent")

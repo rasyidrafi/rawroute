@@ -43,6 +43,32 @@ const account: ProviderApiKey = {
 }
 
 describe("Codex usage", () => {
+  workspaceTest("local cache repopulation preserves backing record expiry", async () => {
+    const cache = new FakeCache()
+    let current = 1_000_000
+    let calls = 0
+    setCodexUsageCacheForTests(cache)
+    setCodexUsageClockForTests(() => current)
+    setCodexUsageApiCallForTests(async (_account, input) => {
+      if (input.url.endsWith("/rate-limit-reset-credits")) return { status: 200, body: '{"credits":[]}' }
+      calls++
+      return { status: 200, body: JSON.stringify({ rate_limit: { secondary_window: { used_percent: 100 } } }) }
+    })
+    try {
+      await getCodexUsageForAccount(account)
+      for (let i = 0; i < 128; i++) await getCodexUsageForAccount({ ...account, id: `evict-${i}` })
+      current += CODEX_USAGE_CACHE_TTL_SECONDS * 1000 - 1
+      await getCodexUsageForAccount(account)
+      expect(calls).toBe(129)
+      current += 2
+      await getCodexUsageForAccount(account)
+      expect(calls).toBe(130)
+    } finally {
+      setCodexUsageCacheForTests()
+      setCodexUsageClockForTests()
+      setCodexUsageApiCallForTests()
+    }
+  })
   workspaceTest("a pre-redemption request cannot repopulate the invalidated quota cache", async () => {
     const cache = new FakeCache()
     const started = Promise.withResolvers<void>()

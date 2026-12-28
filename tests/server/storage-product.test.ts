@@ -89,6 +89,7 @@ afterAll(async () => {
   persistence.cleanup()
 })
 
+
 test("audited Storage repository requires workspace, encrypts secrets, enforces owner and unique attachment", async () => {
   await expect(storageDashboard()).rejects.toThrow("Workspace scope")
   const dashboard = await scopeA(storageDashboard)
@@ -412,4 +413,43 @@ test("workspace deletion revokes and removes only local Storage resources", asyn
   expect(getDatabase().query("SELECT id FROM storage_records WHERE workspace_id=?").all(workspaceA.id)).toHaveLength(0)
   expect(getDatabase().query("SELECT id FROM storage_records WHERE workspace_id=?").all(workspaceB.id).length).toBeGreaterThan(0)
   if (provider) expect(await (await admin.send(new GetObjectCommand({ Bucket: upstreamBuckets[0], Key: key }))).Body?.transformToString()).toBe("hello-storage")
+})
+
+test("offline S3 HEAD missing object and Unicode multipart pagination", async () => {
+  const workspace = await createWorkspace(`Offline S3 ${suffix}`)
+  const scope = <T,>(callback: () => T) => runInWorkspace(workspace, callback)
+  const server = createServer((request, response) => {
+    if (request.method === "HEAD") { response.writeHead(404); response.end(); return }
+    if (request.method === "POST") { response.writeHead(200, { "content-type": "application/xml" }); response.end("<InitiateMultipartUploadResult><UploadId>remote</UploadId></InitiateMultipartUploadResult>"); return }
+    response.writeHead(204); response.end()
+  })
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Invalid listener address")
+  const origin = `http://127.0.0.1:${address.port}`
+  process.env.STORAGE_S3_ALLOWED_ORIGINS += `,${origin}`
+  const connection = await scope(() => saveStorageConnection({ name: "Offline S3", endpoint: origin, region: "us-east-1", ...upstreamCredentials }))
+  await scope(() => setStorageCapabilities(connection.id, 1, Object.fromEntries(storageActions.map(action => [action, "supported"]))))
+  const bucket = await scope(() => attachStorageBucket({ connectionId: connection.id, name: `offline-${suffix}`, upstreamBucket: "offline" }))
+  const temporary = await scope(() => createStorageKey({ name: "Offline client", bucketIds: [bucket.id], actions: [...storageActions] }))
+  const s3 = new S3Client({ endpoint, region: "us-east-1", forcePathStyle: true, maxAttempts: 1, credentials: { accessKeyId: temporary.key.accessKeyId, secretAccessKey: temporary.secretAccessKey } })
+  const uploads: { Key: string; UploadId: string }[] = []
+  try {
+    await expect(s3.send(new HeadObjectCommand({ Bucket: bucket.name, Key: "missing" }))).rejects.toMatchObject({ $metadata: { httpStatusCode: 404 } })
+    for (const Key of ["Ａ", "😀"]) {
+      const result = await s3.send(new CreateMultipartUploadCommand({ Bucket: bucket.name, Key }))
+      uploads.push({ Key, UploadId: result.UploadId! })
+    }
+    const first = await s3.send(new ListMultipartUploadsCommand({ Bucket: bucket.name, MaxUploads: 1 }))
+    expect(first.Uploads?.map(upload => upload.Key)).toEqual(["Ａ"])
+    const second = await s3.send(new ListMultipartUploadsCommand({ Bucket: bucket.name, MaxUploads: 1, KeyMarker: first.NextKeyMarker, UploadIdMarker: first.NextUploadIdMarker }))
+    expect(second.Uploads?.map(upload => upload.Key)).toEqual(["😀"])
+  } finally {
+    for (const upload of uploads) await s3.send(new AbortMultipartUploadCommand({ Bucket: bucket.name, ...upload }))
+    await scope(() => detachStorageBucket(bucket.id))
+    await scope(() => deleteStorageConnection(connection.id))
+    await scope(() => revokeStorageKey(temporary.key.id))
+    s3.destroy()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  }
 })

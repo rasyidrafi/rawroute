@@ -28,7 +28,6 @@ export const PRESET_OPTIONS: Array<{ value: DashboardQuery["preset"]; label: str
   { value: "custom", label: "Custom" },
 ]
 
-export const DESKTOP_PRESET_OPTIONS = PRESET_OPTIONS.filter((option) => option.value !== "custom")
 
 export function formatNumber(value: number) {
   return integerFormatter.format(Math.round(value))

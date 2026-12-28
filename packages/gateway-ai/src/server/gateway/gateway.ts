@@ -153,10 +153,9 @@ function responseWithoutComboHeaders(response: Response, keepQuotaFailure = fals
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
-function excludedModelResponse(error: BudgetModelExcludedError, comboMember = false) {
+function excludedModelResponse(error: BudgetModelExcludedError) {
   return Response.json({ error: { message: error.message, code: error.code } }, {
     status: error.status,
-    headers: comboMember ? { "x-rawroute-combo-member-unavailable": "1" } : undefined,
   })
 }
 
@@ -408,7 +407,6 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       status: resolution.status,
       headers: {
         "content-type": "application/json",
-        ...(resolution.code === "model_not_found" ? { "x-rawroute-combo-member-unavailable": "1" } : {}),
       },
     })
   }
@@ -472,15 +470,15 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
     } catch (error) {
       if (error instanceof BudgetModelExcludedError) {
         recordLog("gateway.budget.model.excluded", { apiKeyId: apiKey.id, model: estimate.model }, { level: "warn" })
-        return excludedModelResponse(error, true)
+        return excludedModelResponse(error)
       }
       if (error instanceof BudgetDeniedError) {
         recordLog("gateway.budget.admission.denied", { apiKeyId: apiKey.id, status: error.status, retryAfter: error.retryAfterSeconds }, { level: "warn" })
-        return new Response(JSON.stringify({ error: { message: error.message } }), { status: error.status, headers: { "content-type": "application/json", "retry-after": String(error.retryAfterSeconds), ...(requestedCombo ? { "x-rawroute-combo-member-unavailable": "1" } : { "x-rawroute-combo-terminal": "1" }) } })
+        return new Response(JSON.stringify({ error: { message: error.message } }), { status: error.status, headers: { "content-type": "application/json", "retry-after": String(error.retryAfterSeconds), ...(!requestedCombo ? { "x-rawroute-combo-terminal": "1" } : {}) } })
       }
       if (error instanceof BudgetPricingUnavailableError) {
         recordLog("gateway.budget.pricing.unavailable", { apiKeyId: apiKey.id, status: error.status, model: estimate.model }, { level: "warn" })
-        return new Response(JSON.stringify({ error: { message: error.message } }), { status: error.status, headers: { "content-type": "application/json", ...(requestedCombo ? { "x-rawroute-combo-member-unavailable": "1" } : { "x-rawroute-combo-terminal": "1" }) } })
+        return new Response(JSON.stringify({ error: { message: error.message } }), { status: error.status, headers: { "content-type": "application/json", ...(!requestedCombo ? { "x-rawroute-combo-terminal": "1" } : {}) } })
       }
       recordLog("gateway.budget.state.unavailable", { error: error instanceof Error ? error.message : "Unknown error" }, { level: "error" })
       return new Response(JSON.stringify({ error: { message: "Budget state is unavailable." } }), { status: 503, headers: { "content-type": "application/json", "x-rawroute-combo-terminal": "1" } })
@@ -496,7 +494,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
         recordLog("gateway.budget.admission.denied", { apiKeyId: apiKey.id, status: error.status, retryAfter: error.retryAfterSeconds }, { level: "warn" })
         return new Response(JSON.stringify({ error: { message: error.message } }), {
           status: error.status,
-          headers: { "content-type": "application/json", "retry-after": String(error.retryAfterSeconds), ...(requestedCombo ? { "x-rawroute-combo-member-unavailable": "1" } : { "x-rawroute-combo-terminal": "1" }) },
+          headers: { "content-type": "application/json", "retry-after": String(error.retryAfterSeconds), ...(!requestedCombo ? { "x-rawroute-combo-terminal": "1" } : {}) },
         })
       }
       recordLog("gateway.shared.budget.state.unavailable", { error: error instanceof Error ? error.message : "Unknown error" }, { level: "error" })

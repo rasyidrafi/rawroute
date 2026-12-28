@@ -31,6 +31,25 @@ function dashboardPayload(overrides: Partial<Pick<DashboardPayload, "trend" | "k
 
 const trendRow = { bucketStart: "2026-10-11T10:00:00.000Z", label: "10 AM", requests: 5, tokens: 120, costMicros: 15000 }
 
+test("usage errors offer retry without showing data from the previous range", async ({ page }) => {
+  let fail = true
+  await page.route("**/api/admin/usage?*", route => fail ? route.fulfill({ status: 503, json: { error: "unavailable" } }) : route.fulfill({ json: dashboardPayload() }))
+  await authenticate(page)
+  await page.goto("/dashboard/ai/overview/usage")
+  await expect(page.getByRole("alert")).toContainText("Unable to load usage")
+  fail = false
+  await page.getByRole("button", { name: "Retry" }).click()
+  await expect(page.getByRole("heading", { name: "Usage dashboard" })).toBeVisible()
+  fail = true
+  await page.locator("section").filter({ has: page.getByRole("heading", { name: "Usage dashboard" }) }).getByRole("combobox").first().click()
+  await page.getByRole("option", { name: "Today", exact: true }).click()
+  await expect(page.getByRole("alert")).toContainText("Unable to load usage")
+  await expect(page.getByRole("heading", { name: "Usage dashboard" })).toHaveCount(0)
+  fail = false
+  await page.getByRole("button", { name: "Retry" }).click()
+  await expect(page.getByRole("heading", { name: "Usage dashboard" })).toBeVisible()
+})
+
 test("incomplete historical coverage does not claim quiet zero usage", async ({ page }) => {
   const payload = dashboardPayload()
   payload.coverage = { partial: true, excludedSources: 1, tokenCoveredRequests: 0, statusCoveredRequests: 0, costCoveredRequests: 0, modelCoveredRequests: 0, keyCoveredRequests: 0, durationCount: 0, financialUnavailable: true, unsupportedTrendSources: 0 }

@@ -1,5 +1,4 @@
 import { Badge } from "./badge"
-import { Label } from "./label"
 import type { ReactNode } from "react"
 import { LoadingSpinner } from "./loading-spinner"
 import { Skeleton } from "./skeleton"
@@ -22,10 +21,6 @@ export function TableSkeletonRows({ columns, rows = 3, actionColumn = false }: {
 
 export function LoadingTable({ columns, rows = 3, actionColumn = false, scrollable = true }: { columns: string[]; rows?: number; actionColumn?: boolean; scrollable?: boolean }) {
   return <Table scrollable={scrollable}><TableColumns columns={columns.map((label, index) => ({ id: String(index), label, variant: actionColumn && index === columns.length - 1 ? "sticky-action" : "default" }))} /><TableBody><TableSkeletonRows columns={columns.length} rows={rows} actionColumn={actionColumn} /></TableBody></Table>
-}
-
-export function FormSkeleton({ labels }: { labels: string[] }) {
-  return <div className="flex flex-col gap-5">{labels.map(label => <div key={label} className="flex flex-col gap-2"><Label>{label}</Label><Skeleton className="h-8 w-full" /></div>)}<Skeleton className="h-8 w-32" /></div>
 }
 
 export function LogLinesSkeleton() {

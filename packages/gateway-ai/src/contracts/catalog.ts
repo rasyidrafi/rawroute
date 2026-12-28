@@ -59,7 +59,7 @@ export function routingModelCatalog(providers: Provider[], models: Model[], alia
     const entry: typeof entries[number] = {
       id, name: model.name || id, provider: provider?.name || "Unknown provider", kind: "model", available,
       ...(!available ? { unavailableReason: !model.enabled ? "Model disabled" : stale ? "Model no longer available in the upstream catalog" : "Provider unavailable" } : {}), members: [],
-      created: Math.floor(Date.parse(model.createdAt) / 1000), owned_by: provider?.prefix || "rawroute", protocol: provider?.protocol || "openai-chat",
+      created: Math.floor(Date.parse(model.createdAt) / 1000), owned_by: provider?.prefix || "rawroute", protocol: (provider?.prefix !== "codex" && model.protocolOverride) || provider?.protocol || "openai-chat",
     }
     entries.push(entry)
     if (targets.size) {
@@ -118,7 +118,6 @@ export const realtimeModels: readonly string[] = [liveModel, ...standardRealtime
 export const liveTranscriptionModel = "gpt-live-transcribe"
 export const audioModels: readonly string[] = ["codex-transcribe", "codex-speech"]
 export const builtInCodexModels = [...realtimeModels, liveTranscriptionModel, ...audioModels]
-export const liveGatewayId = "codex/" + liveModel
 
 export function isLiveTarget(provider: Pick<Provider, "prefix"> | undefined, model: Model) {
   return provider?.prefix === "codex" && builtInCodexModels.some(id => model.upstreamModel === id || modelGatewayId(model) === "codex/" + id)

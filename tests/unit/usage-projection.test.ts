@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import * as oauth from "../../packages/gateway-ai/src/server/codex/oauth"
+import * as quota from "../../packages/gateway-ai/src/server/codex/usage"
 import { Database } from "bun:sqlite"
 import { createRequestLogSchema } from "../../packages/gateway-ai/src/server/request-log-schema"
 import { createServiceTierSchema } from "../../packages/gateway-ai/src/server/service-tier-schema"
@@ -12,7 +14,7 @@ import { join } from "node:path"
 import { closeLocalDatabase, ensureLocalDatabase, getSqliteDatabase } from "../../packages/platform/src/server/database"
 import { initializeAiPersistence } from "../../packages/gateway-ai/src/server/local-db"
 
-import { listUsageEvents, recordUsageEvent, repriceExactUsageEvent, resetAnalyticsForTests } from "../../packages/gateway-ai/src/server/analytics"
+import { getBudgetWindow, listUsageEvents, loadDashboardModelLabels, recordUsageEvent, repriceExactUsageEvent, resetAnalyticsForTests, setBudgetBypassEnabled, updateBudgetWindow } from "../../packages/gateway-ai/src/server/analytics"
 import { addUsageBucket, createUsageProjectionSchema, emptyUsageMeasures, eventUsageBuckets, historicalUsageBucket, projectMemoryUsage, putUsageBucket, usageEventMeasures, usageFinancialHistoryAvailable, type UsageBucket, type UsageHistory } from "../../packages/gateway-ai/src/server/usage-projection"
 import { normalizeUsageMetrics } from "../../packages/gateway-ai/src/server/usage-metrics"
 import { migrateUsageProjection } from "../../scripts/migrations/usage-projection-store"
@@ -62,6 +64,72 @@ function source(db: Database, collection: string, id: string, data: object) {
 }
 const root = "rawroute_workspaces/example"
 const checksum = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex")
+
+test("a delayed Codex refresh cannot replace a newer custom budget window", async () => {
+  await scoped("delayed", async () => {
+    const ref = getSqliteDatabase().collection("rawroute_workspaces/delayed/budgetWindows").doc("current")
+    const start = new Date().toISOString()
+    const end = new Date(Date.now() + 86_400_000).toISOString()
+    await ref.set({ anchor: "codex", codexAccountId: "a", start, end })
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const accounts = spyOn(oauth, "listCodexAccounts").mockResolvedValue({ provider: null, accounts: [{ id: "a", name: "A", key: "", providerId: "codex", createdAt: start, enabled: true }] })
+    const usage = spyOn(quota, "getCodexUsageForAccount").mockImplementation(async () => {
+      started.resolve()
+      await resume.promise
+      return { fetchedAt: start, stale: false, fiveHour: null, weekly: { usedPercent: 20, remainingPercent: 80, resetAt: new Date(Date.now() + 172_800_000).toISOString() } }
+    })
+    try {
+      const refresh = getBudgetWindow()
+      await started.promise
+      const custom = { anchor: "custom", codexAccountId: null, start, end }
+      await ref.set(custom)
+      resume.resolve()
+      expect(await refresh).toMatchObject(custom)
+      expect((await ref.get()).data()).toMatchObject(custom)
+    } finally {
+      resume.resolve()
+      usage.mockRestore()
+      accounts.mockRestore()
+    }
+  })
+})
+
+for (const backend of ["memory", "sqlite"] as const) test(`${backend}: repricing respects expired promotions and unknown cache fields`, async () => {
+  process.env.STORAGE_BACKEND = backend
+  await scoped("repricing-promotion", async () => {
+    const provider = await upsertProvider({ name: "Synthetic", prefix: "synthetic", baseUrl: "https://offline.invalid", protocol: "openai-chat", authType: "none", headers: {}, enabled: true })
+    const model = await upsertModel(provider.id, { name: "Model", gatewayModelId: "synthetic/model", upstreamModel: "model" })
+    const rates = { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 500_000, cacheCreationMicrosPerMillion: 0 }
+    const version = await saveModelPricingVersion({ modelId: model.id, rates, promotion: { endsAt: "2020-01-01T00:00:00.000Z", list: { ...rates, inputMicrosPerMillion: 2_000_000 }, discounts: {} }, contextTiers: [], serviceTiers: [] })
+    await recordUsageEvent(event("unknown-cache", { providerModelId: model.id, inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, usageCompleteness: "complete", cacheUsageKnown: false, pricingConfidence: "unpriced" }))
+    await repriceExactUsageEvent({ eventId: "unknown-cache", modelId: model.id, versionId: version.id })
+    expect((await listUsageEvents()).find(row => row.id === "unknown-cache")).toMatchObject({ costMicros: 2_000_000, pricingConfidence: "assumed", cacheUsageKnown: false })
+  })
+})
+
+for (const backend of ["memory", "sqlite"] as const) test(`${backend}: gateway model labels take priority over upstream names`, async () => {
+  process.env.STORAGE_BACKEND = backend
+  await scoped("labels", async () => {
+    const provider = await upsertProvider({ name: "Synthetic", prefix: "synthetic", baseUrl: "https://offline.invalid", protocol: "openai-chat", authType: "none", headers: {}, enabled: true })
+    await upsertModel(provider.id, { name: "First", gatewayModelId: "synthetic/first", upstreamModel: "first" })
+    await upsertModel(provider.id, { name: "Second", gatewayModelId: "synthetic/second", upstreamModel: "synthetic/first" })
+    expect((await loadDashboardModelLabels()).get("synthetic/first")).toBe("First")
+  })
+})
+
+for (const backend of ["memory", "sqlite"] as const) test(`${backend}: activating bypass advances an expired persisted window first`, async () => {
+  process.env.STORAGE_BACKEND = backend
+  await scoped("expired-window", async () => {
+    const start = new Date(Date.now() - 120_000).toISOString()
+    const end = new Date(Date.now() - 60_000).toISOString()
+    await updateBudgetWindow({ start, end, anchor: "custom" })
+    const activation = await setBudgetBypassEnabled(true, { autoDeactivateAtWindowEnd: true })
+    expect(Date.parse(activation.window.end)).toBeGreaterThan(Date.now())
+    expect((await getBudgetWindow()).bypassLimits).toBe(true)
+    expect(activation.session?.endedAt).toBeNull()
+  })
+})
 
 test("cache field provenance survives JSON normalization without changing financial or token coverage", () => {
   for (const [metrics, known] of [

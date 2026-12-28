@@ -107,6 +107,22 @@ function requestFor(protocol: Protocol, body: unknown) {
   })
 }
 
+test("drops compression headers from decoded upstream streams and errors", async () => {
+  const target = resolved("openai-responses")
+  for (const error of [false, true]) {
+    const payload = error ? JSON.stringify({ error: { message: "upstream failed" } }) : sourceStream("openai-responses")
+    fetchMock.mockImplementation(async () => new Response(payload, {
+      status: error ? 400 : 200,
+      headers: { "content-type": error ? "application/json" : "text/event-stream", "content-encoding": "gzip", "content-length": "12" },
+    }))
+    const body = clientRequest("openai-responses", "client-model", !error)
+    const result = await proxyToProvider(requestFor("openai-responses", body), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses"), "openai-responses")
+    expect(result.response.headers.has("content-encoding")).toBe(false)
+    expect(result.response.headers.has("content-length")).toBe(false)
+    expect(await result.response.text()).toBe(payload)
+  }
+})
+
 beforeEach(async () => {
   originalFetch = globalThis.fetch
   await closeLocalDatabase()

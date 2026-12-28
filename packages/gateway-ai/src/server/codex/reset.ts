@@ -225,6 +225,12 @@ function ageOf(value: string | undefined, now: number) {
   return Number.isFinite(parsed) ? now - parsed : Infinity
 }
 
+function previousStablePhase(current: CoordinatorRecord | undefined): PreviousPhase {
+  if (current?.phase === "checking" || current?.phase === "deleting") return current.previousPhase ?? "idle"
+  if (current?.phase === "pending" || current?.phase === "unknown") return "unknown"
+  return current?.phase === "redeemed" ? "redeemed" : "idle"
+}
+
 async function beginCheck(accountId: string) {
   const token = crypto.randomUUID()
   const now = Date.now()
@@ -233,9 +239,7 @@ async function beginCheck(accountId: string) {
     if (current?.phase === "unknown" || current?.phase === "pending") return current
     if (current?.phase === "checking" && ageOf(current.checkingAt, now) < staleIntentMs) return current
     if (current?.phase === "deleting" && ageOf(current.deletionStartedAt, now) < staleIntentMs) return current
-    const previousPhase: PreviousPhase = current?.phase === "deleting" && current.previousPhase === "unknown"
-      ? "unknown"
-      : current?.phase === "redeemed" || current?.phase === "deleting" && current.previousPhase === "redeemed" ? "redeemed" : "idle"
+    const previousPhase = previousStablePhase(current)
     const rest = current ? withoutFields(current, ["deletionToken", "deletionStartedAt", "lockToken", "checkingAt", "previousPhase", "attemptCreditCount", "attemptInventoryKnown"]) : {}
     acquired = true
     return {
@@ -611,13 +615,7 @@ export async function reserveCodexResetAccountRemoval(account: ProviderApiKey) {
       || current?.phase === "deleting" && ageOf(current.deletionStartedAt, now) < staleIntentMs
     if (active) return current
     acquired = true
-    const previousPhase: PreviousPhase = current?.phase === "unknown"
-      || current?.phase === "pending"
-      || current?.phase === "deleting" && current.previousPhase === "unknown"
-      ? "unknown"
-      : current?.phase === "redeemed" || current?.phase === "deleting" && current.previousPhase === "redeemed"
-        ? "redeemed"
-        : current?.phase === "checking" && current.previousPhase ? current.previousPhase : "idle"
+    const previousPhase = previousStablePhase(current)
     const rest = current ? withoutFields(current, ["lockToken", "checkingAt", "previousPhase", "deletionToken", "deletionStartedAt", "attemptCreditCount", "attemptInventoryKnown"]) : {}
     return {
       ...rest,

@@ -27,7 +27,7 @@ import {
   stopCodexResetAutomation,
   updateCodexAutoRedeemSettings,
 } from "../../../packages/gateway-ai/src/server/codex/reset"
-import { setCodexUsageApiCallForTests } from "../../../packages/gateway-ai/src/server/codex/usage"
+import { getCodexUsageForAccount, setCodexUsageApiCallForTests, setCodexUsageClockForTests } from "../../../packages/gateway-ai/src/server/codex/usage"
 import { setCodexUpstreamFetchForTests } from "../../../packages/gateway-ai/src/server/codex/upstream"
 import { migrateCodexResetIdentity } from "../../../scripts/migrations/codex-reset-identity"
 
@@ -83,6 +83,7 @@ afterEach(async () => {
   resumeGatewayExecutions()
   resetCodexResetCoordinatorForTests()
   setCodexUsageApiCallForTests()
+  setCodexUsageClockForTests()
   setCodexUpstreamFetchForTests()
   setCodexOAuthFetchForTests()
   expiryAt = Date.now() + 20 * 60_000
@@ -93,6 +94,52 @@ afterEach(async () => {
   postCalls = 0
   jest.useRealTimers()
   mock.restore()
+})
+
+workspaceTest("stale interrupted inventory checks retain the confirmed redemption guard", async () => {
+  jest.useFakeTimers()
+  const startedAt = Date.now()
+  configureUsage()
+  setCodexResetApiCallForTests(async () => { postCalls++; return { status: 200, body: "{}" } })
+  await redeemCodexReset(account, "use my codex reset")
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  setCodexUsageApiCallForTests(async (_account, input) => {
+    started.resolve()
+    await release.promise
+    return input.url.endsWith("/usage")
+      ? { status: 200, body: JSON.stringify({ rate_limit: { secondary_window: { used_percent: 100 } } }) }
+      : { status: 200, body: JSON.stringify({ credits: creditIds.map(id => ({ id, status: "available", expires_at: new Date(expiryAt).toISOString() })) }) }
+  })
+  const interrupted = redeemCodexReset(account, "use my codex reset").catch(() => undefined)
+  try {
+    await started.promise
+    jest.setSystemTime(new Date(startedAt + 31_000))
+    configureUsage()
+    await expect(redeemCodexReset(account, "use my codex reset")).rejects.toThrow("waiting for Codex to update")
+    expect(postCalls).toBe(1)
+  } finally {
+    release.resolve()
+    await interrupted
+  }
+})
+
+workspaceTest("successful redemption triggers two-second quota refreshes", async () => {
+  let current = Date.now()
+  setCodexUsageClockForTests(() => current)
+  configureUsage()
+  setCodexResetApiCallForTests(async () => ({ status: 200, body: "{}" }))
+  await getCodexUsageForAccount(account)
+  await redeemCodexReset(account, "use my codex reset")
+  const readsBefore = usageReads
+  expect(await getCodexUsageForAccount(account)).toMatchObject({ refreshPending: true, weekly: { remainingPercent: 0 } })
+  expect(usageReads).toBe(readsBefore + 1)
+  current += 1999
+  await getCodexUsageForAccount(account)
+  expect(usageReads).toBe(readsBefore + 1)
+  current += 2
+  await getCodexUsageForAccount(account)
+  expect(usageReads).toBe(readsBefore + 2)
 })
 
 workspaceTest("uses expiry within one hour by default and keeps weekly-exhaustion trigger off", async () => {

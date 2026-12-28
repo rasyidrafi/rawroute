@@ -150,6 +150,26 @@ test("continues a Codex retry after slow preparation", async () => {
   } finally { Date.now = realNow }
 })
 
+test("falls back to another Codex account when session preparation fails before dispatch", async () => {
+  await runInWorkspace(workspace, async () => {
+    const first = await addAccount("acct-prep-failed", "expired", new Date(Date.now() - 60_000).toISOString())
+    const second = await addAccount("acct-prep-healthy", "healthy")
+    const target = resolved(first)
+    target.upstream!.apiKeys = [first, second]
+    setCodexOAuthFetchForTests((async () => Response.json({ error: "invalid_grant" }, { status: 400 })) as unknown as typeof fetch)
+    const sent: string[] = []
+    globalThis.fetch = mock(async (input, init) => {
+      if (String(input).includes("/models")) return Response.json({ models: [] })
+      sent.push(new Headers(init?.headers).get("authorization") || "")
+      return new Response(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: completedResponse("fallback-response", "ok") })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    const body = { model: "gpt-5", input: "hello" }
+    const result = await proxyToProvider(request(body), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses"), "openai-responses", { workspaceId: workspace.id, gatewayKeyId: "prep-key" }, undefined, new GatewayRetry())
+    expect(result.response.status).toBe(200)
+    expect(sent).toEqual(["Bearer healthy"])
+  })
+})
+
 test("refreshes an expired Codex session before direct execution", async () => {
   const account = await runInWorkspace(workspace, () => addAccount("acct-refresh", "expired-token", new Date(Date.now() - 60_000).toISOString()))
   const oauthCalls: string[] = []

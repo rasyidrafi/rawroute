@@ -75,6 +75,10 @@ export function migrateModelPricingGroupsRemoval(file: string, options: { apply?
     const updatedUsageEvents = database.query<{ count: number }, [number, string]>(
       "SELECT COUNT(*) AS count FROM rawroute_documents WHERE substr(collection_path,1,?)=? AND collection_path GLOB '*/usageEvents' AND json_type(data,'$.pricingGroupId') IS NOT NULL",
     ).get(root.length, root)!.count
+    const history = database.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_projection_history'").get()
+    if (history && database.query("SELECT 1 FROM rawroute_documents WHERE substr(collection_path,1,?)=? AND collection_path GLOB '*/usageEvents' AND json_type(data,'$.pricingGroupId') IS NOT NULL AND path IN (SELECT sourcePath FROM usage_projection_history WHERE reason IN ('invalid-raw-completion', 'noncanonical-raw-completion')) LIMIT 1").get(root.length, root)) {
+      throw new Error("Unresolved raw history requires offline operator review before backfill")
+    }
     const changedDocuments = deletePaths.length + jobUpdates.length + updatedUsageEvents
     const report = {
       applied: false,

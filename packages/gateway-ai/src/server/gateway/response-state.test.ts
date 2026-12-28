@@ -313,3 +313,17 @@ test("expiration and route scope fail before replay, absent store preserves nati
   expect(expired).toBeInstanceOf(Response)
   expect((expired as Response).status).toBe(404)
 })
+
+test("stores a CR-only terminal event at EOF", async () => {
+  const cache = new ResponseStateCache()
+  const scope = { workspaceId: "workspace", keyId: "key", model: "model" }
+  const state = cache.resolve({ store: true }, scope)
+  if (!state || state instanceof Response) throw new Error("Expected state")
+  const prepared = cache.prepare(state, "route", { input: "hi" })
+  if (prepared instanceof Response) throw new Error("Expected provider input")
+  const body = `event: response.completed\rdata: ${JSON.stringify({ type: "response.completed", response: terminal })}\r\r`
+  const output = await new Response(prepared.output!.stream(sse(body, 1).body!)).text()
+  const event = JSON.parse(output.split("data: ")[1])
+  expect(event.response.store).toBe(true)
+  expect(cache.resolve({ previous_response_id: event.response.id }, scope)).not.toBeInstanceOf(Response)
+})

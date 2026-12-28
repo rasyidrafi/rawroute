@@ -42,18 +42,19 @@ describe("Codex live upstream", () => {
       },
     })
     const controller = new AbortController()
+    const history = [{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] }]
     try {
       const call = await live(account, "v=0\r\noffer", "hello", controller.signal, {
         type: "realtime", model: liveModel, instructions: "hello",
         audio: { input: { transcription: { model: liveInputTranscriptionModel } }, output: { voice: "breeze" } },
-        tools: [liveDelegationTool], tool_choice: "auto",
+        tools: [liveDelegationTool], tool_choice: "auto", initial_items: history,
       })
       expect(call.sdp).toBe("v=0\r\nanswer")
       expect(connects).toBe(0)
       expect(sent?.url).toBe("https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas")
       expect(sent?.expected).toBe("account")
       expect(new Headers(sent?.init.headers).get("openai-alpha")).toBe("quicksilver=v2")
-      expect(JSON.parse(String(sent?.init.body))).toEqual({ sdp: "v=0\r\noffer", session: { model: "gpt-live-1.1-codex", instructions: "hello", audio: { output: { voice: "breeze" } }, delegation: { type: "client" } } })
+      expect(JSON.parse(String(sent?.init.body))).toEqual({ sdp: "v=0\r\noffer", session: { model: "gpt-live-1.1-codex", instructions: "hello", audio: { output: { voice: "breeze" } }, delegation: { type: "client" }, initial_items: history } })
       const ws = await call.connect()
       expect(ws.readyState).toBe(WebSocket.OPEN)
       expect(upgradeHeaders?.get("authorization")).toBe("Bearer mock-token")

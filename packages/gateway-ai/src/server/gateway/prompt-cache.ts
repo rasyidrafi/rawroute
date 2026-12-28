@@ -1,4 +1,4 @@
-import { codexCacheHint, codexPromptCacheKey, codexSessionHint, withPromptCacheKey } from "@zenmux/rosetta-ai/rawroute"
+import { codexCacheHint, codexPromptCacheKey, codexSessionHint } from "@zenmux/rosetta-ai/rawroute"
 import { createHash } from "node:crypto"
 
 function identity(headers: Headers, names: string[]) {
@@ -15,10 +15,6 @@ export function sessionPromptCacheScope(headers: Headers, workspaceId: string, g
   const branch = identity(headers, ["x-claude-code-agent-id", "x-slot-session-id", "x-thread-id", "thread-id"])
   // Consumer identity is stable across fallback attempts and distinct across shared workspaces.
   return createHash("sha256").update(JSON.stringify(["rawroute:prompt-cache:v1", workspaceId, gatewayKeyId, session, branch ?? null])).digest("hex")
-}
-
-export function withSessionPromptCacheKey(payload: Record<string, unknown>, headers: Headers, workspaceId: string, gatewayKeyId: string) {
-  return withPromptCacheKey(payload, sessionPromptCacheScope(headers, workspaceId, gatewayKeyId))
 }
 
 // Codex routes prefix-cache lookups by Session-Id. A shared opening message

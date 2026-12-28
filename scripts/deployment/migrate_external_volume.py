@@ -180,6 +180,20 @@ def import_external_credentials(runner, plan, before, backup_dir):
     return after, backup_dir
 
 
+def check_candidate_readiness(runner, name):
+    try:
+        consecutive = 0
+        for _ in range(60):
+            status = runner.run("docker", "exec", name, "bun", "-e", HEALTH, check=False, timeout=5)
+            consecutive = consecutive + 1 if status.returncode == 0 else 0
+            if consecutive >= 3:
+                return
+            time.sleep(1)
+        raise Failure("Candidate did not become healthy; do not start the new app.")
+    finally:
+        runner.run("docker", "rm", "--force", name)
+
+
 def migrate_external_volume(runner, container_name, engine_container_name, new_image, *, catalog=None, timezone="UTC", apply=False, writers_stopped=False):
     if not catalog or not Path(catalog).is_absolute() or not Path(catalog).is_file():
         raise Failure("An absolute path to an offline priced models.dev v2 catalog is required.")
@@ -200,7 +214,7 @@ def migrate_external_volume(runner, container_name, engine_container_name, new_i
                                   m={"helper": "external-preview-" + secrets.token_hex(8), "transaction": secrets.token_hex(8), "new_image": plan["newImage"]},
                                   save=lambda **_changes: None)
         try:
-            convert(adapter, plan["sourceVolume"], environment.get("DATABASE_COLLECTION_PREFIX") or "rawroute", timezone, preview_only=True)
+            convert(adapter, plan["sourceVolume"], timezone, preview_only=True)
             convert_schemas(adapter, plan["sourceVolume"], catalog, preview_only=True)
         except (ValueError, KeyError, Failure) as error:
             raise Failure("Offline preview failed; source remains intact.") from error
@@ -261,7 +275,7 @@ def migrate_external_volume(runner, container_name, engine_container_name, new_i
                                   m={"helper": "external-helper-" + token, "transaction": token, "new_image": plan["newImage"]},
                                   save=lambda **_changes: None)
         try:
-            convert(adapter, plan["destinationVolume"], environment.get("DATABASE_COLLECTION_PREFIX") or "rawroute", timezone)
+            convert(adapter, plan["destinationVolume"], timezone)
             convert_schemas(adapter, plan["destinationVolume"], catalog)
             name = "rawroute-external-check-" + token
             runner.run("docker", "run", "-d", "--name", name, "--network", "none",
@@ -270,18 +284,7 @@ def migrate_external_volume(runner, container_name, engine_container_name, new_i
                        "--env", f"DATABASE_COLLECTION_PREFIX={environment.get('DATABASE_COLLECTION_PREFIX') or 'rawroute'}",
                        "--env", f"STORAGE_ENABLED={environment.get('STORAGE_ENABLED') or 'false'}",
                        plan["newImage"])
-            try:
-                consecutive = 0
-                for _ in range(60):
-                    status = runner.run("docker", "exec", name, "bun", "-e", HEALTH, check=False, timeout=5)
-                    consecutive = consecutive + 1 if status.returncode == 0 else 0
-                    if consecutive >= 3:
-                        break
-                    time.sleep(1)
-                else:
-                    raise Failure("Candidate did not become healthy; do not start the new app.")
-            finally:
-                runner.run("docker", "rm", "--force", name)
+            check_candidate_readiness(runner, name)
         except (ValueError, KeyError, Failure) as error:
             raise Failure("Offline conversion or candidate readiness failed; source remains intact. Do not start the new app; remove the unused destination before retrying.") from error
     result = {

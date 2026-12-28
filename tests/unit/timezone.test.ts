@@ -10,6 +10,18 @@ afterEach(() => {
 })
 
 describe("application timezone", () => {
+  test("skipped midnight stays on the selected day", () => {
+    process.env.TIMEZONE = "America/Santiago"
+    expect(zonedDateStringToDate("2026-09-06").toISOString()).toBe("2026-09-06T04:00:00.000Z")
+    expect(startOfZonedDay("2026-09-06T12:00:00Z").toISOString()).toBe("2026-09-06T04:00:00.000Z")
+  })
+
+  test("preserves milliseconds across DST and chooses the earlier repeated time", () => {
+    process.env.TIMEZONE = "America/New_York"
+    expect(addZonedDays("2026-03-08T12:00:00.123Z", -7).toISOString()).toBe("2026-03-01T13:00:00.123Z")
+    expect(zonedDateStringToDate("2026-11-01", "01:30").toISOString()).toBe("2026-11-01T05:30:00.000Z")
+  })
+
   test("defaults to Jakarta and formats in 24-hour time", () => {
     delete process.env.TIMEZONE
     expect(getAppTimeZone()).toBe("Asia/Jakarta")

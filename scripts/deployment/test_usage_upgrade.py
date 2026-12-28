@@ -12,11 +12,11 @@ from usage_upgrade import convert
 
 
 class ConversionTests(unittest.TestCase):
-    def run_conversion(self, mutate=None, uncertain=False):
+    def run_conversion(self, mutate=None, uncertain=False, uncovered=False):
         before = {"classifications": [{"financialState": "unknown" if uncertain else "known"}],
                   "plannedDigest": "projection", "sourceDigest": "original", "sourceDocuments": 1,
                   "rawDocuments": 1, "copiedRawDocuments": 1, "buckets": 2,
-                  "workspaceTotals": {"default": 1}, "workspaceDailySums": {"default": 1}, "unchanged": False}
+                  "workspaceTotals": {"default": {"requests": 1, "financialCoveredRequests": 0 if uncovered else 1}}, "workspaceDailySums": {"default": 1}, "unchanged": False}
         after = {**copy.deepcopy(before), "sourceDocuments": 2, "copiedRawDocuments": 0, "unchanged": True}
         if mutate:
             mutate(after)
@@ -36,11 +36,11 @@ class ConversionTests(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, json.dumps(next(reports)).encode(), b"")
             d.runner = SimpleNamespace(run=run)
             try:
-                return convert(d, "test-volume", "test-prefix", "UTC")
+                return convert(d, "test-volume", "UTC")
             finally:
                 for path in Path(directory).glob("*.json"):
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-                if uncertain:
+                if uncertain or uncovered:
                     self.assertEqual(len(calls), 1)
                     self.assertNotIn("data_may_changed", d.m)
 
@@ -50,6 +50,10 @@ class ConversionTests(unittest.TestCase):
     def test_uncertainty_aborts_before_apply(self):
         with self.assertRaisesRegex(ValueError, "uncertain"):
             self.run_conversion(uncertain=True)
+
+    def test_uncovered_canonical_history_aborts_before_apply(self):
+        with self.assertRaisesRegex(ValueError, "uncertain"):
+            self.run_conversion(uncovered=True)
 
     def test_non_idempotent_preview_rejected(self):
         with self.assertRaisesRegex(ValueError, "idempotent"):
@@ -109,7 +113,7 @@ class SchemaConversionTests(unittest.TestCase):
     def test_preview_apply_validation_and_intent(self):
         from usage_upgrade import convert_schemas
         calls = []
-        reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": False}] * 6)
+        reports = iter([{"required": True}, {"applied": True, "required": False}, {"required": False}] * 7)
         d = SimpleNamespace(m={"transaction": "test", "new_image": "image", "helper": "test-helper"})
         d.save = lambda **changes: d.m.update(changes)
         def run(*args, **_kwargs):
@@ -122,12 +126,13 @@ class SchemaConversionTests(unittest.TestCase):
         for call in calls:
             self.assertEqual(call[call.index("--name") + 1], "test-helper")
             self.assertEqual(call[call.index("--label") + 1], "local.rawroute.redeploy=test")
-        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 6)
+        self.assertEqual(["--apply" in call for call in calls], [False, True, False] * 7)
         self.assertIn("migrations/request-log-groups.js", calls[0])
         self.assertIn("migrations/service-tier-pricing.js", calls[3])
         self.assertIn("migrations/model-owned-pricing.js", calls[6])
         self.assertIn("migrations/model-pricing-groups-removal.js", calls[9])
         self.assertIn("migrations/model-reasoning-capability.js", calls[12])
+        self.assertIn("migrations/model-share-conditions.js", calls[18])
 
     def test_failed_validation_does_not_succeed(self):
         from usage_upgrade import convert_schemas

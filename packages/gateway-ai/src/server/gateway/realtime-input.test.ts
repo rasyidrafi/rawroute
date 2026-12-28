@@ -22,6 +22,7 @@ test("validates realtime multipart input", () => {
 test("requires the Live delegation tool and validates optional OpenAI settings", () => {
   expect(validRealtimeSession({ type: "realtime", model: "codex/" + liveModel, tools: [liveDelegationTool] })).toBe(true)
   expect(validRealtimeSession({ ...session, audio: { output: { voice: "breeze" } } })).toBe(true)
+  expect(validRealtimeSession({ ...session, initial_items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hello" }] }] })).toBe(true)
   expect(validRealtimeSession({
     ...session, audio: { input, output: { voice: "breeze" } }, output_modalities: ["audio"],
     tools: [{
@@ -31,7 +32,7 @@ test("requires the Live delegation tool and validates optional OpenAI settings",
     }],
   })).toBe(true)
   for (const overrides of [
-    { model: "../invalid" }, { output_modalities: ["text"] }, { delegation: { type: "client" } }, { initial_items: [] },
+    { model: "../invalid" }, { output_modalities: ["text"] }, { delegation: { type: "client" } }, { initial_items: [{ type: "message", role: "system", content: [] }] },
     { audio: { input: { transcription: { model: "other" } } } },
     { tool_choice: "none" }, { tools: [] }, { tools: [liveDelegationTool, liveDelegationTool] },
     { tools: [{ ...liveDelegationTool, name: "other" }] },

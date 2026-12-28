@@ -12,7 +12,7 @@ import { localCacheSetIfAbsent } from "@rawroute/platform/server/local-cache"
 import { listAliases, listApiKeys, listDeletedApiKeyNames, listIndexedApiKeyNames, listModels } from "./store"
 import { listCodexAccounts } from "./codex/oauth"
 import { getCodexUsageForAccount } from "./codex/usage"
-import { assertRepricingJobFence, assertRepricingJobFenceMemory, getModelPricingGeneration, getModelOwnedPricingAt as getModernPricingForModelAt, listModelPricingVersions, recordRepricingJobProgressMemory, resetModelPricingForTests, type RepricingFence } from "./model-pricing"
+import { assertRepricingJobFence, assertRepricingJobFenceMemory, getModelPricingGeneration, getModelOwnedPricingAt as getModernPricingForModelAt, listModelPricingVersions, modelRatesAt, recordRepricingJobProgressMemory, resetModelPricingForTests, type RepricingFence } from "./model-pricing"
 import { calculateCostMicros, normalizeUsageMetrics, type UsageMetrics } from "./usage-metrics"
 import { selectServiceTierPricing } from "./service-tier-pricing"
 import { requestServiceTier, serviceTierProfile } from "../contracts/service-tier"
@@ -1048,8 +1048,12 @@ export async function setBudgetBypassEnabled(enabled: boolean, options: { autoDe
   await db().runTransaction(async (transaction) => {
     const ref = windowRef()
     const snapshot = await transaction.get(ref)
-    const current = snapshot.exists ? { ...defaultWindow(), ...snapshot.data() } as BudgetWindow : defaultWindow()
+    const stored = snapshot.exists ? { ...defaultWindow(), ...snapshot.data() } as BudgetWindow : defaultWindow()
+    const reconciliation = reconcileExpiredBudgetWindowBypass(stored)
+    if (reconciliation.endedSession) transaction.set(bypassSessionsRef().doc(reconciliation.endedSession.id), { endedAt: reconciliation.endedSession.endedAt, endReason: reconciliation.endedSession.endReason, updatedAt: now }, { merge: true })
+    const current = advanceExpiredWindow(reconciliation.window)
     if (current.bypassLimits === enabled && (!enabled || current.bypassSessionId)) {
+      if (current !== stored) transaction.set(ref, current)
       result = { window: current, session: enabled && current.bypassSessionId ? { id: current.bypassSessionId, startedAt: current.updatedAt, endedAt: null } : null }
       return
     }
@@ -1554,7 +1558,7 @@ export async function loadDashboardModelLabels() {
       else if (previous !== label) upstreamLabels.set(upstreamModel, null)
     }
     for (const [upstreamModel, label] of upstreamLabels) {
-      if (label !== null) labelsByGatewayModel.set(upstreamModel, label)
+      if (label !== null && !labelsByGatewayModel.has(upstreamModel)) labelsByGatewayModel.set(upstreamModel, label)
     }
     for (const sharedModel of sharedModels) {
       const label = sharedModel.sourceModelName.trim()
@@ -1852,7 +1856,7 @@ function repriceEvent(event: UsageEvent, version: ModelOwnedPricingVersion): Rep
       after: { ...event, pricingVersionId: version.id },
     }
   }
-  const normalized = normalizeUsageMetrics({ input: event.inputTokens, output: event.outputTokens, cached: event.cacheReadTokens, cacheCreation: event.cacheCreationTokens })
+  const normalized = normalizeUsageMetrics({ input: event.inputTokens, output: event.outputTokens, ...(event.cacheUsageKnown || event.cacheReadTokens > 0 ? { cached: event.cacheReadTokens } : {}), ...(event.cacheCreationTokens > 0 ? { cacheCreation: event.cacheCreationTokens } : {}) })
   const calculated = calculateCostMicros(normalized, version, event)
   // Persisted events do not retain cache-field presence. If the original
   // event was complete but pricing was assumed, recalculating the token-based
@@ -1882,7 +1886,7 @@ function repriceEvent(event: UsageEvent, version: ModelOwnedPricingVersion): Rep
  * checkpoint together with the event, and refuses the write when a newer
  * committed request has superseded that job. */
 export async function repriceExactUsageEvent(input: { eventId: string; modelId: string; versionId: string; fence?: RepricingFence }): Promise<"updated" | "unchanged" | "shared-consumer"> {
-  const version = (await listModelPricingVersions(input.modelId)).find(entry => entry.id === input.versionId)
+  const version = modelRatesAt((await listModelPricingVersions(input.modelId)).find(entry => entry.id === input.versionId))
   if (!version) throw new Error("Model pricing version not found.")
   const calculate = (event: UsageEvent | undefined) => {
     if (!event || event.id !== input.eventId) throw new Error("Usage event not found.")

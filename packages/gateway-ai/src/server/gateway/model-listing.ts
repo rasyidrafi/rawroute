@@ -14,9 +14,9 @@ export function gatewayModelListing(providers: Provider[], models: Model[], alia
   const images = imageCatalog(providers, models, accounts)
   const liveModels: Model[] = []
   const data: Array<{ id: string; object: "model"; created: number; owned_by: string; protocol: string }> = []
-  function append(id: string, createdAt: string, provider?: Provider) {
+  function append(id: string, createdAt: string, provider?: Provider, model?: Model) {
     if (liveIds.has(id) || images.some(image => image.id === id)) return
-    data.push({ id, object: "model", created: Math.floor(Date.parse(createdAt) / 1000), owned_by: provider?.prefix || "rawroute", protocol: provider?.protocol || "openai-chat" })
+    data.push({ id, object: "model", created: Math.floor(Date.parse(createdAt) / 1000), owned_by: provider?.prefix || "rawroute", protocol: (provider?.prefix !== "codex" && model?.protocolOverride) || provider?.protocol || "openai-chat" })
   }
 
   // Only index referenced names. Both document and gateway IDs resolve last-wins,
@@ -36,7 +36,7 @@ export function gatewayModelListing(providers: Provider[], models: Model[], alia
     }
     if (codex && liveIds.has(id)) liveModels.push(model)
     const provider = providersById.get(model.providerId)
-    if (available(model, provider)) append(id, model.createdAt, provider)
+    if (available(model, provider)) append(id, model.createdAt, provider, model)
   }
   const activeShares = new Map(shares.map(share => [share.id, share.status === "active"]))
   const availableAliases = new Set<string>()
@@ -44,7 +44,7 @@ export function gatewayModelListing(providers: Provider[], models: Model[], alia
     const target = targets.get(alias.targetModelId)
     if (alias.sharedModelId ? activeShares.get(alias.sharedModelId) : available(target)) {
       availableAliases.add(alias.alias)
-      append(alias.alias, alias.createdAt, target && providersById.get(target.providerId))
+      append(alias.alias, alias.createdAt, target && providersById.get(target.providerId), target)
     }
   }
   for (const combo of combos) {

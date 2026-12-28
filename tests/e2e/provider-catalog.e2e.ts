@@ -28,9 +28,12 @@ test("Codex exposes only request behavior and switches to a selected catalog", a
   await expect(page.getByRole("button", { name: "Refresh models" })).toHaveCount(0)
   await expect(page.getByLabel("Filter by source")).toBeVisible()
   await expect(page.getByText("codex/extra", { exact: true })).toBeVisible()
+  if (!await page.getByRole("button", { name: "Enable Additional model" }).count()) await page.getByRole("button", { name: "Disable Additional model" }).click()
   await page.getByRole("button", { name: "Unlink catalog?" }).click()
   await page.getByRole("button", { name: "Unlink", exact: true }).last().click()
   await expect(page.getByRole("button", { name: "Link catalog" })).toBeVisible()
+  await page.getByRole("button", { name: "Enable Additional model" }).click()
+  await expect(page.getByRole("button", { name: "Disable Additional model" })).toBeVisible()
 })
 
 test("link, filter, enable, reset and unlink a provider catalog", async ({ page }) => {
@@ -198,6 +201,18 @@ test("provider selection spans pages and resets on search", async ({ page }) => 
   await page.getByRole("option", { name: "Disabled", exact: true }).click()
   await expect(nav).toContainText("1–25 of 26 models")
   await expect(nav.getByRole("button", { name: "Previous" })).toBeDisabled()
+  await page.getByRole("combobox", { name: "Filter by status" }).click()
+  await page.getByRole("option", { name: "All statuses" }).click()
+  await page.getByRole("button", { name: "Link catalog" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("checkbox", { name: "Vendor" }).click()
+  await dialog.getByRole("button", { name: "Review changes" }).click()
+  await dialog.getByRole("button", { name: "Link catalog" }).click()
+  await expect(nav).toContainText("1–25 of 29 models")
+  await nav.getByText("Next").click()
+  await expect(nav).toContainText("26–29 of 29 models")
+  await page.getByRole("button", { name: "Sync catalog" }).click()
+  await expect(nav).toContainText("1–25 of 29 models")
 })
 
 test("provider models sort naturally by name then gateway ID", async ({ page }) => {

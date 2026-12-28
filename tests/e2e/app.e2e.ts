@@ -106,3 +106,12 @@ test("missing browser pages serve a styled HTML 404 while APIs stay JSON", async
   expect(api.status()).toBe(404)
   expect(api.headers()["content-type"]).toContain("application/json")
 })
+
+test("client-rendered missing page returns home", async ({ page }) => {
+  await page.goto("/")
+  await page.evaluate(() => { history.pushState({}, "", "/missing-client-page"); dispatchEvent(new PopStateEvent("popstate")) })
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible()
+  await page.getByRole("link", { name: "Back to home" }).click()
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.getByText("Usage summary", { exact: true })).toBeVisible()
+})

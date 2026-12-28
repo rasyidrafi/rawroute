@@ -28,3 +28,35 @@ test("offline usage protocol migration preserves existing semantics and backs up
     expect(migrateUsageProtocolConverted(file, { apply: true, writersStopped: true })).toMatchObject({ required: false, count: 0 })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+test("uses the persisted custom namespace without SQL wildcard matches", () => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-protocol-prefix-"))
+  const file = join(dir, "db.sqlite")
+  try {
+    const db = new Database(file)
+    db.run("CREATE TABLE rawroute_documents(path TEXT, collection_path TEXT, data TEXT)")
+    db.run("INSERT INTO rawroute_documents VALUES ('a', 'custom_workspaces/a/usageEvents', '{}'), ('b', 'customXworkspaces/a/usageEvents', '{}')")
+    db.close()
+    expect(migrateUsageProtocolConverted(file, { apply: true, writersStopped: true }).count).toBe(1)
+    const result = new Database(file, { readonly: true })
+    expect(result.query<{ data: string }, []>("SELECT data FROM rawroute_documents ORDER BY path").all().map(row => JSON.parse(row.data))).toEqual([{ protocolConverted: false }, {}])
+    result.close()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("refuses to modify unresolved projection history", () => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-protocol-history-"))
+  const file = join(dir, "db.sqlite")
+  try {
+    const db = new Database(file)
+    db.run("CREATE TABLE rawroute_documents(path TEXT, collection_path TEXT, data TEXT)")
+    db.run("INSERT INTO rawroute_documents VALUES ('event', 'rawroute_workspaces/a/usageEvents', '{}')")
+    db.run("CREATE TABLE usage_projection_history(sourcePath TEXT, reason TEXT)")
+    db.run("INSERT INTO usage_projection_history VALUES ('event', 'invalid-raw-completion')")
+    db.close()
+    expect(() => migrateUsageProtocolConverted(file, { apply: true, writersStopped: true })).toThrow("Unresolved raw history")
+    const check = new Database(file, { readonly: true })
+    expect(check.query<{ data: string }, []>("SELECT data FROM rawroute_documents").get()!.data).toBe("{}")
+    check.close()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

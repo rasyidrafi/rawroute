@@ -146,7 +146,8 @@ async function dispatch(request: Request, rawUrl: string, incoming: IncomingMess
       case "ListMultipartUploads": {
         const q = operation.query
         const maximum = Number(q["max-uploads"] || 1000)
-        const all = (await listClientMultiparts(bucket.id, keyId)).filter(value => value.key.startsWith(q.prefix || "") && (!q["key-marker"] || value.key > q["key-marker"]! || value.key === q["key-marker"] && q["upload-id-marker"] !== undefined && value.id > q["upload-id-marker"])).sort((a, b) => Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)) || a.id.localeCompare(b.id))
+        const compare = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b))
+        const all = (await listClientMultiparts(bucket.id, keyId)).filter(value => value.key.startsWith(q.prefix || "") && (!q["key-marker"] || compare(value.key, q["key-marker"]!) > 0 || value.key === q["key-marker"] && q["upload-id-marker"] !== undefined && compare(value.id, q["upload-id-marker"]) > 0)).sort((a, b) => compare(a.key, b.key) || compare(a.id, b.id))
         const entries = all.slice(0, maximum)
         const last = entries.at(-1)
         response = xml("ListMultipartUploadsResult", element("Bucket", bucket.name) + element("KeyMarker", q["key-marker"] || "") + element("UploadIdMarker", q["upload-id-marker"] || "") + element("MaxUploads", maximum) + element("IsTruncated", all.length > entries.length) + (all.length > entries.length && last ? element("NextKeyMarker", last.key) + element("NextUploadIdMarker", last.id) : "") + (q.prefix ? element("Prefix", q.prefix) : "") + entries.map(value => `<Upload>${element("Key", value.key)}${element("UploadId", value.id)}${element("Initiated", value.createdAt)}${element("StorageClass", "STANDARD")}</Upload>`).join(""))

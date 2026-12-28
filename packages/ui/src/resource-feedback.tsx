@@ -18,10 +18,6 @@ export function FormField({ label, children }: { label: string; children: ReactN
   return <div className="grid gap-2"><Label>{label}</Label>{children}</div>
 }
 
-export function DetailValue({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return <div className="rounded-lg border bg-muted/20 p-4"><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><div className={`mt-2 text-sm font-medium ${mono ? "font-mono" : ""}`}>{value}</div></div>
-}
-
 export function EmptyTableRow({ colSpan = 5, ...emptyState }: EmptyStateProps & { colSpan?: number }) {
   return <TableRow><TableCell colSpan={colSpan} density="flush" className="whitespace-normal"><EmptyState {...emptyState} variant={emptyState.variant ?? "compact"} treatment="table" /></TableCell></TableRow>
 }

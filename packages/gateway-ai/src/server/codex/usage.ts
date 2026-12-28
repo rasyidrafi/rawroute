@@ -55,14 +55,14 @@ function localCacheGeneration(workspaceId: string) {
   return localCacheGenerations.get(workspaceId) || 0
 }
 
-function setLocalUsageCache(workspaceId: string, accountId: string, result: CodexUsageResult) {
+function setLocalUsageCache(workspaceId: string, accountId: string, result: CodexUsageResult, expiresAt: number) {
   accountId = `${workspaceId}:${accountId}`
-  if (localCacheTtlMs <= 0) return
+  if (expiresAt <= now()) return
   if (!localUsageCache.has(accountId) && localUsageCache.size >= maximumLocalCacheEntries) {
     const oldest = localUsageCache.keys().next().value
     if (oldest !== undefined) localUsageCache.delete(oldest)
   }
-  localUsageCache.set(accountId, { result, expiresAt: now() + (result.refreshPending ? resetRefreshIntervalMs : localCacheTtlMs) })
+  localUsageCache.set(accountId, { result, expiresAt })
 }
 
 function clearWorkspaceLocalUsageCache(accountId?: string) {
@@ -334,12 +334,12 @@ function isUnauthorized(error: unknown) {
 
 async function loadCodexUsageForAccount(
   account: ProviderApiKey,
-): Promise<CodexUsageResult> {
+): Promise<{ result: CodexUsageResult; expiresAt: number }> {
   let cache: UsageCache
   try {
     cache = getCache()
   } catch (error) {
-    return emptyResult(error instanceof Error ? error.message : "Usage cache unavailable.")
+    return { result: emptyResult(error instanceof Error ? error.message : "Usage cache unavailable."), expiresAt: now() }
   }
 
   const key = cacheKey(account.id)
@@ -353,13 +353,16 @@ async function loadCodexUsageForAccount(
     const refreshUntil = await cache.get<number>(resetRefreshKey(account.id))
     refreshPending = typeof refreshUntil === "number" && now() < refreshUntil
     cached = readCache(await cache.get(key))
-    if (cached && Boolean(cached.refreshPending) === refreshPending && now() < cached.retryAt) return resultFromCache(cached, Boolean(cached.error))
+    if (cached && Boolean(cached.refreshPending) === refreshPending && now() < cached.retryAt) return { result: resultFromCache(cached, Boolean(cached.error)), expiresAt: cached.retryAt }
     if (!(await acquireRefreshLock(cache, account.id))) {
       const concurrent = readCache(await cache.get(key))
-      return { ...(concurrent ? resultFromCache(concurrent, Boolean(concurrent.error) || now() >= concurrent.retryAt) : emptyResult("Usage refresh in progress.")), ...(refreshPending ? { refreshPending: true } : {}) }
+      const result = concurrent ? resultFromCache(concurrent, Boolean(concurrent.error) || now() >= concurrent.retryAt) : emptyResult("Usage refresh in progress.")
+      // A concurrent reset refresh may still have the old five-minute entry in storage.
+      const expiresAt = concurrent && Boolean(concurrent.refreshPending) === refreshPending ? concurrent.retryAt : now()
+      return { result: refreshPending ? { ...result, refreshPending: true } : result, expiresAt }
     }
   } catch (error) {
-    return emptyResult(error instanceof Error ? error.message : "Usage cache unavailable.")
+    return { result: emptyResult(error instanceof Error ? error.message : "Usage cache unavailable."), expiresAt: now() }
   }
 
   try {
@@ -371,7 +374,7 @@ async function loadCodexUsageForAccount(
     const fetchedAt = new Date(now()).toISOString()
     const record: CachedCodexUsage = { snapshot, fetchedAt, retryAt: now() + (refreshPending ? resetRefreshIntervalMs : localCacheTtlMs), ...(refreshPending ? { refreshPending: true } : {}) }
     if (isCurrent()) await cache.set(key, record, { ex: CACHE_RETENTION_SECONDS })
-    return resultFromCache(record, false)
+    return { result: resultFromCache(record, false), expiresAt: record.retryAt }
   } catch (error) {
     const reauthRequired = isUnauthorized(error)
     const message = reauthRequired
@@ -388,7 +391,7 @@ async function loadCodexUsageForAccount(
     try {
       if (isCurrent()) await cache.set(key, record, { ex: CACHE_RETENTION_SECONDS })
     } catch {}
-    return resultFromCache(record, Boolean(cached?.snapshot))
+    return { result: resultFromCache(record, Boolean(cached?.snapshot)), expiresAt: record.retryAt }
   } finally {
     await cache.del?.(lockKey(account.id)).catch(() => undefined)
   }
@@ -407,8 +410,8 @@ export async function getCodexUsageForAccount(
   const workspaceId = currentWorkspaceId()
   const resetGeneration = localCacheResetGeneration
   const generation = localCacheGeneration(workspaceId)
-  const promise = loadCodexUsageForAccount(account).then((result) => {
-    if (resetGeneration === localCacheResetGeneration && generation === localCacheGeneration(workspaceId)) setLocalUsageCache(workspaceId, account.id, result)
+  const promise = loadCodexUsageForAccount(account).then(({ result, expiresAt }) => {
+    if (resetGeneration === localCacheResetGeneration && generation === localCacheGeneration(workspaceId)) setLocalUsageCache(workspaceId, account.id, result, expiresAt)
     return result
   }).finally(() => {
     if (usageInflight.get(localKey) === promise) usageInflight.delete(localKey)

@@ -75,8 +75,14 @@ export function useUsageDashboard({ publicView = false, workspaceId, keyId, refr
     if (nextPreset === "custom" && (!nextFrom || !nextTo)) return
     const controller = runFetch(buildParams(nextPreset, nextFrom, nextTo, nextGranularity), nextPreset)
     // Only user-initiated fetches surface loading UI; interval refreshes stay silent.
-    if (!background) setUserRequest(controller)
-  }, [runFetch, buildParams])
+    if (!background) {
+      if (error) {
+        setDashboard(null)
+        setError(null)
+      }
+      setUserRequest(controller)
+    }
+  }, [runFetch, buildParams, error])
 
   useEffect(() => {
     // Initial load surfaces skeletons through absent data, not the refreshing flag.

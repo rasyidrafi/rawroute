@@ -11,6 +11,7 @@ import { MostUsedModels } from "./most-used-models"
 import { EmptyState } from "@rawroute/ui/empty-state"
 import { UsageSummary } from "./usage-summary"
 import { UsageEmptyState } from "./usage-coverage-notice"
+import { UsageLoadError } from "./usage-load-error"
 
 export function OverviewUsageView() {
   const { workspace } = useWorkspace()
@@ -19,7 +20,8 @@ export function OverviewUsageView() {
 }
 
 function OverviewUsageContent() {
-  const { dashboard, refreshing, preset, setPreset, activeGranularity, setGranularity, selectedRange, handleRangeChange, refresh } = useUsageDashboard()
+  const { dashboard, error, refreshing, preset, setPreset, activeGranularity, setGranularity, selectedRange, handleRangeChange, refresh } = useUsageDashboard()
+  if (error) return <UsageLoadError retry={refresh} />
   if (!dashboard) return <DashboardContentSkeleton variant="usage" />
 
   return <DashboardPage spacing="compact">

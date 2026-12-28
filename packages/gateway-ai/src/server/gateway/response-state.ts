@@ -202,9 +202,9 @@ export class ResponseStateCache {
         let upstreamId: string | undefined
         const openTools = new Set<string>()
         const decoder = new TextDecoder("utf-8", { fatal: true })
-        const consume = (controller: TransformStreamDefaultController<Uint8Array>) => {
+        const consume = (controller: TransformStreamDefaultController<Uint8Array>, final = false) => {
           for (;;) {
-            const frame = takeSseEvent(pending)
+            const frame = takeSseEvent(pending, final)
             if (!frame.consumed) break
             pending = frame.rest
             if ((frame.frame?.length ?? 0) > maxFrameLength) throw new Error("Responses event exceeds gateway state framing limit.")
@@ -256,7 +256,7 @@ export class ResponseStateCache {
           transform(chunk, controller) { pending += decoder.decode(chunk, { stream: true }); consume(controller) },
           flush(controller) {
             pending += decoder.decode()
-            consume(controller)
+            consume(controller, true)
             if (pending.length) invalid = true
             // Commit or reject state before exposing the terminal event to clients.
             if (terminal) {

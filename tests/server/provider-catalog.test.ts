@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { closeLocalDatabase, getDatabase } from "@rawroute/platform/server/database"
 import { createWorkspace, identity, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { _resetMemoryBackend, applyCatalog, deleteModel, getProvider, listProviderModels, upsertAlias, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
+import { _resetMemoryBackend, applyCatalog, deleteModel, getProvider, listAliases, listCombos, listProviderModels, upsertAlias, upsertCombo, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { buildModelsDevCanonicalModels } from "../../packages/gateway-ai/src/server/models-dev"
 import { saveModelEditor } from "../../packages/gateway-ai/src/server/model-configurations"
 
@@ -97,6 +97,10 @@ for (const backend of ["memory", "sqlite"]) test(backend + ": catalog settings d
     const afterSync = await listProviderModels(id)
     expect(afterSync.some(model => model.id === drop.id)).toBe(false)
     expect(afterSync.find(model => model.id === aliased.id)).toMatchObject({ enabled: true, linked: { listed: false } })
+    const { DELETE } = await import("../../packages/gateway-ai/src/server/routes/api/admin/providers/by-provider/models/by-model/index")
+    const response = await DELETE(new Request("http://localhost"), { providerId: id, modelId: encodeURIComponent(aliased.id) })
+    expect(response.status).toBe(409)
+    expect((await listProviderModels(id)).find(model => model.id === aliased.id)).toMatchObject({ linked: { listed: false } })
     expect(afterSync.find(model => model.id === enabledGone.id)).toMatchObject({ enabled: true, linked: { listed: false } })
     expect((await getProvider(id))?.modelCount).toBe(3)
     await applyCatalog(id, { action: "settings", autoEnable: true, autoDelete: false }, [])
@@ -110,6 +114,11 @@ for (const backend of ["memory", "sqlite"]) test(backend + ": catalog settings d
     expect(afterPrune.map(model => model.id).sort()).toEqual([keep.id, aliased.id].sort())
     expect(afterPrune.find(model => model.id === aliased.id)).toMatchObject({ enabled: false, linked: { listed: false } })
     expect((await getProvider(id))?.modelCount).toBe(2)
+    await upsertCombo({ combo: "fallback", name: "Fallback", members: [{ modelId: aliased.gatewayModelId }] })
+    await upsertProvider({ originalId: id, prefix: "renamed" })
+    const renamed = (await listProviderModels(id)).find(model => model.id === aliased.id)!
+    expect((await listAliases())[0]!.targetModelId).toBe(renamed.gatewayModelId)
+    expect((await listCombos())[0]!.members[0]!.modelId).toBe(renamed.gatewayModelId)
   })
 })
 

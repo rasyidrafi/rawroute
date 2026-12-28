@@ -14,7 +14,3 @@ export async function authenticateProxyKey(request: Request) {
   if (!workspace || workspace.status !== "active") return undefined
   return { workspace, apiKey: indexed.apiKey } satisfies AuthenticatedGatewayKey
 }
-
-export async function validateProxyKey(request: Request) {
-  return Boolean(await authenticateProxyKey(request))
-}

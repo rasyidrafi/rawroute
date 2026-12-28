@@ -33,6 +33,13 @@ export function useConsoleLogs(live: boolean, scope: LogScope) {
     refreshInterval: live && clearing !== scopeKey ? 3000 : 0, refreshWhenHidden: false, revalidateOnFocus: false,
     dedupingInterval: 2000, keepPreviousData: false, shouldRetryOnError: false,
   })
+  useEffect(() => {
+    if (!live || !error || clearing === scopeKey) return
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void mutate()
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [live, error, clearing, scopeKey, mutate])
   async function clear() {
     setClearing(scopeKey)
     setClearError(null)

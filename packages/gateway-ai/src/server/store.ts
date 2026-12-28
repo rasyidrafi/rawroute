@@ -286,6 +286,10 @@ function migrateProviderModels(models: Iterable<Model>, prefix: string): Map<str
   return migrated
 }
 
+function migratedModelIds(existing: Map<string, Model>, migrated: Map<string, Model>): Map<string, string> {
+  return new Map([...migrated].map(([id, model]) => [existing.get(id)!.gatewayModelId || id, model.gatewayModelId]))
+}
+
 function storedApiKey(apiKey: ApiKey) {
   const { id, ...data } = apiKey
   void id
@@ -745,12 +749,6 @@ export async function modelRoutingReferencesInTransaction(transaction: Transacti
 
 export function stageModelConfiguration(transaction: Transaction, model: Model) {
   transaction.set(modelRef(model.providerId, model.id), storedModel(model))
-}
-
-/** Called only after the entire memory configuration has been validated. */
-export function commitMemoryModelConfigurations(models: Model[]) {
-  const state = ensureMemorySeeded()
-  for (const model of models) state.models.get(model.providerId)!.set(model.id, model)
 }
 
 export function memoryModelConfiguration(providerId: string, modelId: string) {
@@ -1682,6 +1680,8 @@ async function sqliteUpsertProvider(input: Partial<Provider> & { originalId?: st
           return { model, owner, normalizedId, previousReservation }
         }))
       : undefined
+    const changedIds = migratedModels && existingModels ? migratedModelIds(existingModels, migratedModels) : undefined
+    const [aliases, combos] = changedIds ? await Promise.all([transaction.get(aliasesRef()), transaction.get(combosRef())]) : [undefined, undefined]
     const providerInput = stripUndefined({
       name: input.name,
       prefix: input.prefix,
@@ -1715,6 +1715,21 @@ async function sqliteUpsertProvider(input: Partial<Provider> & { originalId?: st
       enabledModelCount: existing?.enabledModelCount ?? 0,
     } as Provider
     transaction.set(providerRef(id), storedProvider(provider))
+    if (changedIds && aliases && combos) {
+      for (const doc of aliases.docs) {
+        const alias = aliasFromSnapshot(doc)
+        const target = !alias.sharedModelId && changedIds.get(alias.targetModelId)
+        if (target && target !== alias.targetModelId) transaction.set(aliasRef(alias.id), storedAlias({ ...alias, targetModelId: target }))
+      }
+      for (const doc of combos.docs) {
+        const combo = comboFromSnapshot(doc)
+        const members = combo.members.map(member => {
+          const target = !member.sharedModelId && changedIds.get(member.modelId)
+          return target && target !== member.modelId ? { ...member, modelId: target } : member
+        })
+        if (members.some((member, index) => member !== combo.members[index])) transaction.set(comboRef(combo.id), storedCombo({ ...combo, members }))
+      }
+    }
     if (migratedReservations) {
       for (const { model, owner, normalizedId, previousReservation } of migratedReservations) {
         transaction.set(modelRef(id, model.id), storedModel(model))
@@ -2194,6 +2209,20 @@ function memoryUpsertProvider(input: Partial<Provider> & { originalId?: string }
     return { owner, normalizedId, previousId, model }
   }) : undefined
   state.providers.set(id, provider)
+  if (migratedModels && existingModels) {
+    const changedIds = migratedModelIds(existingModels, migratedModels)
+    for (const [aliasId, alias] of state.aliases) {
+      const target = !alias.sharedModelId && changedIds.get(alias.targetModelId)
+      if (target && target !== alias.targetModelId) state.aliases.set(aliasId, { ...alias, targetModelId: target })
+    }
+    for (const [comboId, combo] of state.combos) {
+      const members = combo.members.map(member => {
+        const target = !member.sharedModelId && changedIds.get(member.modelId)
+        return target && target !== member.modelId ? { ...member, modelId: target } : member
+      })
+      if (members.some((member, index) => member !== combo.members[index])) state.combos.set(comboId, { ...combo, members })
+    }
+  }
   if (migratedModels) state.models.set(id, migratedModels)
   if (migratedReservations) {
     for (const { owner, normalizedId, previousId } of migratedReservations) {

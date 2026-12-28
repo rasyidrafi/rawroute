@@ -10,10 +10,12 @@ import { EmptyState } from "@rawroute/ui/empty-state"
 import { UsageOverview } from "./usage-overview"
 import { calendarDateFromInstant } from "@rawroute/observability/contracts/timezone"
 import { UsageEmptyState } from "./usage-coverage-notice"
+import { UsageLoadError } from "./usage-load-error"
 
 export function UsageView({ publicView = false, workspaceId }: { publicView?: boolean; workspaceId?: string }) {
-  const { dashboard, refreshing, preset, setPreset, activeGranularity, setGranularity, selectedRange, handleRangeChange, refresh } = useUsageDashboard({ publicView, workspaceId })
+  const { dashboard, error, refreshing, preset, setPreset, activeGranularity, setGranularity, selectedRange, handleRangeChange, refresh } = useUsageDashboard({ publicView, workspaceId })
 
+  if (error) return <UsageLoadError retry={refresh} />
   if (!dashboard) return <DashboardContentSkeleton variant="usage" />
 
   return <DashboardPage spacing="compact">

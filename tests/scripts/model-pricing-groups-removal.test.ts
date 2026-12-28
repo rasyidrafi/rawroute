@@ -50,6 +50,18 @@ function populate(insert: ReturnType<typeof fixture>["insert"]) {
   insert("usageRollups", "rollup", { id: "rollup", pricingGroupId: "keep-me" })
 }
 
+test("refuses to alter unresolved raw projection history", () => {
+  const { file, db, insert } = fixture()
+  insert("usageEvents", "bad", { pricingGroupId: "legacy", completedAt: "invalid" })
+  db.run("CREATE TABLE usage_projection_history(sourcePath TEXT, reason TEXT)")
+  db.run("INSERT INTO usage_projection_history VALUES ('rawroute_workspaces/w/usageEvents/bad', 'invalid-raw-completion')")
+  db.close()
+  expect(() => migrateModelPricingGroupsRemoval(file, { apply: true, writersStopped: true })).toThrow("Unresolved raw history")
+  const check = new Database(file, { readonly: true })
+  expect(JSON.parse(check.query<{ data: string }, []>("SELECT data FROM rawroute_documents").get()!.data).pricingGroupId).toBe("legacy")
+  check.close()
+})
+
 const expectedPreview = {
   applied: false,
   required: true,

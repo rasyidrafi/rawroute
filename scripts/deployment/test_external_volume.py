@@ -193,7 +193,7 @@ class ExternalVolumeMigrationTests(unittest.TestCase):
             runner = FakeRunner()
             runner.containers["old-container-id"]["Config"]["Env"] = ["TIMEZONE=Asia/Jakarta"]
             seen = []
-            with patch.object(migration, "convert", lambda _d, _v, _p, tz, **_kw: seen.append(tz)), patch.object(migration.time, "sleep"):
+            with patch.object(migration, "convert", lambda _d, _v, tz, **_kw: seen.append(tz)), patch.object(migration.time, "sleep"):
                 kwargs = {"apply": True, "writers_stopped": True}
                 if timezone:
                     kwargs["timezone"] = timezone

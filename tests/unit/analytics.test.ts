@@ -52,6 +52,19 @@ beforeEach(() => {
 })
 
 describe.serial("usage analytics", () => {
+  test("warm analytics pricing cache expires at the promotion deadline", async () => {
+    jest.setSystemTime(new Date("2026-08-01T00:00:00.000Z"))
+    try {
+      const model = await configureTestPricing({ modelId: "promo", gatewayModelId: "promo/model", upstreamModel: "model", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+      const rates = { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 0, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }
+      await saveModelPricingVersion({ modelId: model.id, rates, promotion: { endsAt: "2026-08-01T00:00:10.000Z", list: { ...rates, inputMicrosPerMillion: 2_000_000 }, discounts: {} }, contextTiers: [], serviceTiers: [] })
+      const input = { gatewayKeyId: "key", providerModelId: model.id, gatewayModelId: model.gatewayModelId, protocol: "openai-chat" as const, startedAt: new Date().toISOString(), status: 200, durationMs: 1, metrics: { input: 1_000_000, output: 0 } }
+      expect((await createGatewayUsageEvent(input)).costMicros).toBe(1_000_000)
+      jest.setSystemTime(new Date("2026-08-01T00:00:11.000Z"))
+      expect((await createGatewayUsageEvent(input)).costMicros).toBe(2_000_000)
+    } finally { jest.setSystemTime() }
+  })
+
   test("canonical usage events validate reasoning and tool metadata", async () => {
     const base = {
       gatewayKeyId: "metadata-key",

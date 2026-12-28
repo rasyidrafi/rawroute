@@ -13,6 +13,19 @@ async function selectWorkspace(page: Page, name: string) {
   await page.getByRole("menuitemradio", { name, exact: true }).click()
 }
 
+test("live logs recover after a transient request failure", async ({ page }) => {
+  await authenticate(page)
+  let requests = 0
+  await page.route("**/api/admin/logs/global", route => {
+    requests++
+    if (requests === 1) return route.fulfill({ status: 503 })
+    return route.fulfill({ json: { scope: "global", workspaceId: null, capacity: 2000, evicted: 0, entries: [{ id: "recovered", timestamp: new Date().toISOString(), level: "info", source: "system", event: "test.event", message: "Logs recovered", origin: "server", scope: "global", workspaceId: null, requestId: null, details: {} }] } })
+  })
+  await page.goto("/dashboard/system-logs")
+  await expect(page.getByLabel("Console log entries")).toContainText("Logs recovered", { timeout: 12000 })
+  expect(requests).toBeGreaterThanOrEqual(2)
+})
+
 test("System and Global logs are isolated and shared pages preserve the selected app", async ({ page }) => {
   await authenticate(page)
   const workspaces: Array<{ id: string; name: string }> = []

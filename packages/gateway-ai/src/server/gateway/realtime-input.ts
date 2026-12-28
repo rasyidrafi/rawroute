@@ -24,7 +24,13 @@ export function validRealtimeSession(value: unknown): value is RealtimeSession {
   }
   const keys = ["type", "model", "instructions"]
   if (model === liveModel) {
-    keys.push("output_modalities", "audio", "tools", "tool_choice")
+    keys.push("output_modalities", "audio", "tools", "tool_choice", "initial_items")
+    if (session.initial_items !== undefined && (!Array.isArray(session.initial_items) || session.initial_items.length > 128 || !session.initial_items.every(value => {
+      const item = record(value)
+      if (!item || !isDeepStrictEqual(Object.keys(item).sort(), ["content", "role", "type"]) || item.type !== "message" || (item.role !== "user" && item.role !== "assistant") || !Array.isArray(item.content) || item.content.length !== 1) return false
+      const content = record(item.content[0])
+      return !!content && isDeepStrictEqual(Object.keys(content).sort(), ["text", "type"]) && typeof content.text === "string" && content.type === (item.role === "assistant" ? "output_text" : "input_text")
+    }))) return false
     const audio = record(session.audio)
     const input = { transcription: { model: liveInputTranscriptionModel } }
     const voice = record(audio?.output)?.voice

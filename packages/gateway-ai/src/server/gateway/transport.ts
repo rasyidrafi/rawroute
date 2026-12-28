@@ -180,7 +180,8 @@ function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, 
     const state: { lastSession?: OpenAIOAuthSession } = {}
     transport = createOpenAIOAuthTransport({
       auth: async () => {
-        state.lastSession = await loadSession()
+        try { state.lastSession = await loadSession() }
+        catch { throw new CodexPreDispatchError("unavailable") }
         return state.lastSession
       },
       baseURL: resolved.upstream!.baseUrl,
@@ -663,14 +664,6 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       if (!pinned && probeKey && retry && target === probeKey && retry.count === dispatchesBeforeCredential) {
         probeKey = undefined
         continue
-      }
-      if (error instanceof Error && error.message === "No enabled Codex credentials are available.") {
-        if (lastFailure) {
-          const result = responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol)
-          noDispatch(result.response)
-          return result
-        }
-        return { response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
       }
       return { response: ambiguousProviderFailure() }
     }

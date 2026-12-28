@@ -138,7 +138,6 @@ function paceRepricingBatch() {
 }
 
 // Test-only introspection: has the pacing pause been entered?
-export function isRepricingPaceHeldForTests() { return repricingPaceRelease !== undefined }
 
 // Test-only barrier between reading a selected job and its claim transaction.
 // It fires once so the test can publish a handoff generation before the stale

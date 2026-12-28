@@ -18,8 +18,9 @@ export class StorageUpstreamError extends Error {
 }
 
 const publicCodes = new Set(["NoSuchBucket", "NoSuchKey", "NoSuchUpload", "AccessDenied", "InvalidRange"] as const)
-function redactUpstreamError(error: unknown): StorageUpstreamError {
+function redactUpstreamError(error: unknown, action: StorageAction): StorageUpstreamError {
   const code = error instanceof Error ? error.name : ""
+  if (code === "NotFound" && action === "HeadObject") return new StorageUpstreamError("NoSuchKey")
   return new StorageUpstreamError(publicCodes.has(code as "NoSuchKey") ? code as "NoSuchBucket" | "NoSuchKey" | "NoSuchUpload" | "AccessDenied" | "InvalidRange" : "UpstreamFailure")
 }
 
@@ -64,7 +65,7 @@ export async function createStorageUpstream(options: {
   const Bucket = options.upstreamBucket
   const run = async <T>(action: StorageAction, operation: () => Promise<T>): Promise<T> => {
     if (!options.probe && !supportsStorageAction(connection, action)) throw new StorageUpstreamError("NotImplemented")
-    try { return await operation() } catch (error) { throw redactUpstreamError(error) }
+    try { return await operation() } catch (error) { throw redactUpstreamError(error, action) }
   }
   const body = (source: ReadableStream<Uint8Array>) => Readable.from((async function* () {
     const reader = source.getReader()

@@ -5,7 +5,7 @@ import os
 import secrets
 
 
-def convert(deployment, volume, prefix, timezone, report_name="usage", *, preview_only=False):
+def convert(deployment, volume, timezone, report_name="usage", *, preview_only=False):
     """Caller must stop writers and durably record restoration intent before apply."""
     d = deployment
     from_path = "/data/rawroute.sqlite"
@@ -30,7 +30,8 @@ def convert(deployment, volume, prefix, timezone, report_name="usage", *, previe
     before = invoke("preview")
     # Conservative admission: even uncertainty outside active budgets needs review.
     # Never silently deploy a conversion which could disable budget admission.
-    if any(row["financialState"] != "known" for row in before["classifications"]):
+    if (any(row["financialState"] != "known" for row in before["classifications"])
+            or any(total["financialCoveredRequests"] != total["requests"] for total in before["workspaceTotals"].values())):
         raise ValueError("Financially uncertain history requires offline operator review; private report retained")
     if preview_only:
         return before
@@ -99,7 +100,7 @@ def convert_schemas(deployment, volume, catalog, *, production=True, preview_onl
             return convert_schemas(d, scratch, catalog, production=False)
         finally:
             d.runner.run("docker", "volume", "rm", scratch, timeout=300)
-    for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing", "model-pricing-groups-removal", "model-reasoning-capability", "request-policies"):
+    for name in ("request-log-groups", "service-tier-pricing", "model-owned-pricing", "model-pricing-groups-removal", "model-reasoning-capability", "request-policies", "model-share-conditions"):
         def invoke(apply=False):
             args = ["docker", "run", "--rm", "--name", d.m["helper"], "--label",
                     f"local.rawroute.redeploy={d.m['transaction']}", "--network", "none", "--user", "0",

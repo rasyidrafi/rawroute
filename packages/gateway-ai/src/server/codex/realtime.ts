@@ -64,7 +64,7 @@ export function createCodexLiveAdapter(dependencies: LiveDependencies = defaults
     const response = standard ? await createStandard() : await dependencies.fetch(prepared.account, CALL_URL, {
       method: "POST", signal, redirect: "error",
       headers: { "content-type": "application/json", accept: "application/sdp", "openai-alpha": "quicksilver=v2" },
-      body: JSON.stringify({ sdp: offer, session: { model, instructions, audio: output ? { output } : undefined, delegation: { type: "client" } } }),
+      body: JSON.stringify({ sdp: offer, session: { model, instructions, audio: output ? { output } : undefined, delegation: { type: "client" }, initial_items: session.initial_items } }),
     }, undefined, undefined, accountId, rememberHeaders)
     if (!response.ok) {
       await observeRealtimeFailure(response, account, model)

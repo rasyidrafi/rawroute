@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import { chmodSync, existsSync } from "node:fs"
 import { resolve } from "node:path"
+import { collectionPrefix } from "@rawroute/platform/server/storage-config"
 
 export function migrateUsageProtocolConverted(file: string, options: { apply?: boolean; writersStopped?: boolean; backup?: string } = {}) {
   if (!file || !existsSync(file)) throw new Error("An explicit existing --sqlite path is required")
@@ -8,8 +9,13 @@ export function migrateUsageProtocolConverted(file: string, options: { apply?: b
   const db = new Database(file, options.apply ? { readwrite: true } : { readonly: true })
   try {
     if (!db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'rawroute_documents'").get()) throw new Error("RawRoute document table is missing")
-    const filter = "collection_path LIKE 'rawroute_workspaces/%/usageEvents' AND json_type(data, '$.protocolConverted') IS NULL"
-    const count = db.query<{ count: number }, []>(`SELECT count(*) AS count FROM rawroute_documents WHERE ${filter}`).get()!.count
+    const root = `${collectionPrefix(db)}_workspaces/`
+    const filter = "substr(collection_path,1,?)=? AND collection_path GLOB '*/usageEvents' AND json_type(data, '$.protocolConverted') IS NULL"
+    const count = db.query<{ count: number }, [number, string]>(`SELECT count(*) AS count FROM rawroute_documents WHERE ${filter}`).get(root.length, root)!.count
+    const history = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_projection_history'").get()
+    if (history && db.query(`SELECT 1 FROM rawroute_documents WHERE ${filter} AND path IN (SELECT sourcePath FROM usage_projection_history WHERE reason IN ('invalid-raw-completion', 'noncanonical-raw-completion')) LIMIT 1`).get(root.length, root)) {
+      throw new Error("Unresolved raw history requires offline operator review before backfill")
+    }
     if (!options.apply || count === 0) return { applied: false, required: count > 0, count }
     db.run("PRAGMA busy_timeout = 0")
     db.run("PRAGMA locking_mode = EXCLUSIVE")
@@ -22,7 +28,7 @@ export function migrateUsageProtocolConverted(file: string, options: { apply?: b
     const copy = new Database(backup, { readonly: true })
     try { if (copy.query<{ integrity_check: string }, []>("PRAGMA integrity_check").get()?.integrity_check !== "ok") throw new Error("Backup integrity check failed") }
     finally { copy.close() }
-    db.transaction(() => db.run(`UPDATE rawroute_documents SET data = json_set(data, '$.protocolConverted', json('false')) WHERE ${filter}`)).exclusive()
+    db.transaction(() => db.run(`UPDATE rawroute_documents SET data = json_set(data, '$.protocolConverted', json('false')) WHERE ${filter}`, [root.length, root])).exclusive()
     return { applied: true, required: false, count, backup }
   } finally { db.close() }
 }
