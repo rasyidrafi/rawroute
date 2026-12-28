@@ -18,7 +18,7 @@ import { EmptyState } from "@rawroute/ui/empty-state"
 import { RefreshScrim } from "@rawroute/ui/loading-layout"
 import type { ApiKey } from "../../contracts/domain"
 
-type EndpointKeyResponse = { endpoint: string; apiKeys: (ApiKey & { fromOpenMode?: boolean })[]; openMode: "active" | "off" | "unavailable" }
+type EndpointKeyResponse = { endpoint: string; apiKeys: (ApiKey & { fromOpenMode?: boolean; keyPreview?: string })[]; openMode: "active" | "off" | "unavailable" }
 
 function OpenModeCard({ mode, refresh }: { mode: EndpointKeyResponse["openMode"]; refresh: () => Promise<unknown> }) {
   const { apiPatch } = useDashboardApi()
@@ -170,7 +170,7 @@ export function EndpointKeyView() {
             return <div key={key.id} className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-medium">{key.name}{key.fromOpenMode && <Badge variant="destructive">Open Mode</Badge>}</div>
-                <code className="block truncate text-xs text-muted-foreground">{key.key ? maskApiKey(key.key) : "Value not stored"}</code>
+                <code className="block truncate text-xs text-muted-foreground">{key.key ? maskApiKey(key.key) : key.keyPreview ?? "Preview available after next use"}</code>
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 {key.key && <Button aria-label={`Copy ${key.name}`} size="icon-sm" variant="outline" onClick={() => { void copy(key.key, "Copied") }}><CopyIcon /></Button>}

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { getSqliteDatabase } from "@rawroute/platform/server/database"
+import { collectionPrefix } from "@rawroute/platform/server/storage-config"
 import { configurePlatformServer, createWorkspace, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { authenticateProxyKey } from "./auth"
@@ -23,18 +25,28 @@ for (const backend of ["memory", "sqlite"]) test(`${backend}: open mode has one 
     expect((await runInWorkspace(b, endpointKeys)).openMode).toBe("unavailable")
     expect((await auth("existing"))?.workspace.id).toBe(b.id)
     for (const value of [undefined, "   ", "x".repeat(257), "ek-rr-temporary"]) expect(await auth(value)).toBeUndefined()
-    const hits = await Promise.all(Array.from({ length: 8 }, () => auth("unknown")))
+    const token = "sk-rr-cunknown-middle3729"
+    const hits = await Promise.all(Array.from({ length: 8 }, () => auth(token)))
     const id = hits[0]!.apiKey.id
     expect(hits.every(hit => hit?.workspace.id === a.id && hit.apiKey.id === id)).toBe(true)
     await runInWorkspace(a, async () => {
+      if (backend === "sqlite") {
+        const ref = getSqliteDatabase().collection(`${collectionPrefix()}_workspaces`).doc(a.id).collection("apiKeys").doc(id)
+        await ref.update({ keyPreview: "" }) // Simulate a legacy hash-only record.
+      }
       await updateApiKeyName(id, "Renamed")
+      if (backend === "sqlite") {
+        expect((await endpointKeys()).apiKeys[0]?.keyPreview).toBeUndefined()
+        expect((await auth(token))?.apiKey.id).toBe(id)
+      }
       const registered = await endpointKeys()
       expect(registered.apiKeys).toHaveLength(1)
       expect(registered.apiKeys[0]).toMatchObject({ fromOpenMode: true, key: "", name: "Renamed" })
+      expect(registered.apiKeys[0]?.keyPreview).toBe(`sk-rr-c${"•".repeat(20)}3729`)
       expect(JSON.stringify(registered)).not.toMatch(/unknown|keyHash|openSession/)
       await setOpenMode(false)
       expect((await endpointKeys()).apiKeys[0]?.fromOpenMode).toBeUndefined()
-      expect((await auth("unknown"))?.apiKey.id).toBe(id)
+      expect((await auth(token))?.apiKey.id).toBe(id)
       expect(await auth("other")).toBeUndefined()
       await setOpenMode(true)
       expect((await endpointKeys()).apiKeys[0]?.fromOpenMode).toBeUndefined()
@@ -43,7 +55,8 @@ for (const backend of ["memory", "sqlite"]) test(`${backend}: open mode has one 
       await setOpenMode(false)
       expect(await auth("other")).toBeUndefined()
       await rotateApiKey(id, "replacement")
-      expect(await auth("unknown")).toBeUndefined()
+      expect((await endpointKeys()).apiKeys[0]?.keyPreview).toBeUndefined()
+      expect(await auth(token)).toBeUndefined()
       expect((await auth("replacement"))?.apiKey.id).toBe(id)
       await setOpenMode(true)
     })

@@ -27,10 +27,11 @@ test("Dangerously Open Mode registers a first hit and keeps the key after deacti
     expect((await request(token)).ok()).toBe(true)
     const badge = page.getByText("Open Mode", { exact: true })
     await expect(badge).toBeVisible({ timeout: 10000 })
-    await expect(page.getByText("Value not stored")).toBeVisible()
+    const preview = page.getByText(`sk-open${"•".repeat(20)}${token.slice(-4)}`, { exact: true })
+    await expect(preview).toBeVisible()
     await deactivate.click()
     await expect(badge).toHaveCount(0)
-    await expect(page.getByText("Value not stored")).toBeVisible()
+    await expect(preview).toBeVisible()
     expect((await request(token)).ok()).toBe(true)
     expect((await request(`${token}-new`)).status()).toBe(401)
   } finally {

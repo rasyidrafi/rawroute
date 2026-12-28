@@ -1,4 +1,5 @@
 import { normalizeComboCustomPayload } from "../contracts/combo-reasoning"
+import { maskApiKey } from "../contracts/key-preview"
 import { isDeepStrictEqual } from "node:util"
 import { mapConcurrent } from "@rawroute/platform/server/concurrency"
 import { createHash, randomBytes } from "node:crypto"
@@ -125,7 +126,7 @@ export function apiKeyValueHash(value: string) {
   return createHash("sha256").update(normalizeApiKeyValue(value), "utf8").digest("hex")
 }
 
-type StoredGatewayKey = ApiKey & { keyHash?: string; openSession?: string }
+type StoredGatewayKey = ApiKey & { keyHash?: string; openSession?: string; keyPreview?: string }
 
 export function gatewayKeyHash(key: StoredGatewayKey) {
   return key.keyHash ?? apiKeyValueHash(key.key)
@@ -1211,6 +1212,7 @@ export async function endpointKeys() {
   const openMode = !mode ? "off" : mode.workspaceId === currentWorkspaceId() ? "active" : "unavailable"
   const apiKeys = keys.map((key: StoredGatewayKey) => ({
     ...publicGatewayKey(key),
+    ...(key.keyPreview ? { keyPreview: key.keyPreview } : {}),
     ...(openMode === "active" && key.openSession === mode?.session ? { fromOpenMode: true } : {}),
   }))
   return { openMode, apiKeys }
@@ -1254,7 +1256,7 @@ export async function registerOpenModeKey(value: string): Promise<IndexedApiKey 
     const id = crypto.randomUUID()
     const apiKey: StoredGatewayKey = {
       id, name: `Auto-registered ${id.slice(0, 8)}`, createdAt: new Date().toISOString(),
-      key: "", keyHash: hash, openSession: mode.session,
+      key: "", keyHash: hash, keyPreview: maskApiKey(key), openSession: mode.session,
     }
     // Recheck both ownership and uniqueness at commit, including concurrent first hits.
     if (isMemoryBackend()) {
@@ -1478,11 +1480,25 @@ export async function readRoutingData(): Promise<RoutingData> {
   return readSharedRoutingData()
 }
 
+// Legacy Open Mode rows contain only a hash. Recheck it before writing in case of rotation.
+async function backfillKeyPreview(workspaceId: string, id: string, hash: string, key: string) {
+  const ref = apiKeysRefForWorkspace(workspaceId).doc(id)
+  const missing = (row?: Partial<StoredGatewayKey>) => row?.openSession && row.keyHash === hash && !row.keyPreview
+  if (!missing((await ref.get()).data())) return
+  await getLocalDatabase().runTransaction(async transaction => {
+    if (missing((await transaction.get(ref)).data())) transaction.update(ref, { keyPreview: maskApiKey(key) })
+  })
+  const cache = workspaceCacheStates.get(workspaceId)
+  if (cache) clearReadCache(cache.apiKeysCache)
+}
+
 export async function findIndexedApiKeyByValue(value: string): Promise<IndexedApiKey | undefined> {
   const normalized = normalizeApiKeyValue(value)
   if (!normalized) return undefined
   if (isMemoryBackend()) {
     const found = memoryFindApiKeyByHash(apiKeyValueHash(normalized))
+    const row = found?.apiKey as StoredGatewayKey | undefined
+    if (row?.openSession && !row.keyPreview) row.keyPreview = maskApiKey(normalized)
     return found
       ? { workspaceId: found.workspaceId, workspaceStorageMode: "scoped", apiKey: { ...found.apiKey, key: normalized } }
       : undefined
@@ -1519,6 +1535,8 @@ export async function findIndexedApiKeyByValue(value: string): Promise<IndexedAp
     const workspaceId = indexData.workspaceId
     const workspaceStorageMode = "scoped" as const
     if (typeof workspaceId === "string" && typeof indexData.name === "string" && typeof indexData.createdAt === "string") {
+      // A failed preview update must not block a valid request. Retry on the next cold lookup.
+      await backfillKeyPreview(workspaceId, apiKeyId, hash, normalized).catch(() => {})
       const value = { workspaceId, workspaceStorageMode, apiKey: { id: apiKeyId, name: indexData.name, key: normalized, createdAt: indexData.createdAt } }
       if (generation === apiKeyLookupGeneration) {
         cacheApiKeyLookup(hash, value)
