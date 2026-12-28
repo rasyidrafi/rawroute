@@ -1,3 +1,5 @@
+export const codexBaseUrl = "https://chatgpt.com/backend-api/codex"
+
 export interface CodexQuotaWindow { usedPercent: number; remainingPercent: number; resetAt?: string }
 export interface CodexDisplayQuotaWindow { source: "primary" | "secondary"; windowSeconds?: number; remainingPercent?: number; resetAt?: string; resetEstimated?: boolean }
 export interface CodexResetCredit { id: string; status: string; grantedAt?: string; expiresAt?: string }

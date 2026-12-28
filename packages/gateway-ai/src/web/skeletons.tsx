@@ -5,7 +5,7 @@ import { CombosTableSkeleton } from "./components/routing-table-layout"
 import { OverviewSkeleton } from "./components/overview-view"
 import { RequestLogsView } from "./components/request-logs-view"
 import { ImagesSkeleton } from "./components/images-view"
-import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, TriangleAlertIcon, WalletCardsIcon } from "lucide-react"
+import { BoxesIcon, Clock3Icon, KeyRoundIcon, LinkIcon, ListOrderedIcon, PencilIcon, PlusIcon, RefreshCwIcon, RouteIcon, SaveIcon, SearchIcon, Share2Icon, TriangleAlertIcon, WalletCardsIcon } from "lucide-react"
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@rawroute/ui/card"
 import { Button } from "@rawroute/ui/button"
 import { Input } from "@rawroute/ui/input"
@@ -18,6 +18,7 @@ import { UsageLimitsContent } from "./components/usage-limits-content"
 import { UsageSkeleton } from "./components/usage-skeleton"
 import { KeyUsageSkeleton } from "./components/key-usage-skeleton"
 import { CallingGuideSkeleton, CallingSkeleton } from "./calling-skeleton"
+import { codexBaseUrl } from "../contracts/codex"
 import { aiPages } from "../contracts/pages"
 
 type DashboardSkeletonVariant = typeof aiPages[keyof typeof aiPages]["skeleton"]
@@ -90,7 +91,9 @@ function AliasesSkeleton() {
 function ProviderDetailSkeleton({ codex }: { codex: boolean }) {
   return <>
     <div><Skeleton className="mb-3 h-8 w-28" /><Skeleton className="h-8 w-56 max-w-full" /><Skeleton className="mt-1 h-5 w-40" /></div>
-    <LoadingCard title="Provider details" action description={<Skeleton className="h-5 w-64 max-w-full" />}>
+    <LoadingCard title="Provider details"
+      action={codex ? <Button size="sm" variant="outline" disabled><PencilIcon />Edit</Button> : true}
+      description={codex ? <span className="font-mono">{codexBaseUrl}</span> : <Skeleton className="h-5 w-64 max-w-full" />}>
       <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">{["Gateway prefix", "Protocol", "Authentication", "Prompt cache key", ...(codex ? ["Reasoning summaries"] : []), codex ? "Configured accounts" : "Configured keys", "Configured models"].map(label => <div key={label}><div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div><Skeleton className="mt-1 h-5 w-24 max-w-full" /></div>)}</div>
     </LoadingCard>
     {codex && <RadarCard />}
