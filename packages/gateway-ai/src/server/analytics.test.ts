@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { getDashboardPayload, getOverviewPayload, recordUsageEvent, resetAnalyticsForTests } from "./analytics"
+import { bumpSyncRevision, getDashboardPayload, getOverviewPayload, recordUsageEvent, resetAnalyticsForTests } from "./analytics"
 import { _resetMemoryBackend } from "./store"
 import { configurePlatformServer } from "@rawroute/platform/server/runtime"
 
 test("dashboard preserves tied dimension order and exact totals across changing bucket sizes", async () => {
   const backend = process.env.STORAGE_BACKEND
+  const nodeEnvironment = process.env.NODE_ENV
+  process.env.NODE_ENV = "test"
   process.env.STORAGE_BACKEND = "memory"
   try {
     configurePlatformServer({ identity: { initialize: () => {}, changed: () => {} }, participants: [] })
@@ -43,5 +46,50 @@ test("dashboard preserves tied dimension order and exact totals across changing 
     resetAnalyticsForTests()
     if (backend === undefined) delete process.env.STORAGE_BACKEND
     else process.env.STORAGE_BACKEND = backend
+    if (nodeEnvironment === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = nodeEnvironment
+  }
+})
+
+test("sync snapshot commits advance the stored budget revision when budgets exist", () => {
+  const database = new Database(":memory:")
+  try {
+    database.run(`CREATE TABLE rawroute_documents (
+      path TEXT PRIMARY KEY,
+      collection_path TEXT NOT NULL,
+      document_id TEXT NOT NULL,
+      data TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`)
+    const workspace = "rawroute_workspaces/sync-budget-revision"
+    const budgetCollection = `${workspace}/budgets`
+    const windowCollection = `${workspace}/budgetWindows`
+    const original = {
+      start: "2026-01-05T00:00:00.000Z",
+      end: "2026-01-12T00:00:00.000Z",
+      anchor: "custom",
+      codexAccountId: null,
+      bypassLimits: false,
+      bypassSessionId: null,
+      bypassAutoDeactivateAtWindowEnd: false,
+      updatedAt: "2026-01-05T00:00:00.000Z",
+    }
+    database.query("INSERT INTO rawroute_documents (path, collection_path, document_id, data) VALUES (?, ?, ?, ?)")
+      .run(`${budgetCollection}/key`, budgetCollection, "key", JSON.stringify({ weeklyLimitMicros: 10 }))
+    database.query("INSERT INTO rawroute_documents (path, collection_path, document_id, data) VALUES (?, ?, ?, ?)")
+      .run(`${windowCollection}/current`, windowCollection, "current", JSON.stringify(original))
+
+    bumpSyncRevision(database, "sync-budget-revision")
+
+    const revised = database.query<{ data: string }, [string]>("SELECT data FROM rawroute_documents WHERE path = ?")
+      .get(`${windowCollection}/current`)
+    expect(revised).toBeDefined()
+    expect(JSON.parse(revised!.data)).toMatchObject({
+      ...original,
+      updatedAt: expect.any(String),
+    })
+    expect(Date.parse(JSON.parse(revised!.data).updatedAt)).toBeGreaterThan(Date.parse(original.updatedAt))
+  } finally {
+    database.close()
   }
 })

@@ -7,6 +7,7 @@ import { createServiceTierSchema } from "../../packages/gateway-ai/src/server/se
 import { assertModelOwnedPricingSchema } from "../../packages/gateway-ai/src/server/model-owned-pricing-schema"
 import { createCodexCredentialSchema } from "@rawroute/gateway-ai/server/maintenance/codex-credentials"
 import { createCodexResetSchema } from "@rawroute/gateway-ai/server/maintenance/codex-reset"
+import { installSyncSchema } from "@rawroute/gateway-ai/server/maintenance/sync-schema"
 import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -57,6 +58,7 @@ function legacyDatabase() {
   createServiceTierSchema(db)
   createCodexCredentialSchema(db)
   createCodexResetSchema(db)
+  installSyncSchema(db)
   return db
 }
 function source(db: Database, collection: string, id: string, data: object) {

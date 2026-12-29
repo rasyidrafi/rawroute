@@ -190,6 +190,9 @@ test("advertises and routes a discovered model unknown to the bundled catalog", 
   expect(response.status).toBe(200)
   const calls = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls
   expect(calls.some((call) => call[1]?.body && JSON.parse(String(call[1].body)).model === "future-model")).toBe(true)
+  const usageInput = mocks.createGatewayUsageEvent.mock.calls.at(-1)?.[0]
+  expect(usageInput?.authenticatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+  expect(Date.parse(usageInput!.authenticatedAt!)).toBeLessThanOrEqual(Date.parse(usageInput!.startedAt))
 })
 
 test("fallback attempts retain client tier, account for each sent override and collect actual served tier", async () => {

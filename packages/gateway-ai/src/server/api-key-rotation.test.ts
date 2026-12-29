@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { createHmac } from "node:crypto"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,9 +8,13 @@ import { queryAudit } from "@rawroute/platform/server/audit"
 import { closeLocalCache } from "@rawroute/platform/server/local-cache"
 import { DEFAULT_WORKSPACE_ID } from "@rawroute/platform/contracts/workspace"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { closeLocalDatabase } from "@rawroute/platform/server/database"
+import { closeLocalDatabase, getDatabase } from "@rawroute/platform/server/database"
 
-import { ApiKeyConflictError, createApiKey, findApiKeyByValue, listApiKeys, rotateApiKey, _resetMemoryBackend } from "./store"
+import { ApiKeyConflictError, apiKeyValueHash, createApiKey, findApiKeyByValue, listApiKeys, rotateApiKey, _resetMemoryBackend } from "./store"
+import { usageEventMeasures } from "./usage-projection"
+import { seedAliases } from "./sync/aliases"
+import { sealSecret } from "./sync/identity"
+import type { Link } from "./sync/types"
 
 const defaultWorkspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 let temporaryDirectory: string | undefined
@@ -88,11 +93,58 @@ test("SQLite rotation persists the replacement, index swap, workspace boundary, 
   Object.assign(process.env, { STORAGE_BACKEND: "sqlite", SQLITE_PATH: join(temporaryDirectory, "test.sqlite") })
 
   const original = await runInWorkspace({ id: "rotation-sqlite-owner", storageMode: "scoped" }, () => createApiKey("Persistent key", "sqlite-old-token"))
+  const keyPath = `rawroute_workspaces/rotation-sqlite-owner/apiKeys/${original.id}`
+  const createdDocument = getDatabase().query<{ data: string }, [string]>("SELECT data FROM rawroute_documents WHERE path = ?").get(keyPath)
+  expect(JSON.parse(createdDocument!.data).keyChangedAt).toBe(original.createdAt)
+
+  const db = getDatabase()
+  const sharedSecret = "test-pair-map-secret"
+  const link: Link = {
+    linkId: "link-key-rotation-test",
+    peerId: "peer-key-rotation-test",
+    peerKey: "peer-public-key",
+    workspaceId: "rotation-sqlite-owner",
+    role: "A",
+    origin: "https://peer.example",
+    syncFrom: "2026-01-01T00:00:00.000Z",
+    secret: sealSecret(sharedSecret),
+    status: "active",
+    generation: 1,
+    createdAt: new Date().toISOString(),
+  }
+  db.query(`INSERT INTO sync_identity (singleton,nodeId,privateKey,publicKey) VALUES (1,'local-key-rotation-test','private','public')`)
+    .run()
+  db.query(`INSERT INTO sync_links (linkId,peerId,peerKey,workspaceId,role,origin,syncFrom,secret,status,generation,createdAt)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(link.linkId, link.peerId, link.peerKey, link.workspaceId, link.role, link.origin,
+    link.syncFrom, link.secret, link.status, link.generation, link.createdAt)
+  seedAliases(db, link)
+
+  const remoteKey = "created-after-import"
+  const remoteFingerprint = createHmac("sha256", sharedSecret).update(apiKeyValueHash(remoteKey), "utf8").digest("hex")
+  const snapshotId = "snapshot-created-after-import"
+  db.query(`INSERT INTO sync_snapshots (id,workspaceId,originNodeId,day,revision,count,digest,runId,cutoff,createdAt)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(snapshotId, link.workspaceId, link.peerId, "2026-06-10", 1, 1, "a".repeat(64),
+    "run-created-after-import", "2026-06-11T00:00:00.000Z", "2026-06-11T00:00:00.000Z")
+  db.query(`INSERT INTO sync_days (workspaceId,originNodeId,day,revision,count,digest,snapshot,cutoff)
+    VALUES (?,?,?,?,?,?,?,?)`).run(link.workspaceId, link.peerId, "2026-06-10", 1, 1, "a".repeat(64), snapshotId, "2026-06-11T00:00:00.000Z")
+  const measures = usageEventMeasures({ status: 200, costMicros: 20, pricingConfidence: "exact", gatewayModelId: "peer/model" })
+  db.query(`INSERT INTO sync_peer_events (snapshot,originNodeId,eventId,fingerprint,completedAt,model,measures,localKeyId,mapping)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(snapshotId, link.peerId, "imported-before-key", remoteFingerprint, "2026-06-10T12:00:00.000Z",
+    "peer/model", JSON.stringify(measures), null, "pending")
+
+  const late = await runInWorkspace({ id: link.workspaceId, storageMode: "scoped" }, () => createApiKey("Late local key", remoteKey))
+  expect(db.query<{ localKeyId: string | null; mapping: string }, [string]>(
+    "SELECT localKeyId,mapping FROM sync_peer_events WHERE snapshot = ?",
+  ).get(snapshotId)).toEqual({ localKeyId: late.id, mapping: "mapped" })
+
   await expect(runInWorkspace({ id: "rotation-sqlite-other", storageMode: "scoped" }, () => rotateApiKey(original.id, "sqlite-attacker-token")))
     .rejects.toThrow("API key not found.")
 
   const rotated = await runInWorkspace({ id: "rotation-sqlite-owner", storageMode: "scoped" }, () => rotateApiKey(original.id, "sqlite-new-token"))
   expect(rotated).toMatchObject({ id: original.id, name: original.name, createdAt: original.createdAt, key: "sqlite-new-token" })
+  expect(rotated).not.toHaveProperty("keyChangedAt")
+  const rotatedDocument = getDatabase().query<{ data: string }, [string]>("SELECT data FROM rawroute_documents WHERE path = ?").get(keyPath)
+  expect(Date.parse(JSON.parse(rotatedDocument!.data).keyChangedAt)).toBeGreaterThan(Date.parse(original.createdAt))
   expect(await findApiKeyByValue(original.key)).toBeUndefined()
   expect(await findApiKeyByValue(rotated.key)).toMatchObject({ id: original.id })
 
@@ -102,6 +154,7 @@ test("SQLite rotation persists the replacement, index swap, workspace boundary, 
     return keys.find(apiKey => apiKey.id === original.id)
   })
   expect(persisted).toMatchObject({ id: original.id, name: original.name, createdAt: original.createdAt, key: "sqlite-new-token" })
+  expect(persisted).not.toHaveProperty("keyChangedAt")
 
   const audit = await queryAudit({ workspaceId: "rotation-sqlite-owner" })
   const rotationEvent = audit.find(event => event.resource === "gateway-key" && event.action === "credential.update")

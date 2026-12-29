@@ -12,6 +12,10 @@ import { assertServiceTierSchema } from "./service-tier-schema"
 import { assertModelOwnedPricingSchema } from "./model-owned-pricing-schema"
 import { assertCodexCredentialSchema, ensureCodexCredentialSchema } from "./codex-credential-schema"
 import { assertCodexResetSchema, ensureCodexResetSchema } from "./codex-reset-schema"
+import { deleteSyncWorkspace, ensureSyncSchema } from "./sync/schema"
+import { dirtyDays } from "./sync/source"
+import { isKeyCollection, keyChanged } from "./sync/aliases"
+import { invalidateSyncUsage } from "./analytics"
 
 // Application persistence composition. All callbacks execute on the platform's
 // single connection, inside its existing transaction/queue boundary.
@@ -29,26 +33,42 @@ export const aiDocumentIntegration: DocumentIntegration = {
     ensureCodexResetSchema(database, initial)
     assertCodexCredentialSchema(database)
     assertCodexResetSchema(database)
+    ensureSyncSchema(database, initial === true)
   },
   validateCollection(collection) {
     const parts = collection.split("/")
     if (parts[0] === `${usagePrefix()}_workspaces` && parts.length >= 3) assertWorkspaceActivity(parts[1]!)
     if (usageWorkspace(collection, "usageRollups") !== undefined || collection === `${usagePrefix()}_usage_events` || collection === `${usagePrefix()}_usage_rollups`) throw new Error("Usage archives are immutable; use an offline projection rebuild")
   },
-  tracks: (collection) => usageWorkspace(collection, "usageEvents") !== undefined || aiDocumentAudit(collection, undefined, {}) !== undefined,
+  tracks: (collection) => usageWorkspace(collection, "usageEvents") !== undefined || isKeyCollection(collection) || aiDocumentAudit(collection, undefined, {}) !== undefined,
   changed(database, collection, path, before, after) {
     const audit = aiDocumentAudit(collection, before, after)
     if (audit) appendAuditSqlite(database, audit)
-    if (usageWorkspace(collection, "usageEvents") === undefined) return
-    projectSqliteUsage(database, collection, usageWorkspace(collection, "usageEvents")!, before, after)
+    if (isKeyCollection(collection)) {
+      const id = path.slice(collection.length + 1)
+      if (keyChanged(database, collection, before && { ...before, id }, after && { ...after, id })) {
+        const workspaceId = collection.split("/")[1]!
+        return () => invalidateSyncUsage(workspaceId)
+      }
+      return
+    }
+    const workspaceId = usageWorkspace(collection, "usageEvents")
+    if (workspaceId === undefined) return
+    projectSqliteUsage(database, collection, workspaceId, before, after)
+    dirtyDays(database, workspaceId, before, after)
     if (!after) database.run("UPDATE usage_projection_history SET reason = ? WHERE disposition = 'duplicate' AND reason = ?", [`canonical-copy-deleted:${path}`, `canonical-copy:${path}`])
   },
   async deletingTree(database, prefix, client, deleteDocument) {
     const root = prefix.split("/")
     if (prefix === `${usagePrefix()}_workspaces`) {
+      const workspaces = database.query<{ workspaceId: string }, []>("SELECT DISTINCT workspaceId FROM sync_links").all()
+      client.afterCommit(() => { for (const row of workspaces) invalidateSyncUsage(row.workspaceId) })
+      deleteSyncWorkspace(database)
       database.run("DELETE FROM usage_buckets")
       database.run("DELETE FROM usage_projection_history")
     } else if (root.length === 2 && root[0] === `${usagePrefix()}_workspaces`) {
+      client.afterCommit(() => invalidateSyncUsage(root[1]!))
+      deleteSyncWorkspace(database, root[1]!)
       database.run("DELETE FROM usage_buckets WHERE workspaceId = ?", [root[1]!])
       database.run("DELETE FROM usage_projection_history WHERE workspaceId = ?", [root[1]!])
     } else {

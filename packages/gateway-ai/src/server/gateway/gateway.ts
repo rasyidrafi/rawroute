@@ -127,10 +127,11 @@ export async function proxyGatewayRequest(request: Request, path = new URL(reque
     recordLog("gateway.authentication.rejected", { protocol: protocolForLogPath(path) }, { level: "warn" })
     return new Response(JSON.stringify({ error: { message: "Invalid gateway API key." } }), { status: 401, headers: { "content-type": "application/json" } })
   }
+  const authenticatedAt = new Date().toISOString()
   if (path === "/v1/images/generations" || path === "/openai/v1/images/generations") {
     return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => imagesRequest(request, authenticated.apiKey.id)))
   }
-  return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => path.startsWith("/v1/audio/") ? audioRequest(request, path) : proxyGatewayRequestInWorkspace(request, path, authenticated.apiKey)))
+  return runWithGatewayAuditIdentity(authenticated.apiKey.id, () => runInWorkspace(authenticated.workspace, () => path.startsWith("/v1/audio/") ? audioRequest(request, path) : proxyGatewayRequestInWorkspace(request, path, authenticated.apiKey, authenticatedAt)))
     .then(normalizeRoutingFailure)
     .then(responseWithoutComboHeaders)
 }
@@ -188,7 +189,7 @@ export async function normalizeRoutingFailure(response: Response) {
   return Response.json({ error: { code: "upstream_unavailable", message: "Upstream routing is temporarily unavailable." } }, { status: 503, headers })
 }
 
-export async function proxyGatewayRequestInWorkspace(request: Request, path: string, apiKey: { id: string; name?: string }) {
+export async function proxyGatewayRequestInWorkspace(request: Request, path: string, apiKey: { id: string; name?: string }, authenticatedAt = new Date().toISOString()) {
   const isInference = request.method === "POST" && supportedInferencePath(path)
   if (!isInference) {
     if (request.method === "GET" && supportedCatalogPath(path)) {
@@ -201,11 +202,11 @@ export async function proxyGatewayRequestInWorkspace(request: Request, path: str
   let release: () => void
   try { release = admitGatewayExecution() }
   catch { return Response.json({ error: { message: "Gateway is draining requests for maintenance." } }, { status: 503 }) }
-  try { return await routeGatewayInference(request, path, apiKey) }
+  try { return await routeGatewayInference(request, path, apiKey, authenticatedAt) }
   finally { release() }
 }
 
-async function routeGatewayInference(request: Request, path: string, apiKey: { id: string; name?: string }) {
+async function routeGatewayInference(request: Request, path: string, apiKey: { id: string; name?: string }, authenticatedAt: string) {
   const rawBody = new Uint8Array(await request.arrayBuffer())
   const payload = decodePayload(rawBody)
   const parsedBody = { body: rawBody, payload }
@@ -215,7 +216,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
     ? responseState.resolve(payload, { workspaceId: currentWorkspaceId(), keyId: apiKey.id, model: requestedModel })
     : undefined
   if (state instanceof Response) return state
-  const attempt: RequestAttempt = { state, requestId: crypto.randomUUID(), requestedModel: typeof payload?.model === "string" ? payload.model : undefined, requestedServiceTier: requestServiceTier(payload || {}, serviceTierProfile(protocol)), attemptIndex: 0, last: true }
+  const attempt: RequestAttempt = { state, authenticatedAt, requestId: crypto.randomUUID(), requestedModel: typeof payload?.model === "string" ? payload.model : undefined, requestedServiceTier: requestServiceTier(payload || {}, serviceTierProfile(protocol)), attemptIndex: 0, last: true }
   const retry = new GatewayRetry(retryOptionsForTests)
   const retrySignal = AbortSignal.any([request.signal, gatewayDrainSignal()])
   if (!requestedModel) return proxyGatewaySingleRequest(request, path, apiKey, parsedBody, attempt, retry)
@@ -376,7 +377,7 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
   return responseWithoutComboHeaders(lastResponse || new Response(JSON.stringify({ error: { message: "No combo models are available." } }), { status: 503, headers: { "content-type": "application/json" } }), true)
 }
 
-type RequestAttempt = { state?: ContinuationState; responseStateMember?: string; routeName?: string; requestId: string; requestedModel?: string; requestedServiceTier?: string; attemptIndex: number; last: boolean; pending?: GatewayUsageRecordingInput; probe?: { key: string; memberKeys: string[]; isAdmissible?: () => boolean }; probeKey?: string; resumeMember?: boolean }
+type RequestAttempt = { state?: ContinuationState; responseStateMember?: string; routeName?: string; authenticatedAt: string; requestId: string; requestedModel?: string; requestedServiceTier?: string; attemptIndex: number; last: boolean; pending?: GatewayUsageRecordingInput; probe?: { key: string; memberKeys: string[]; isAdmissible?: () => boolean }; probeKey?: string; resumeMember?: boolean }
 
 async function flushAttempt(attempt: RequestAttempt, final: boolean) {
   if (!attempt.pending) return
@@ -532,7 +533,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       attempt.attemptIndex += failures.length
       await Promise.all(failures.map(({ status, usage }, index) => recordGatewayUsageWithRetry({
         routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId,
-        protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, completedAt: new Date().toISOString(),
+        protocol, upstreamProtocol: resolvedModel.upstreamProtocol, authenticatedAt: attempt.authenticatedAt, startedAt, completedAt: new Date().toISOString(),
         status, response: usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt),
         attemptIndex: firstIndex + index, requestFinal: false,
       }).catch(() => recordLog("gateway.unable.to.persist.usage.event", {}, { level: "warn" }))))
@@ -556,7 +557,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
       finalFailure = await recordIntermediateFailures()
       await releaseBudgetReservationWithLog(reservation)
       if (retry.count !== dispatchedBefore) {
-        const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, status: finalFailure?.status ?? 502, response: finalFailure?.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt), requestFinal: true }
+        const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, authenticatedAt: attempt.authenticatedAt, startedAt, status: finalFailure?.status ?? 502, response: finalFailure?.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt), requestFinal: true }
         attempt.pending = usageInput
       }
       if (request.signal.aborted) throw request.signal.reason
@@ -573,7 +574,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
         try {
           const collected = streamUsage ? await streamUsage : { usage: undefined, completedNormally: false, terminalEventSeen: false, firstByteAt: undefined }
           const streamStatus = collected.completedNormally ? response.status : 502
-          await recordGatewayUsageWithRetry({ routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, status: streamStatus, response: collected.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) })
+          await recordGatewayUsageWithRetry({ routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, authenticatedAt: attempt.authenticatedAt, startedAt, status: streamStatus, response: collected.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) })
             .catch((recordingError) => recordLog("gateway.unable.to.persist.usage.event", { error: recordingError instanceof Error ? recordingError.message : "Unknown error" }, { level: "warn" }))
           const details = { status: streamStatus, terminalEvent: collected.terminalEventSeen, usageKnown: collected.usage !== undefined }
           recordLog(streamStatus < 400 ? "gateway.request.completed" : "gateway.request.failed", {
@@ -595,7 +596,7 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
     }
     // Client converters can synthesize zero counters. Only native provider usage can settle a request.
     const usage = finalFailure?.usage ?? upstreamUsage
-    const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, startedAt, completedAt: new Date().toISOString(), status: finalFailure?.status ?? response.status, response: usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) }
+    const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, authenticatedAt: attempt.authenticatedAt, startedAt, completedAt: new Date().toISOString(), status: finalFailure?.status ?? response.status, response: usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) }
     attempt.pending = usageInput
     if (response.ok) recordLog("gateway.request.completed", { status: response.status, ...completionDetails(Date.now() - startedAtMs, undefined, usage), streaming: false })
     else {
@@ -626,6 +627,7 @@ type GatewayUsageRecordingInput = {
   requestFinal?: boolean
   apiKeyId: string
   model: string
+  authenticatedAt: string
   providerModelId?: string
   protocol: Protocol
   upstreamProtocol: Protocol
@@ -688,6 +690,7 @@ async function recordGatewayUsage(input: GatewayUsageRecordingInput) {
     requestedServiceTier: input.requestedServiceTier,
     sentServiceTier: input.sentServiceTier,
     gatewayKeyId: input.apiKeyId,
+    authenticatedAt: input.authenticatedAt,
     gatewayModelId: input.model,
     providerModelId: input.providerModelId,
     protocol: input.protocol,

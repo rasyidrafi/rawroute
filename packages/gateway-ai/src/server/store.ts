@@ -2,7 +2,8 @@ import { normalizeComboCustomPayload } from "../contracts/combo-reasoning"
 import { maskApiKey } from "../contracts/key-preview"
 import { isDeepStrictEqual } from "node:util"
 import { mapConcurrent } from "@rawroute/platform/server/concurrency"
-import { createHash, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
+import { apiKeyValueHash, gatewayKeyHash, normalizeApiKeyValue } from "./key-identity"
 import { type DocumentSnapshot, FieldValue, getSqliteDatabase, type SqliteDatabase, type Transaction } from "@rawroute/platform/server/database"
 import { initializeAiPersistence } from "./local-db"
 import { collectionPrefix, isMemoryBackend } from "@rawroute/platform/server/storage-config"
@@ -118,19 +119,10 @@ export class ApiKeyConflictError extends Error {
   }
 }
 
-export function normalizeApiKeyValue(value: string) {
-  return value.trim()
-}
+export { apiKeyValueHash, gatewayKeyHash, normalizeApiKeyValue }
 
-export function apiKeyValueHash(value: string) {
-  return createHash("sha256").update(normalizeApiKeyValue(value), "utf8").digest("hex")
-}
+type StoredGatewayKey = ApiKey & { keyHash?: string; keyChangedAt?: string; openSession?: string; keyPreview?: string }
 
-type StoredGatewayKey = ApiKey & { keyHash?: string; openSession?: string; keyPreview?: string }
-
-export function gatewayKeyHash(key: StoredGatewayKey) {
-  return key.keyHash ?? apiKeyValueHash(key.key)
-}
 
 export function publicGatewayKey({ id, name, key, createdAt }: ApiKey): ApiKey {
   return { id, name, key, createdAt }
@@ -203,7 +195,9 @@ function modelFromSnapshot(snapshot: DocumentSnapshot, providerId: string): Mode
 }
 
 function apiKeyFromSnapshot(snapshot: DocumentSnapshot): ApiKey {
-  return { ...snapshot.data(), id: snapshot.id } as ApiKey
+  const { keyChangedAt, ...data } = snapshot.data() as StoredGatewayKey
+  void keyChangedAt
+  return { ...data, id: snapshot.id } as ApiKey
 }
 
 function aliasFromSnapshot(snapshot: DocumentSnapshot): ModelAlias {
@@ -291,10 +285,15 @@ function migratedModelIds(existing: Map<string, Model>, migrated: Map<string, Mo
   return new Map([...migrated].map(([id, model]) => [existing.get(id)!.gatewayModelId || id, model.gatewayModelId]))
 }
 
-function storedApiKey(apiKey: ApiKey) {
+function storedApiKey(apiKey: ApiKey & { keyChangedAt?: string }) {
   const { id, ...data } = apiKey
   void id
   return stripUndefined(data)
+}
+
+function nextApiKeyChangeAt(previous: StoredGatewayKey) {
+  const priorAt = Date.parse(previous.keyChangedAt || previous.createdAt)
+  return new Date(Math.max(Date.now(), Number.isFinite(priorAt) ? priorAt + 1 : 0)).toISOString()
 }
 
 interface ApiKeyIndexData {
@@ -1271,7 +1270,7 @@ export async function registerOpenModeKey(value: string): Promise<IndexedApiKey 
         if ((await transaction.get(openModeRef())).data()?.session !== mode.session) return false
         if ((await transaction.get(workspaceRootRef(workspace.id))).data()?.status !== "active") return false
         if ((await transaction.get(apiKeyIndexRef(hash))).exists) return false
-        transaction.create(apiKeyRef(id), storedApiKey(apiKey))
+        transaction.create(apiKeyRef(id), storedApiKey({ ...apiKey, keyChangedAt: apiKey.createdAt }))
         transaction.create(apiKeyIndexRef(hash), apiKeyIndexDocument(apiKey))
         return true
       })
@@ -1569,7 +1568,7 @@ export async function findApiKeyByValue(value: string): Promise<ApiKey | undefin
 export function initializeGatewayIdentity(transaction: Transaction) {
   const seedRef = apiKeysRefForWorkspace(DEFAULT_WORKSPACE_ID).doc()
   const seedKey = { ...initialGatewayApiKey(), id: seedRef.id }
-  transaction.set(seedRef, storedApiKey(seedKey))
+  transaction.set(seedRef, storedApiKey({ ...seedKey, keyChangedAt: seedKey.createdAt }))
   transaction.set(apiKeyIndexRef(apiKeyValueHash(seedKey.key)), apiKeyIndexDocumentForWorkspace(DEFAULT_WORKSPACE_ID, "scoped", seedKey))
 }
 
@@ -2115,7 +2114,7 @@ async function sqliteCreateApiKey(name: string, customKey?: string): Promise<Api
   const batch = sqlite.batch()
   // Create preconditions enforce global uniqueness atomically without a
   // transaction retry loop, preflight lookup, or all-workspace scan.
-  batch.create(apiKeyRef(apiKey.id), storedApiKey(apiKey))
+  batch.create(apiKeyRef(apiKey.id), storedApiKey({ ...apiKey, keyChangedAt: apiKey.createdAt }))
   batch.create(apiKeyIndexRef(requestedHash), apiKeyIndexDocument(apiKey))
   try {
     await batch.commit()
@@ -2133,15 +2132,17 @@ async function sqliteRotateApiKey(apiKeyId: string, customKey?: string, name?: s
       const ref = apiKeyRef(apiKeyId)
       const snapshot = await transaction.get(ref)
       if (!snapshot.exists) throw new Error("API key not found.")
+      const storedExisting = { ...snapshot.data(), id: snapshot.id } as StoredGatewayKey
       const existing = apiKeyFromSnapshot(snapshot)
       const replacement = customKey === undefined ? `sk-rr-${crypto.randomUUID().replaceAll("-", "")}` : customKey
-      const previousHash = gatewayKeyHash(existing)
+      const previousHash = gatewayKeyHash(storedExisting)
       const replacementHash = apiKeyValueHash(replacement)
       if (replacementHash === previousHash) throw new ApiKeyConflictError()
 
       const updated = { ...publicGatewayKey(existing), name: name ?? existing.name, key: replacement }
+      const keyChangedAt = nextApiKeyChangeAt(storedExisting)
       transaction.create(apiKeyIndexRef(replacementHash), apiKeyIndexDocument(updated))
-      transaction.set(ref, storedApiKey(updated))
+      transaction.set(ref, storedApiKey({ ...updated, keyChangedAt }))
       transaction.delete(apiKeyIndexRef(previousHash))
       return { apiKey: updated, previousHash }
     })

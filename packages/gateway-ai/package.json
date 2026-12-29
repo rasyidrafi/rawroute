@@ -15,6 +15,7 @@
     "./server/maintenance/service-tier-pricing": "./src/server/maintenance/service-tier-pricing.ts",
     "./server/maintenance/codex-credentials": "./src/server/maintenance/codex-credentials.ts",
     "./server/maintenance/codex-reset": "./src/server/maintenance/codex-reset.ts",
+    "./server/maintenance/sync-schema": "./src/server/sync/schema.ts",
     "./server/maintenance/identifiers": "./src/server/maintenance/identifiers.ts",
     "./web": "./src/web/index.ts"
   },

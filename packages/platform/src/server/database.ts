@@ -9,7 +9,7 @@ export interface DocumentIntegration {
   initialize(database: Database, initial?: boolean): void
   validateCollection(collection: string): void
   tracks(collection: string): boolean
-  changed(database: Database, collection: string, path: string, before: DocumentData | undefined, after: DocumentData | undefined): void
+  changed(database: Database, collection: string, path: string, before: DocumentData | undefined, after: DocumentData | undefined): void | (() => void)
   deletingTree(database: Database, prefix: string, client: DatabaseClient, deleteDocument: (path: string) => Promise<void>): Promise<void>
 }
 
@@ -103,7 +103,7 @@ export function getDatabase() {
   }
 }
 
-export type DatabaseClient = { query: typeof executeQuery }
+export type DatabaseClient = { query: typeof executeQuery; afterCommit: (callback: () => void) => void }
 function executeQuery(sql: string, parameters: unknown[] = []) {
   const statement = getDatabase().query(sql.replace(/\$(\d+)/g, "?$1"))
   const bindings = parameters as SQLQueryBindings[]
@@ -573,7 +573,10 @@ async function writeDocument(client: DatabaseClient, reference: LocalDocumentRef
     VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
     ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated_at = CURRENT_TIMESTAMP
   `, [reference.path, collectionPathForDocument(reference.path), reference.id, jsonValue(next)])
-  for (const integration of tracked) integration.changed(getDatabase(), collection, reference.path, before, next)
+  for (const integration of tracked) {
+    const committed = integration.changed(getDatabase(), collection, reference.path, before, next)
+    if (committed) client.afterCommit(committed)
+  }
 }
 
 async function deleteDocument(client: DatabaseClient, reference: LocalDocumentReference) {
@@ -582,7 +585,10 @@ async function deleteDocument(client: DatabaseClient, reference: LocalDocumentRe
   const tracked = [...integrations].filter(integration => integration.tracks(collection))
   const before = tracked.length ? (await readDocument(client, reference)).data() : undefined
   await client.query("DELETE FROM rawroute_documents WHERE path = $1", [reference.path])
-  if (before) for (const integration of tracked) integration.changed(getDatabase(), collection, reference.path, before, undefined)
+  if (before) for (const integration of tracked) {
+    const committed = integration.changed(getDatabase(), collection, reference.path, before, undefined)
+    if (committed) client.afterCommit(committed)
+  }
 }
 
 // Async document callbacks must hold the connection exclusively across awaits.
@@ -612,12 +618,16 @@ export async function withTransaction<T, AfterCommitResult = void>(
     for (const integration of integrations) integration.initialize(connection)
     connection.run("BEGIN IMMEDIATE")
     let result: T
+    const listeners: Array<() => void> = []
     try {
-      result = await callback({ query: executeQuery })
+      result = await callback({ query: executeQuery, afterCommit: listener => { listeners.push(listener) } })
       connection.run("COMMIT")
     } catch (error) {
       connection.run("ROLLBACK")
       throw error
+    }
+    for (const listener of listeners) {
+      if (isPromiseLike(listener())) throw new TypeError("Document after-commit callbacks must complete synchronously.")
     }
     const afterCommitResult = afterCommit?.(result)
     if (isPromiseLike(afterCommitResult)) throw new TypeError("Database after-commit callbacks must complete synchronously.")

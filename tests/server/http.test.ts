@@ -151,7 +151,7 @@ test("session cookies are explicit, signed, expiring, and removed on logout", as
 
 test("every registered administration method rejects unauthenticated requests", async () => {
   const base = start(apiRoutes)
-  const paths = Object.keys(apiRoutes).filter((path) => path.startsWith("/api/admin/"))
+  const paths = Object.keys(apiRoutes).filter((path) => path.startsWith("/api/admin/") || path.startsWith("/api/linked-servers/"))
   for (const path of paths) {
     for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]) {
       const url = path.replace(/:[^/]+/g, "unknown")
@@ -160,6 +160,19 @@ test("every registered administration method rejects unauthenticated requests", 
       await response.body?.cancel()
     }
   }
+})
+
+test("opened pairing links render a standalone no-store page and remove the invitation fragment from history", async () => {
+  const base = start(apiRoutes)
+  const response = await fetch(new URL("/pair", base), { redirect: "manual" })
+  const html = await response.text()
+  expect(response.status).toBe(200)
+  expect(response.headers.get("cache-control")).toBe("no-store")
+  expect(response.headers.get("location")).toBeNull()
+  expect(response.headers.get("referrer-policy")).toBe("no-referrer")
+  expect(html).toContain("history.replaceState(null, '', '/pair')")
+  expect(html).toContain("Settings → Linked Servers")
+  expect(html).not.toContain("token")
 })
 
 test("native routing preserves encoded IDs, static precedence, HEAD, OPTIONS and 405", async () => {

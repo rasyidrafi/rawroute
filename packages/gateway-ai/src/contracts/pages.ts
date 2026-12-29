@@ -16,6 +16,7 @@ export const aiPages = {
   integrations: { path: "/dashboard/ai/integrations", skeleton: "integrations", title: "Integrations", scope: "workspace", owner: "ai", app: "ai-gateway" },
   integrationOpencode: { path: "/dashboard/ai/integrations/opencode", skeleton: "integration-opencode", title: "OpenCode integration", scope: "workspace", owner: "ai", app: "ai-gateway" },
   integrationCodex: { path: "/dashboard/ai/integrations/codex", skeleton: "integration-codex", title: "Codex integration", scope: "workspace", owner: "ai", app: "ai-gateway" },
+  linkedServers: { path: "/dashboard/ai/linked-servers", skeleton: "linked-servers", title: "Linked Servers", scope: "workspace", owner: "ai", app: "ai-gateway" },
   usageLimits: { path: "/dashboard/ai/usage-limits", skeleton: "usage-limits", title: "Usage & Limits", scope: "workspace", owner: "ai", app: "ai-gateway" },
   realtime: { path: "/dashboard/ai/realtime", skeleton: "realtime", title: "Voice & Calling", scope: "workspace", owner: "ai", app: "ai-gateway" },
   callingRealtime: { path: "/dashboard/ai/realtime/realtime", skeleton: "calling-realtime", title: "Realtime Voice", scope: "workspace", owner: "ai", app: "ai-gateway" },

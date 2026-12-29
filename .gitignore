@@ -65,3 +65,5 @@ yarn-error.log*
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.sync-key
+*.sync-key.*.tmp

@@ -32,6 +32,27 @@ beforeEach(()=>{
 afterEach(()=>{if(directory)rmSync(directory,{recursive:true,force:true})})
 const plan:Parameters<typeof maintainCanonicalUsage>[2]=events=>predictMissingUsageCosts(events,from,to)
 
+test("offline usage repair invalidates source days without replacing a peer contribution", () => {
+  const db = new Database(file)
+  db.exec(`
+    CREATE TABLE sync_identity(nodeId TEXT);
+    INSERT INTO sync_identity VALUES ('local');
+    CREATE TABLE sync_links(workspaceId TEXT,syncFrom TEXT);
+    INSERT INTO sync_links VALUES ('default','2026-10-01T00:00:00.000Z');
+    CREATE TABLE sync_days(workspaceId TEXT,originNodeId TEXT,day TEXT,revision INTEGER,count INTEGER,digest TEXT,PRIMARY KEY(workspaceId,originNodeId,day));
+    INSERT INTO sync_days VALUES ('default','local','2026-10-12',5,1,'old'),('default','peer','2026-10-13',2,3,'active');
+  `)
+  db.close()
+  maintainCanonicalUsage(file, { timeZone: "UTC", apply: true, writersStopped: true }, plan)
+  const repaired = new Database(file, { readonly: true })
+  expect(repaired.query("SELECT originNodeId,day,revision,digest FROM sync_days ORDER BY originNodeId,day").all()).toEqual([
+    { originNodeId: "local", day: "2026-10-12", revision: 6, digest: null },
+    { originNodeId: "local", day: "2026-10-13", revision: 1, digest: null },
+    { originNodeId: "peer", day: "2026-10-13", revision: 2, digest: "active" },
+  ])
+  repaired.close()
+})
+
 test("canonical empirical repair is readonly by default, excludes flat duplicates, atomically rebuilds and is idempotent",()=>{
   const before=checksum(file)
   const dry=maintainCanonicalUsage(file,{timeZone:"UTC"},events=>{

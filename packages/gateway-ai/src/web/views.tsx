@@ -18,6 +18,7 @@ const KeyUsageView = lazy(() => import("./components/key-usage-view").then(modul
 const RealtimeView = lazy(() => import("./components/realtime-view").then(module => ({ default: module.RealtimeView })))
 const CallingGuide = lazy(() => import("./components/calling-guide").then(module => ({ default: module.CallingGuide })))
 const BudgetsView = lazy(() => import("./components/budgets-view").then(module => ({ default: module.BudgetsView })))
+const LinkedServersView = lazy(() => import("./components/linked-servers-view").then(module => ({ default: module.LinkedServersView })))
 
 function ProviderPage() {
   const { providerId } = useParams()
@@ -42,6 +43,7 @@ export const aiViews = {
   integrationCodex: <IntegrationDetailView integration="codex" />,
   usageLimits: <UsageLimitsView />,
   budgets: <BudgetsView />,
+  linkedServers: <LinkedServersView />,
   realtime: <RealtimeView />,
   callingRealtime: <CallingGuide service="realtime" />,
   callingSkydive: <CallingGuide service="skydive" />,

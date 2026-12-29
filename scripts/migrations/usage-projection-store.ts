@@ -239,6 +239,17 @@ function applyProjectionPlan(db: Database, plan: ReturnType<typeof planProjectio
   db.run("DELETE FROM usage_projection_meta")
   db.run("INSERT INTO usage_projection_meta VALUES (1, ?, ?, ?)", [usageProjectionVersion, getAppTimeZone(), usagePrefix(db)])
   for (const row of plan.copies) db.run("INSERT INTO rawroute_documents(path,collection_path,document_id,data) VALUES(?,?,?,?)", [row.path, row.collection_path, row.document_id, row.data])
+  // Offline repairs bypass the runtime document hooks. Invalidate only our
+  // own manifests, including days emptied by the repair. Never touch a peer.
+  if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_days'").get()) {
+    db.run("UPDATE sync_days SET digest=NULL, revision=revision+1 WHERE originNodeId=(SELECT nodeId FROM sync_identity)")
+    db.run(`INSERT INTO sync_days(workspaceId,originNodeId,day,revision,count)
+      SELECT l.workspaceId,i.nodeId,substr(json_extract(d.data,'$.completedAt'),1,10),1,0
+      FROM sync_identity i CROSS JOIN sync_links l JOIN rawroute_documents d
+        ON d.collection_path=? || l.workspaceId || '/usageEvents'
+      WHERE json_extract(d.data,'$.completedAt') >= l.syncFrom
+      GROUP BY 1,2,3 ON CONFLICT(workspaceId,originNodeId,day) DO NOTHING`, [`${usagePrefix(db)}_workspaces/`])
+  }
   for (const bucket of plan.buckets) putUsageBucket(db, bucket)
   for (const entry of plan.histories) db.run("INSERT INTO usage_projection_history VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", [entry.sourcePath, entry.workspaceId, entry.gatewayKeyId, entry.gatewayModelId, entry.bucketStart, entry.bucketEnd, entry.granularity, entry.disposition, entry.reason, entry.financialState, entry.sourceJson, entry.sourceHash, entry.measuresJson])
   assertUsageProjection(db)

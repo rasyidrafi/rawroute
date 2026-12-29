@@ -5,10 +5,11 @@ import { createServiceTierSchema } from "../../packages/gateway-ai/src/server/se
 import { assertModelOwnedPricingSchema } from "../../packages/gateway-ai/src/server/model-owned-pricing-schema"
 import { ensureCodexCredentialSchema } from "../../packages/gateway-ai/src/server/codex-credential-schema"
 import { ensureCodexResetSchema } from "../../packages/gateway-ai/src/server/codex-reset-schema"
+import { installSyncSchema } from "@rawroute/gateway-ai/server/maintenance/sync-schema"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { closeLocalDatabase, getSqliteDatabase } from "../../packages/platform/src/server/database"
+import { closeLocalDatabase, getDatabase, getSqliteDatabase } from "../../packages/platform/src/server/database"
 import { initializeAiPersistence, queryLocalUsageRange } from "../../packages/gateway-ai/src/server/local-db"
 
 import { getBudgetAdmission, getBudgetRows, getDashboardPayload, getOverviewPayload, recordUsageEvent, resetAnalyticsForTests, updateBudgetWindow, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
@@ -16,7 +17,8 @@ import { runInWorkspace } from "../../packages/platform/src/server/workspace-con
 import { _resetMemoryBackend, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { readMemoryUsageRange, usageRangeSegments } from "../../packages/gateway-ai/src/server/usage-range"
-import { usageCalendarBucket } from "../../packages/gateway-ai/src/server/usage-projection"
+import { usageCalendarBucket, usageEventMeasures } from "../../packages/gateway-ai/src/server/usage-projection"
+import { projectSnapshot } from "../../packages/gateway-ai/src/server/sync/projection"
 import { normalizeUsageMetrics } from "../../packages/gateway-ai/src/server/usage-metrics"
 import { migrateUsageProjection } from "../../scripts/migrations/usage-projection-store"
 import type { UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
@@ -50,6 +52,7 @@ function historicalFixture() {
   // Model a database initialized on the current application schema before legacy usage data is added.
   ensureCodexCredentialSchema(db, true)
   ensureCodexResetSchema(db, true)
+  installSyncSchema(db)
   return db
 }
 
@@ -134,6 +137,56 @@ test("SQLite and memory agree on exact partial-hour, daily interior, status, tok
   const aligned=await queryLocalUsageRange("parity","2026-10-02T00:00:00.000Z","2026-10-03T00:00:00.000Z")
   expect(aligned.stages.rawRows).toBe(0)
   expect(aligned.totals.requests).toBe(1)
+})
+
+test("SQLite usage reads all published peer snapshots after unlink, namespace models, and keep partial buckets exact", async () => {
+  await scoped("peer-range", async () => {
+    await recordUsageEvent(event("local", "2026-10-01T11:30:00.000Z", { costMicros: 13 }), null)
+  })
+  const db = getDatabase()
+  const oldLink = (linkId: string, peerId: string) => db.run("INSERT INTO sync_links VALUES(?,?,?,?,?,?,?,?,?,?,?)", [linkId, peerId, "peer-key", "peer-range", "B", "https://peer.invalid", "2026-10-01T00:00:00.000Z", "sealed", "revoked", 1, "2026-10-01T00:00:00.000Z"])
+  oldLink("link", "peer-node")
+  oldLink("old-link-1", "old-peer")
+  oldLink("old-link-2", "ancient-peer")
+  const publish = (snapshot: string, origin: string) => {
+    db.run("INSERT INTO sync_snapshots VALUES(?,?,?,?,?,?,?,?,?,?)", [snapshot, "peer-range", origin, "2026-10-01", 1, 1, "digest", "run", "2026-10-02T00:00:00.000Z", "2026-10-02T00:00:00.000Z"])
+    db.run("INSERT INTO sync_days VALUES(?,?,?,?,?,?,?,?)", ["peer-range", origin, "2026-10-01", 1, 1, "digest", snapshot, "2026-10-02T00:00:00.000Z"])
+  }
+  publish("snap", "peer-node")
+  publish("old-snap", "old-peer")
+  publish("ancient-snap", "ancient-peer")
+  for (const origin of ["peer-node", "old-peer", "ancient-peer"]) db.run("INSERT INTO sync_key_aliases VALUES(?,?,?,?,?,NULL)", ["peer-range", origin, "key", "fp-key", "2026-10-01T00:00:00.000Z"])
+  const peerEvent = (snapshot: string, origin: string, id: string, completedAt: string, fingerprint: string, costMicros?: number) => {
+    const value = event(id, completedAt, { costMicros, gatewayModelId: "coverage/model" })
+    const measures = usageEventMeasures(value as unknown as Record<string, unknown>)
+    db.run("INSERT INTO sync_peer_events (snapshot,originNodeId,eventId,fingerprint,completedAt,authenticatedAt,model,measures,localKeyId,mapping) VALUES(?,?,?,?,?,NULL,?,?,NULL,'pending')", [snapshot, origin, id, fingerprint, completedAt, "coverage/model", JSON.stringify(measures)])
+  }
+  peerEvent("snap", "peer-node", "peer-edge-before", "2026-10-01T10:14:59.999Z", "fp-key", 1)
+  peerEvent("snap", "peer-node", "peer-edge-in", "2026-10-01T10:20:00.000Z", "fp-key", 7)
+  peerEvent("snap", "peer-node", "peer-full-hour", "2026-10-01T11:15:00.000Z", "fp-key", undefined)
+  peerEvent("snap", "peer-node", "peer-edge-end", "2026-10-01T12:05:00.000Z", "fp-pending", 5)
+  peerEvent("old-snap", "old-peer", "peer-revoked-one", "2026-10-01T11:30:00.000Z", "fp-key", 2)
+  peerEvent("ancient-snap", "ancient-peer", "peer-revoked-two", "2026-10-01T11:40:00.000Z", "fp-key", 3)
+  const link = (peerId: string, linkId: string) => ({ linkId, peerId, workspaceId: "peer-range", peerKey: "key", role: "B" as const, origin: "https://peer.invalid", syncFrom: "2026-10-01T00:00:00.000Z", secret: "secret", status: "revoked" as const, generation: 1, createdAt: "2026-10-01T00:00:00.000Z" })
+  projectSnapshot(db, link("peer-node", "link"), "snap")
+  projectSnapshot(db, link("old-peer", "old-link-1"), "old-snap")
+  projectSnapshot(db, link("ancient-peer", "old-link-2"), "ancient-snap")
+
+  const range = await queryLocalUsageRange("peer-range", "2026-10-01T10:15:00.000Z", "2026-10-01T12:15:00.000Z")
+  expect(range.totals).toMatchObject({ requests: 5, costMicros: 25, successfulCostMicros: 25 })
+  expect([...new Set(range.rows.map(row => row.gatewayModelId))].sort()).toEqual(["coverage/model", "peer:ancient-peer:coverage/model", "peer:old-peer:coverage/model", "peer:peer-node:coverage/model"].sort())
+  expect([...range.financialUnavailableKeys]).toEqual(["key"])
+  expect(range.coverage).toMatchObject({ partial: true, financialUnavailable: true })
+
+  const byKey = await queryLocalUsageRange("peer-range", "2026-10-01T10:15:00.000Z", "2026-10-01T12:15:00.000Z", false, "key")
+  expect(byKey.totals).toMatchObject({ requests: 5, costMicros: 25, successfulCostMicros: 25 })
+  expect(byKey.financialUnavailableKeys.has("key")).toBe(true)
+  expect(byKey.rows.some(row => row.gatewayKeyId === "" || row.gatewayModelId.includes("pending"))).toBe(false)
+
+  const day = await queryLocalUsageRange("peer-range", "2026-10-01T00:00:00.000Z", "2026-10-02T00:00:00.000Z")
+  expect(day.totals).toMatchObject({ requests: 6, costMicros: 26, successfulCostMicros: 26 })
+  expect(day.rows.filter(row => row.gatewayModelId.startsWith("peer:")).every(row => row.granularity === "daily")).toBe(true)
+  expect(day.rows.filter(row => row.gatewayModelId.startsWith("peer:")).reduce((sum, row) => sum + row.requests, 0)).toBe(5)
 })
 
 for (const [zone,from,to,hours] of [

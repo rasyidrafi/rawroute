@@ -195,6 +195,8 @@ export interface UsageEvent {
   providerModelId?: string
   gatewayModelId: string
   protocol: Protocol
+  /** When the gateway authenticated this API key; absent on legacy events. */
+  authenticatedAt?: string
   startedAt: string
   completedAt: string
   status: number

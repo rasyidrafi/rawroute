@@ -43,10 +43,20 @@ import * as ApiAdminProvidersByProvider from "./routes/api/admin/providers/by-pr
 import * as ApiAdminProviders from "./routes/api/admin/providers/index"
 import * as ApiAdminUsage from "./routes/api/admin/usage/index"
 import * as ApiAdminKeyUsage from "./routes/api/admin/usage/keys/by-key/index"
+import * as ApiLinkedServersStatus from "./routes/api/linked-servers/status/index"
+import * as ApiLinkedServersInvite from "./routes/api/linked-servers/invite/index"
+import * as ApiLinkedServersJoin from "./routes/api/linked-servers/join/index"
+import * as ApiLinkedServersUnlink from "./routes/api/linked-servers/unlink/index"
 import * as ApiAdminRequestLogs from "./routes/api/admin/request-logs/index"
 import * as ApiAdminOverview from "./routes/api/admin/overview/index"
 import * as ApiPublicDashboard from "./routes/api/public/dashboard/index"
 import * as ApiPublicKeyUsage from "./routes/api/public/usage/keys/by-key/index"
+import * as ApiLinkPair from "./routes/api/link/pair/index"
+import * as ApiLinkManifest from "./routes/api/link/manifest/index"
+import * as ApiLinkPush from "./routes/api/link/push/index"
+import * as ApiLinkPull from "./routes/api/link/pull/index"
+import * as ApiLinkRevoke from "./routes/api/link/revoke/index"
+import * as ApiPairLanding from "./routes/pair/index"
 import * as BackendApiCodexProxy from "./routes/backend-api/codex/proxy/index"
 import * as ModelInfo from "./routes/model/info/index"
 import * as OpenaiV1Proxy from "./routes/openai/v1/proxy/index"
@@ -102,6 +112,16 @@ export const aiServerRoutes = { id: "ai", routes: [
   apiRoute(ApiAdminProviders, "workspace", "/api/admin/providers"),
   apiRoute(ApiAdminUsage, "workspace", "/api/admin/usage"),
   apiRoute(ApiAdminKeyUsage, "workspace", "/api/admin/usage/keys/:keyId"),
+  apiRoute(ApiLinkedServersStatus, "workspace", "/api/linked-servers/status", { operationalLog: "omit" }),
+  apiRoute(ApiLinkedServersInvite, "workspace", "/api/linked-servers/invite", { operationalLog: "omit" }),
+  apiRoute(ApiLinkedServersJoin, "workspace", "/api/linked-servers/join", { operationalLog: "omit" }),
+  apiRoute(ApiLinkedServersUnlink, "workspace", "/api/linked-servers/unlink", { operationalLog: "omit" }),
+  apiRoute(ApiLinkPair, "public", "/api/link/pair", { operationalLog: "omit" }),
+  apiRoute(ApiLinkManifest, "public", "/api/link/manifest", { operationalLog: "omit" }),
+  apiRoute(ApiLinkPush, "public", "/api/link/push", { operationalLog: "omit" }),
+  apiRoute(ApiLinkPull, "public", "/api/link/pull", { operationalLog: "omit" }),
+  apiRoute(ApiLinkRevoke, "public", "/api/link/revoke", { operationalLog: "omit" }),
+  apiRoute(ApiPairLanding, "public", "/pair", { operationalLog: "omit" }),
   apiRoute(ApiPublicDashboard, "public", "/api/public/dashboard"),
   apiRoute(ApiPublicKeyUsage, "public", "/api/public/usage/keys/:keyId"),
   apiRoute(BackendApiCodexProxy, "gateway", "/backend-api/codex/*"),

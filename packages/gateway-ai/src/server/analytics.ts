@@ -7,6 +7,7 @@ import { groupRequestLogEvents, keyDisplayLabel } from "../contracts/request-log
 import { normalizeRequestLogMetadata } from "./request-log-metadata"
 import { createHash } from "node:crypto"
 import { getSqliteDatabase, type SqliteDatabase } from "@rawroute/platform/server/database"
+import type { Database } from "bun:sqlite"
 
 import { localCacheSetIfAbsent } from "@rawroute/platform/server/local-cache"
 import { listAliases, listApiKeys, listDeletedApiKeyNames, listIndexedApiKeyNames, listModels } from "./store"
@@ -21,7 +22,7 @@ import { addZonedDays, addZonedMonths, formatAppTrendBucket, getAppTimeZone, mon
 import { recordLog } from "./logging"
 import { listSharedModelsForRecipient } from "./model-shares"
 import type { BudgetBeyondLimitsSettings, BudgetBypassSession, BudgetUnlimitedSettings, BudgetWindow, BudgetWindowAnchor, DashboardPayload, DashboardQuery, GatewayKeyBudget, ModelOwnedPricingVersion, UsageEvent } from "../contracts/domain"
-import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
+import { currentWorkspaceId, runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { appendMemoryAudit } from "@rawroute/platform/server/audit"
 
 function auditMemoryBudgetMutation() {
@@ -282,8 +283,7 @@ function invalidateUsageReadCaches() {
   clearWorkspaceEntries(dashboardInflight, workspaceId)
 }
 
-function invalidateBudgetReadCaches(options: { preserveWindowInflight?: boolean } = {}) {
-  const workspaceId = currentWorkspaceId()
+function invalidateBudgetReadCachesForWorkspace(workspaceId: string, options: { preserveWindowInflight?: boolean } = {}) {
   advanceWorkspaceGeneration(budgetConfigGenerations, workspaceId)
   advanceWorkspaceGeneration(usageReadGenerations, workspaceId)
   budgetsCaches.delete(workspaceId)
@@ -304,6 +304,15 @@ function invalidateBudgetReadCaches(options: { preserveWindowInflight?: boolean 
   unlimitedSettingsInflight.delete(workspaceId)
   clearWorkspaceEntries(dashboardCache, workspaceId)
   clearWorkspaceEntries(dashboardInflight, workspaceId)
+}
+
+function invalidateBudgetReadCaches(options: { preserveWindowInflight?: boolean } = {}) {
+  invalidateBudgetReadCachesForWorkspace(currentWorkspaceId(), options)
+}
+
+/** Invalidate all usage and budget reads after a peer snapshot commits. */
+export function invalidateSyncUsage(workspaceId: string) {
+  invalidateBudgetReadCachesForWorkspace(workspaceId)
 }
 
 /** Drop cached key-detail payloads and this workspace's usage lists after a gateway key rename, rotation or deletion. */
@@ -545,6 +554,7 @@ export interface GatewayUsageInput {
   providerModelId?: string
   gatewayModelId: string
   protocol: UsageEvent["protocol"]
+  authenticatedAt?: string
   startedAt: string
   status: number
   durationMs: number
@@ -601,6 +611,7 @@ export async function createGatewayUsageEvent(input: GatewayUsageInput, resolved
     ...(input.providerModelId ? { providerModelId: input.providerModelId } : {}),
     gatewayModelId: input.gatewayModelId,
     protocol: input.protocol,
+    ...(input.authenticatedAt ? { authenticatedAt: input.authenticatedAt } : {}),
     startedAt: input.startedAt,
     completedAt: new Date().toISOString(),
     status: input.status,
@@ -1135,11 +1146,15 @@ async function canonicalUsageRange(from: string, to: string, hourly = false, key
 async function getBudgetUsage(window: BudgetWindow, bypassCache = false): Promise<Map<string, BudgetUsageValue>> {
   const from = await budgetUsageStart(window)
   const cacheId = scopedKey(`${from}:${window.end}`)
+  const readGeneration = workspaceGeneration(usageReadGenerations)
   if (!bypassCache) {
     const cached = budgetUsageCache.get(cacheId)
     if (cached && cached.expiresAt > Date.now()) return cached.value
     const existing = budgetUsageInflight.get(cacheId)
-    if (existing) return existing
+    if (existing) {
+      const value = await existing
+      return readGeneration === workspaceGeneration(usageReadGenerations) ? value : getBudgetUsage(window, bypassCache)
+    }
   }
   const publish = capturePublicationGuard(usageReadGenerations)
   const promise = canonicalUsageRange(from, window.end).then(range => {
@@ -1159,21 +1174,38 @@ async function getBudgetUsage(window: BudgetWindow, bypassCache = false): Promis
     if (budgetUsageInflight.get(cacheId) === promise) budgetUsageInflight.delete(cacheId)
   })
   if (!bypassCache) budgetUsageInflight.set(cacheId, promise)
-  return promise
+  const value = await promise
+  return publish() ? value : getBudgetUsage(window, bypassCache)
 }
 
-async function budgetSpentMicros(budget: GatewayKeyBudget, window: BudgetWindow) {
-  const usage = await getBudgetUsage(window).catch(() => { throw new BudgetUsageUnavailableError() })
+async function budgetSpentMicros(budget: GatewayKeyBudget, window: BudgetWindow, fresh = false) {
+  const usage = await getBudgetUsage(window, fresh).catch(() => { throw new BudgetUsageUnavailableError() })
   if (usage.get("")?.available === false || usage.get(budget.apiKeyId)?.available === false) throw new BudgetUsageUnavailableError()
   return usage.get(budget.apiKeyId)?.spentMicros || 0
 }
 
 export interface BudgetAdmission {
   key: string
+  subjectId?: string
   limitMicros: number
   spentMicros: number
   reservationMicros: number
   ttlSeconds: number
+  workspaceId?: string
+  beyondLimitModelIds?: string[]
+  usageRevision?: number
+  budgetRevision?: number
+}
+
+function beyondLimitModelIds(gatewayModelId: string, payload: Record<string, unknown> | undefined, requestedCombo?: string) {
+  const requestedModel = typeof payload?.model === "string" ? payload.model : ""
+  return [gatewayModelId, requestedModel, requestedCombo].filter((id): id is string => Boolean(id))
+}
+
+function allowsBudgetBeyondLimits(settings: BudgetBeyondLimitsSettings, modelIds: readonly string[]) {
+  if (!settings.enabled) return false
+  const allowed = new Set(settings.modelIds)
+  return modelIds.some(modelId => allowed.has(modelId))
 }
 
 function calibratedPayloadPrediction(
@@ -1337,19 +1369,23 @@ export async function getBudgetRequestState(
   const spentMicros = await budgetSpentMicros(budget, window)
   if (spentMicros >= budget.weeklyLimitMicros) {
     const beyondLimits = await getBudgetBeyondLimitsSettings()
-    const requestedModel = typeof payload?.model === "string" ? payload.model : ""
-    if (beyondLimits.enabled && (beyondLimits.modelIds.includes(gatewayModelId) || (requestedModel && beyondLimits.modelIds.includes(requestedModel)) || (requestedCombo && beyondLimits.modelIds.includes(requestedCombo)))) return { usageContext, pricing, requestBodyBytes, ...estimatedState }
+    if (allowsBudgetBeyondLimits(beyondLimits, beyondLimitModelIds(gatewayModelId, payload, requestedCombo))) return { usageContext, pricing, requestBodyBytes, ...estimatedState }
     throw new BudgetDeniedError("Weekly budget exceeded.", budgetRetryAfter(window))
   }
   return {
     usageContext,
     pricing,
     admission: {
+      subjectId: apiKeyId,
       key: `rawroute:budget:v2:${currentWorkspaceId()}:${budgetIntervalId(apiKeyId, usageStartAt)}:${hash(`${budget.updatedAt || ""}:${window.updatedAt || ""}`).slice(0, 16)}`,
       limitMicros: budget.weeklyLimitMicros,
       spentMicros,
       reservationMicros: estimateReservationMicros(payload, selectedPricing, budget.weeklyLimitMicros, requestBodyBytes, apiKeyId, gatewayModelId, protocol),
       ttlSeconds: budgetRetryAfter(window) + 60,
+      workspaceId: currentWorkspaceId(),
+      beyondLimitModelIds: beyondLimitModelIds(gatewayModelId, payload, requestedCombo),
+      usageRevision: workspaceGeneration(usageReadGenerations),
+      budgetRevision: workspaceGeneration(budgetConfigGenerations),
     },
     requestBodyBytes,
     ...estimatedState,
@@ -1399,13 +1435,34 @@ export async function reserveBudgetAdmission(
   admission: BudgetAdmission | undefined,
   usageContext: BudgetUsageContext | undefined,
 ) {
-  if (!admission || !usageContext || admission.reservationMicros <= 0) return undefined
-  // Keep this estimate only for settling responses that omit usage metadata.
-  // It must never reserve or spend quota before actual usage is recorded.
-  if (admission.spentMicros >= admission.limitMicros) {
+  if (!admission || !usageContext) return undefined
+  const admissionWorkspaceId = admission.workspaceId || currentWorkspaceId()
+  // Shared models are charged to the consumer workspace in the owner's scope,
+  // not to the gateway key the caller authenticated with.
+  const subjectId = admission.subjectId ?? apiKeyId
+  const hasRevision = admission.usageRevision !== undefined && admission.budgetRevision !== undefined
+  const stale = hasRevision && (admission.usageRevision !== workspaceGeneration(usageReadGenerations, admissionWorkspaceId)
+    || admission.budgetRevision !== workspaceGeneration(budgetConfigGenerations, admissionWorkspaceId))
+  if (stale) {
+    await runInWorkspace({ id: admissionWorkspaceId }, async () => {
+      const [budget, window] = await Promise.all([budgetConfig(subjectId), getBudgetWindow()])
+      if (budget?.enabled && !window.bypassLimits) {
+        const spentMicros = await budgetSpentMicros(budget, window, true)
+        if (spentMicros >= budget.weeklyLimitMicros) {
+          const beyondLimits = await getBudgetBeyondLimitsSettings()
+          if (!allowsBudgetBeyondLimits(beyondLimits, admission.beyondLimitModelIds || [])) {
+            throw new BudgetDeniedError("Weekly budget exceeded.", budgetRetryAfter(window))
+          }
+        }
+      }
+    })
+  } else if (admission.spentMicros >= admission.limitMicros) {
     throw new BudgetDeniedError("Weekly budget exceeded.", admission.ttlSeconds)
   }
-  const id = budgetIntervalId(apiKeyId, usageContext.usageStartAt)
+  // Keep this estimate only for settling responses that omit usage metadata.
+  // It must never reserve or spend quota before actual usage is recorded.
+  if (admission.reservationMicros <= 0) return undefined
+  const id = budgetIntervalId(subjectId, usageContext.usageStartAt)
   return { id, amountMicros: admission.reservationMicros, usageStartAt: usageContext.usageStartAt } satisfies BudgetReservation
 }
 
@@ -1943,9 +2000,32 @@ export async function repriceExactUsageEvent(input: { eventId: string; modelId: 
 }
 
 function nextBudgetRevision(window: BudgetWindow) {
-    const previousUpdatedAt = Date.parse(window.updatedAt)
-    const updatedAt = new Date(Math.max(Date.now(), Number.isFinite(previousUpdatedAt) ? previousUpdatedAt + 1 : 0)).toISOString()
-    return { ...window, updatedAt }
+  const previousUpdatedAt = Date.parse(window.updatedAt)
+  const updatedAt = new Date(Math.max(Date.now(), Number.isFinite(previousUpdatedAt) ? previousUpdatedAt + 1 : 0)).toISOString()
+  return { ...window, updatedAt }
+}
+
+/** Bump the persisted budget revision in the caller's snapshot commit. */
+export function bumpSyncRevision(database: Database, workspaceId: string) {
+  const workspaceCollection = `${collectionPrefix(database)}_workspaces/${workspaceId}`
+  const budgetsCollection = `${workspaceCollection}/budgets`
+  const hasBudget = database.query<{ present: number }, [string]>(
+    "SELECT 1 AS present FROM rawroute_documents WHERE collection_path = ? LIMIT 1",
+  ).get(budgetsCollection)
+  if (!hasBudget) return
+
+  const windowCollection = `${workspaceCollection}/budgetWindows`
+  const windowPath = `${windowCollection}/current`
+  const stored = database.query<{ data: string }, [string]>(
+    "SELECT data FROM rawroute_documents WHERE path = ?",
+  ).get(windowPath)
+  const current = stored ? { ...defaultWindow(), ...JSON.parse(stored.data) } as BudgetWindow : defaultWindow()
+  const next = nextBudgetRevision(current)
+  database.query(`
+    INSERT INTO rawroute_documents (path, collection_path, document_id, data, updated_at)
+    VALUES (?, ?, 'current', ?, CURRENT_TIMESTAMP)
+    ON CONFLICT (path) DO UPDATE SET data = excluded.data, updated_at = CURRENT_TIMESTAMP
+  `).run(windowPath, windowCollection, JSON.stringify(next))
 }
 
 export function resetAnalyticsForTests() {

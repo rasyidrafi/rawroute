@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, jest } from "bun:test"
 import { testsInWorkspace } from "../helpers/workspace-test"
 const test = testsInWorkspace("analytics-tests")
 
-import { checkBudget, createGatewayUsageEvent, getBudgetAdmission, getBudgetBeyondLimitsSettings, getBudgetRequestState, getBudgetRows, getBudgetUnlimitedSettings, getBudgetWindow, listBudgetBypassSessions, getDashboardPayload, recordGatewayUsage, recordUsageEvent, reconcileCodexBudgetWindowRollover, resetAnalyticsForTests, reserveBudgetAdmission, setBudgetBeyondLimitsSettings, setBudgetBypassAutoDeactivateAtWindowEnd, setBudgetBypassEnabled, setBudgetUnlimitedSettings, updateBudgetWindow, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
+import { checkBudget, createGatewayUsageEvent, getBudgetAdmission, getBudgetBeyondLimitsSettings, getBudgetRequestState, getBudgetRows, getBudgetUnlimitedSettings, getBudgetWindow, invalidateSyncUsage, listBudgetBypassSessions, listUsageEvents, getDashboardPayload, recordGatewayUsage, recordUsageEvent, reconcileCodexBudgetWindowRollover, resetAnalyticsForTests, reserveBudgetAdmission, setBudgetBeyondLimitsSettings, setBudgetBypassAutoDeactivateAtWindowEnd, setBudgetBypassEnabled, setBudgetUnlimitedSettings, updateBudgetWindow, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
 import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { createApiKey, _resetMemoryBackend, listModels, listProviders, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import type { UsageEvent } from "../../packages/gateway-ai/src/contracts/domain"
@@ -46,6 +46,7 @@ async function configureTestPricing(input: TestPricing) {
 }
 
 beforeEach(() => {
+  process.env.NODE_ENV = "test"
   process.env.STORAGE_BACKEND = "memory"
   _resetMemoryBackend()
   resetAnalyticsForTests()
@@ -70,12 +71,13 @@ describe.serial("usage analytics", () => {
       gatewayKeyId: "metadata-key",
       gatewayModelId: "unconfigured/metadata-model",
       protocol: "openai-chat" as const,
+      authenticatedAt: "2026-10-15T11:59:59.000Z",
       startedAt: "2026-10-15T12:00:00.000Z",
       status: 200,
       durationMs: 1,
     }
     const valid = await createGatewayUsageEvent({ ...base, reasoningEffort: " HIGH ", toolCount: 0 })
-    expect(valid).toMatchObject({ reasoningEffort: "high", toolCount: 0 })
+    expect(valid).toMatchObject({ authenticatedAt: "2026-10-15T11:59:59.000Z", reasoningEffort: "high", toolCount: 0 })
 
     const unsupported = await createGatewayUsageEvent({ ...base, reasoningEffort: "customer-private-value", toolCount: -1 })
     expect(unsupported).not.toHaveProperty("reasoningEffort")
@@ -83,6 +85,20 @@ describe.serial("usage analytics", () => {
 
     const fractionalCount = await createGatewayUsageEvent({ ...base, toolCount: 1.5 })
     expect(fractionalCount).not.toHaveProperty("toolCount")
+  })
+
+  test("persists authentication identity time with local usage events", async () => {
+    const authenticatedAt = "2026-10-15T11:59:59.000Z"
+    await recordGatewayUsage({
+      gatewayKeyId: "authenticated-key",
+      gatewayModelId: "unconfigured/authenticated-model",
+      protocol: "openai-chat",
+      authenticatedAt,
+      startedAt: "2026-10-15T12:00:00.000Z",
+      status: 200,
+      durationMs: 1,
+    })
+    expect((await listUsageEvents())[0]?.authenticatedAt).toBe(authenticatedAt)
   })
 
   test("normalizes cache buckets and calculates integer micros", async () => {
@@ -690,6 +706,67 @@ describe.serial("usage analytics", () => {
     await expect(getBudgetAdmission(key.id, "test/threshold", model.id)).rejects.toThrow("budget")
   })
 
+  test("rechecks actual usage when a sync revision invalidates an in-flight admission", async () => {
+    const owner = await runInWorkspace({ id: "sync-admission-owner" }, async () => {
+      const key = await createApiKey("Synced admission")
+      const model = await configureTestPricing({ modelId: "sync-admission-model", gatewayModelId: "test/sync-admission", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+      await upsertBudget({ apiKeyId: key.id, weeklyLimitMicros: 100, enabled: true })
+
+      const usage = (id: string, input: number) => recordGatewayUsage({
+        id,
+        gatewayKeyId: key.id,
+        providerModelId: model.id,
+        gatewayModelId: model.gatewayModelId,
+        protocol: "openai-chat",
+        startedAt: new Date().toISOString(),
+        status: 200,
+        durationMs: 1,
+        metrics: { input },
+      })
+      await usage("sync-admission-before", 90)
+      const state = await getBudgetRequestState(key.id, model.gatewayModelId, model.id)
+      expect(state.admission?.spentMicros).toBe(90)
+
+      await usage("sync-admission-peer", 10)
+      return { keyId: key.id, state }
+    })
+    invalidateSyncUsage("sync-admission-owner")
+    await expect(reserveBudgetAdmission(owner.keyId, owner.state.admission, owner.state.usageContext)).rejects.toThrow("budget")
+    await expect(reserveBudgetAdmission("different-consumer-key", owner.state.admission, owner.state.usageContext)).rejects.toThrow("budget")
+  })
+
+  test("stale admission rechecks preserve Beyond Limits model and combination exceptions", async () => {
+    const modelKey = await createApiKey("Beyond model admission")
+    const comboKey = await createApiKey("Beyond combo admission")
+    const model = await configureTestPricing({ modelId: "sync-beyond-model", gatewayModelId: "test/sync-beyond-model", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const comboModel = await configureTestPricing({ modelId: "sync-beyond-combo", gatewayModelId: "test/sync-beyond-combo", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    await upsertBudget({ apiKeyId: modelKey.id, weeklyLimitMicros: 100, enabled: true })
+    await upsertBudget({ apiKeyId: comboKey.id, weeklyLimitMicros: 100, enabled: true })
+    const usage = (keyId: string, providerModelId: string, gatewayModelId: string, id: string, input: number) => recordGatewayUsage({
+      id,
+      gatewayKeyId: keyId,
+      providerModelId,
+      gatewayModelId,
+      protocol: "openai-chat",
+      startedAt: new Date().toISOString(),
+      status: 200,
+      durationMs: 1,
+      metrics: { input },
+    })
+    await usage(modelKey.id, model.id, model.gatewayModelId, "sync-beyond-model-before", 90)
+    await usage(comboKey.id, comboModel.id, comboModel.gatewayModelId, "sync-beyond-combo-before", 90)
+    const modelState = await getBudgetRequestState(modelKey.id, model.gatewayModelId, model.id)
+    const comboState = await getBudgetRequestState(comboKey.id, comboModel.gatewayModelId, comboModel.id, { model: comboModel.gatewayModelId }, 64, "openai-chat", "trusted-combo")
+    await setBudgetBeyondLimitsSettings({ enabled: true, modelIds: [model.gatewayModelId, "trusted-combo"] })
+
+    await usage(modelKey.id, model.id, model.gatewayModelId, "sync-beyond-model-peer", 10)
+    await usage(comboKey.id, comboModel.id, comboModel.gatewayModelId, "sync-beyond-combo-peer", 10)
+    invalidateSyncUsage("analytics-tests")
+
+    await expect(reserveBudgetAdmission(modelKey.id, modelState.admission, modelState.usageContext)).resolves.toBeDefined()
+    await expect(reserveBudgetAdmission(comboKey.id, comboState.admission, comboState.usageContext)).resolves.toBeDefined()
+  })
+
   test("uses canonical usage even when no request-time budget context was captured", async () => {
     const key = await createApiKey("Ledger admission")
     const model = await configureTestPricing({ modelId: "ledger-model", gatewayModelId: "ledger/model", upstreamModel: "ledger", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
@@ -914,6 +991,43 @@ describe.serial("usage analytics", () => {
     expect(second.estimatedCostSource).toBe("empirical")
     expect(second.predictionSampleCount).toBe(3)
     expect(second.admission?.reservationMicros).toBeGreaterThan(0)
+  })
+
+  test("sync usage invalidation leaves request prediction samples local", async () => {
+    const key = await createApiKey("Local prediction samples")
+    const model = await configureTestPricing({ modelId: "local-prediction-model", gatewayModelId: "test/local-prediction", upstreamModel: "upstream", inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 })
+    const state = await getBudgetRequestState(key.id, model.gatewayModelId, model.id, { model: model.gatewayModelId }, 64)
+    for (const [index, costMicros] of [2_058, 2_060, 2_062].entries()) {
+      await recordUsageEvent({
+        id: `local-prediction-${index}`,
+        gatewayKeyId: key.id,
+        providerModelId: model.id,
+        pricingModelId: model.id,
+        pricingVersionId: state.pricing!.id,
+        gatewayModelId: model.gatewayModelId,
+        protocol: "openai-chat",
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        status: 200,
+        durationMs: 1,
+        inputTokens: 10,
+        outputTokens: 2_048,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        totalTokens: 2_058,
+        costMicros,
+        pricingConfidence: "exact",
+        usageAvailable: true,
+        usageCompleteness: "complete",
+      }, null)
+    }
+
+    const localPrediction = await getBudgetRequestState(key.id, model.gatewayModelId, model.id, { model: model.gatewayModelId }, 64)
+    expect(localPrediction.estimatedCostSource).toBe("empirical")
+    invalidateSyncUsage("analytics-tests")
+    const afterSyncInvalidation = await getBudgetRequestState(key.id, model.gatewayModelId, model.id, { model: model.gatewayModelId }, 64)
+    expect(afterSyncInvalidation.estimatedCostSource).toBe("empirical")
+    expect(afterSyncInvalidation.estimatedCostMicros).toBe(localPrediction.estimatedCostMicros)
   })
 
   test("monetary prediction requires the same workspace, model and price version", async () => {

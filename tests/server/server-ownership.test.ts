@@ -9,7 +9,7 @@ import { validateServerRoutes } from "../../packages/platform/src/contracts/http
 
 test("production uses all static owner contributions, with only composite health owned by console", () => {
   expect(serverRouteContributions.slice(0, 5)).toEqual([platformServerRoutes, aiServerRoutes, toolsServerRoutes, storageServerRoutes, observabilityServerRoutes])
-  expect(serverRouteContributions.map(item => [item.id, item.routes.length])).toEqual([["platform", 10], ["ai", 55], ["tools", 3], ["storage", 3], ["observability", 3], ["console", 2]])
+  expect(serverRouteContributions.map(item => [item.id, item.routes.length])).toEqual([["platform", 10], ["ai", 65], ["tools", 3], ["storage", 3], ["observability", 3], ["console", 2]])
   expect(() => validateServerRoutes(serverRouteContributions)).not.toThrow()
   expect(Object.keys(apiRoutes).sort()).toEqual(serverRouteContributions.flatMap(item => item.routes.map(route => route.path)).sort())
   expect(serverRouteContributions[5]!.routes.map(route => route.path).sort()).toEqual(["/api/health", "/api/live"])
@@ -27,6 +27,19 @@ test("AI gateway routes preserve their owner and access scopes; Tools remains gl
   expect(ai.get("/api/admin/realtime/:callId")).toBe("workspace")
   expect(ai.get("/api/admin/model-editor")).toBe("workspace")
   expect(ai.get("/api/admin/model-pricing/jobs")).toBe("workspace")
+  for (const path of ["/api/linked-servers/status", "/api/linked-servers/invite", "/api/linked-servers/join", "/api/linked-servers/unlink"]) {
+    expect(ai.get(path)).toBe("workspace")
+    expect(aiServerRoutes.routes.find(route => route.path === path)?.options?.operationalLog).toBe("omit")
+  }
+  for (const path of ["/api/link/pair", "/api/link/manifest", "/api/link/push", "/api/link/pull", "/api/link/revoke"]) {
+    expect(ai.get(path)).toBe("public")
+    expect(aiServerRoutes.routes.find(route => route.path === path)?.options?.operationalLog).toBe("omit")
+    expect(Object.keys(aiServerRoutes.routes.find(route => route.path === path)!.handlers)).toEqual(["POST"])
+  }
+  const pairLanding = aiServerRoutes.routes.find(route => route.path === "/pair")
+  expect(pairLanding?.access).toBe("public")
+  expect(pairLanding?.options?.operationalLog).toBe("omit")
+  expect(Object.keys(pairLanding!.handlers)).toEqual(["GET"])
   expect(toolsServerRoutes.routes.map(route => [route.path, route.access])).toEqual([
     ["/api/admin/tool-gateway/status", "session"], ["/executor/api/*", "gateway"], ["/executor/api", "gateway"],
   ])

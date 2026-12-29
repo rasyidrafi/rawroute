@@ -16,6 +16,7 @@ import { LoadingCard, LoadingTable } from "@rawroute/ui/loading-layout"
 import { DashboardPage } from "@rawroute/ui/page-layout"
 import { UsageLimitsContent } from "./components/usage-limits-content"
 import { UsageSkeleton } from "./components/usage-skeleton"
+import { LinkedServersSkeleton } from "./components/linked-servers-view"
 import { KeyUsageSkeleton } from "./components/key-usage-skeleton"
 import { CallingGuideSkeleton, CallingSkeleton } from "./calling-skeleton"
 import { codexBaseUrl } from "../contracts/codex"
@@ -36,6 +37,7 @@ export function AiContentSkeleton({ variant }: { variant: DashboardSkeletonVaria
 function StandardDashboardSkeleton({ variant }: { variant: Exclude<DashboardSkeletonVariant, "overview" | "images" | "images-guide" | "integrations" | "integration-opencode" | "integration-codex"> }) {
   if (variant === "request-logs") return <RequestLogsView />
   if (variant === "usage-limits") return <UsageLimitsContent />
+  if (variant === "linked-servers") return <LinkedServersSkeleton />
   if (variant === "usage") return <UsageSkeleton />
   if (variant === "key-usage") return <KeyUsageSkeleton />
   const content = {

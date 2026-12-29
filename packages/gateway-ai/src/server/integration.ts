@@ -16,10 +16,12 @@ import { scheduleRepricingJobs } from "./model-pricing"
 import { scheduleWorkspaceTask } from "@rawroute/platform/server/background-tasks"
 import { bridgeCatalogIds, IncompleteBridgeCatalog } from "./models-dev"
 import { applyProviderCatalog } from "./catalog-sync"
+import { startSyncWorker } from "./sync/scheduler"
 
 const bridgeEnabled = Boolean(process.env.RAWROUTE_BRIDGE_SOCKET || process.env.RAWROUTE_BRIDGE_URL)
 const syncInterval = 6 * 60 * 60 * 1000
 let catalogTimer: ReturnType<typeof setInterval> | undefined
+let stopSyncWorker: (() => Promise<void>) | undefined
 function scheduleCatalogSync() {
   return scheduleWorkspaceTask("catalog-sync", async () => {
     const providers = await listProviders()
@@ -46,11 +48,22 @@ async function startAiServer() {
       for (const workspace of workspaces) if (workspace.status === "active") runInWorkspace(workspace, scheduleCatalogSync)
     }).catch(() => { /* Retry on the next scheduled check. */ })
   }, bridgeEnabled ? 60_000 : 15 * 60 * 1000)
+  await stopSyncWorker?.()
+  // A deployment candidate must not publish remotely before it is committed.
+  if (process.env.RAWROUTE_SYNC_STAGED !== "1") stopSyncWorker = startSyncWorker()
   startCodexResetAutomation()
+}
+
+async function drainAiServer() {
+  await stopSyncWorker?.()
+  stopSyncWorker = undefined
+  await drainGatewayExecutions()
 }
 
 async function stopAiServer() {
   clearInterval(catalogTimer)
+  await stopSyncWorker?.()
+  stopSyncWorker = undefined
   await stopCodexResetAutomation()
   await drainGatewayExecutions()
 }
@@ -58,7 +71,7 @@ async function stopAiServer() {
 /** Explicit integration surface: no mutable repository or transport secrets escape. */
 export const aiServer = {
   realtime: realtimeRelay(),
-  drain: drainGatewayExecutions,
+  drain: drainAiServer,
   documentIntegration: aiDocumentIntegration,
   initializePersistence: initializeAiPersistence,
   identity: { initialize: initializeGatewayIdentity, changed: identitySigningChanged },

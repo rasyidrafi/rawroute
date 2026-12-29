@@ -12,6 +12,9 @@ export interface UsageRangeResult {
 }
 type Segment = { from: string; to: string; granularity: "daily" | "hourly" | "raw" }
 type Selected = { row: UsageBucket; segment: Segment }
+type PeerSource = { selected: Selected[]; rawRows: number; bucketRows: number }
+type PeerEventRow = { originNodeId: string; eventId: string; completedAt: string; model: string; measures: string; localKeyId: string | null; mapping: "pending" | "mapped" | "conflict" }
+type PeerBucketRow = { originNodeId: string; localKeyId: string | null; model: string; hour: string; bucket: string }
 
 /** A disjoint calendar partition. Only the two incomplete physical hours need raw data. */
 export function usageRangeSegments(from: string, to: string, hourly = false): Segment[] {
@@ -144,7 +147,7 @@ function excludeUnknownTokens(result: UsageRangeResult, from: string, to: string
   return result
 }
 
-export function readSqliteUsageRange(db: Database, workspaceId: string, collection: string, from: string, to: string, hourly = false, keyId?: string): UsageRangeResult {
+function readSqliteUsageRangeInSnapshot(db: Database, workspaceId: string, collection: string, from: string, to: string, hourly = false, keyId?: string): UsageRangeResult {
   const selected: Selected[] = []
   let rawRows = 0
   let bucketRows = 0
@@ -171,6 +174,10 @@ export function readSqliteUsageRange(db: Database, workspaceId: string, collecti
     }
     for (const row of rows) selected.push({ row, segment })
   }
+  const peer = readPeerUsageRange(db, workspaceId, from, to, hourly, keyId)
+  selected.push(...peer.selected)
+  rawRows += peer.rawRows
+  bucketRows += peer.bucketRows
   const histories = db.query<UsageBucket, string[]>(`SELECT workspaceId, granularity, bucketStart, bucketEnd, gatewayKeyId, gatewayModelId, 'historical' AS provenance,
     ${usageMeasures.map(key => `json_extract(measuresJson,'$.${key}') AS ${key}`).join(",")}, json_extract(measuresJson,'$.latestEventAt') AS latestEventAt, json_extract(measuresJson,'$.latestSuccessAt') AS latestSuccessAt
     FROM usage_projection_history WHERE workspaceId = ? AND disposition = 'included' AND bucketStart >= ? AND bucketEnd <= ? ${keyId ? "AND gatewayKeyId = ?" : ""}`).all(workspaceId, from, to, ...(keyId ? [keyId] : []))
@@ -180,9 +187,144 @@ export function readSqliteUsageRange(db: Database, workspaceId: string, collecti
     FROM usage_projection_history WHERE workspaceId = ? AND disposition <> 'duplicate' AND (bucketStart IS NULL OR bucketStart < ?) AND (bucketEnd IS NULL OR bucketEnd > ?) ${keyId ? "AND (gatewayKeyId = '' OR gatewayKeyId = ?)" : ""}`).all(from, to, from, to, workspaceId, to, from, ...(keyId ? [keyId] : []))
   const result = finish(selected, histories, new Set(omitted.filter(row => row.unavailable).map(row => row.gatewayKeyId)), omitted.filter(row => row.omitted).map(row => ({ from: row.bucketStart, to: row.bucketEnd })), { bucketRows, rawRows, historyRows: histories.length })
   if (!keyId) return result
-  return excludeUnknownTokens(result, from, to, (row, start, end) => db.query<CoveredTokens, string[]>(`SELECT COALESCE(SUM(json_extract(data,'$.totalTokens')),0) AS totalTokens, COUNT(*) AS tokenCoveredRequests
-    FROM usage_projection_raw_events WHERE collection_path = ? AND json_extract(data,'$.completedAt') >= ? AND json_extract(data,'$.completedAt') < ?
-    AND json_extract(data,'$.gatewayKeyId') = ? AND COALESCE(json_extract(data,'$.gatewayModelId'),'') = ? AND ${tokensKnown}`).get(collection, start, end, keyId, row.gatewayModelId)!)
+  return excludeUnknownTokens(result, from, to, (row, start, end) => {
+    const namespace = row.gatewayModelId.startsWith("peer:") ? row.gatewayModelId.slice("peer:".length) : ""
+    const separator = namespace.indexOf(":")
+    if (separator > 0) {
+      const originNodeId = namespace.slice(0, separator)
+      const remoteModel = namespace.slice(separator + 1)
+      return db.query<CoveredTokens, string[]>(`SELECT COALESCE(SUM(json_extract(e.measures,'$.totalTokens')),0) AS totalTokens, COUNT(*) AS tokenCoveredRequests
+        FROM sync_peer_events e JOIN sync_days d ON d.workspaceId = ? AND d.originNodeId = e.originNodeId AND d.snapshot = e.snapshot
+        WHERE e.originNodeId = ? AND e.completedAt >= ? AND e.completedAt < ? AND e.localKeyId = ? AND e.mapping = 'mapped'
+          AND e.model = ? AND json_extract(e.measures,'$.tokenCoveredRequests') = 1`).get(workspaceId, originNodeId, start, end, keyId, remoteModel)!
+    }
+    return db.query<CoveredTokens, string[]>(`SELECT COALESCE(SUM(json_extract(data,'$.totalTokens')),0) AS totalTokens, COUNT(*) AS tokenCoveredRequests
+      FROM usage_projection_raw_events WHERE collection_path = ? AND json_extract(data,'$.completedAt') >= ? AND json_extract(data,'$.completedAt') < ?
+      AND json_extract(data,'$.gatewayKeyId') = ? AND COALESCE(json_extract(data,'$.gatewayModelId'),'') = ? AND ${tokensKnown}`).get(collection, start, end, keyId, row.gatewayModelId)!
+  })
+}
+
+function peerUsageModel(originNodeId: string, model: string) { return `peer:${originNodeId}:${model}` }
+
+function peerTablesReady(db: Database) {
+  const names = ["sync_days", "sync_peer_events", "sync_peer_buckets"]
+  return names.every(name => Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)))
+}
+
+function peerMeasures(value: string): Pick<UsageBucket, typeof usageMeasures[number] | "latestEventAt" | "latestSuccessAt"> {
+  let parsed: unknown
+  try { parsed = JSON.parse(value) } catch { throw new Error("SYNC_PROJECTION_INVALID") }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("SYNC_PROJECTION_INVALID")
+  const record = parsed as Record<string, unknown>
+  const measures = emptyUsageMeasures()
+  for (const name of usageMeasures) {
+    const measure = record[name]
+    if (name === "durationSumMs" ? typeof measure !== "number" || !Number.isFinite(measure) || measure < 0 : !validUsageInteger(measure)) throw new Error("SYNC_PROJECTION_INVALID")
+    measures[name] = measure as number
+  }
+  if (measures.successfulCostMicros > measures.costMicros || measures.requests < 1) throw new Error("SYNC_PROJECTION_INVALID")
+  for (const name of usageMeasures) if ((name.endsWith("CoveredRequests") || ["pricedRequests", "unpricedRequests", "failedRequests", "durationCount"].includes(name)) && measures[name] > measures.requests) throw new Error("SYNC_PROJECTION_INVALID")
+  const latestEventAt = record.latestEventAt
+  const latestSuccessAt = record.latestSuccessAt
+  if (latestEventAt !== undefined && latestEventAt !== null && (typeof latestEventAt !== "string" || !Number.isFinite(Date.parse(latestEventAt)))) throw new Error("SYNC_PROJECTION_INVALID")
+  if (latestSuccessAt !== undefined && latestSuccessAt !== null && (typeof latestSuccessAt !== "string" || !Number.isFinite(Date.parse(latestSuccessAt)))) throw new Error("SYNC_PROJECTION_INVALID")
+  return { ...measures, latestEventAt: typeof latestEventAt === "string" ? latestEventAt : null, latestSuccessAt: typeof latestSuccessAt === "string" ? latestSuccessAt : null }
+}
+
+function peerBucket(workspaceId: string, originNodeId: string, model: string, localKeyId: string, at: string, granularity: "hourly" | "daily", value: string) {
+  const interval = usageCalendarBucket(at, granularity)
+  return {
+    workspaceId, granularity, ...interval, gatewayKeyId: localKeyId, gatewayModelId: peerUsageModel(originNodeId, model), provenance: "runtime" as const,
+    ...peerMeasures(value),
+  }
+}
+
+function dailyBoundaryHours(from: string, to: string) {
+  const intervals = new Map<string, ReturnType<typeof usageCalendarBucket>>()
+  const addBoundary = (boundary: string) => {
+    const before = usageCalendarBucket(new Date(Date.parse(boundary) - 1).toISOString(), "hourly")
+    const after = usageCalendarBucket(boundary, "hourly")
+    for (const interval of [before, after]) if (interval.bucketStart < boundary && interval.bucketEnd > boundary) intervals.set(interval.bucketStart, interval)
+  }
+  addBoundary(from)
+  addBoundary(to)
+  let cursor = from
+  while (cursor < to) {
+    const boundary = usageCalendarBucket(cursor, "daily").bucketEnd
+    if (boundary >= to) break
+    addBoundary(boundary)
+    cursor = boundary
+  }
+  return [...intervals.values()]
+}
+
+function readPeerUsageRange(db: Database, workspaceId: string, from: string, to: string, hourly: boolean, keyId?: string): PeerSource {
+  const selected: Selected[] = []
+  let rawRows = 0
+  let bucketRows = 0
+  if (!peerTablesReady(db) || from >= to) return { selected, rawRows, bucketRows }
+  const eventRows = (start: string, end: string) => db.query<PeerEventRow, string[]>(`SELECT e.originNodeId, e.eventId, e.completedAt, e.model, e.measures, e.localKeyId, e.mapping
+    FROM sync_peer_events e JOIN sync_days d ON d.workspaceId = ? AND d.originNodeId = e.originNodeId AND d.snapshot = e.snapshot
+    WHERE e.completedAt >= ? AND e.completedAt < ? AND e.mapping = 'mapped' AND e.localKeyId IS NOT NULL AND e.localKeyId <> '' ${keyId ? "AND e.localKeyId = ?" : ""}
+    ORDER BY e.originNodeId COLLATE BINARY, e.completedAt, e.eventId COLLATE BINARY`).all(workspaceId, start, end, ...(keyId ? [keyId] : []))
+  const bucketRowsFor = (start: string, end: string) => db.query<PeerBucketRow, string[]>(`SELECT d.originNodeId, b.localKeyId, b.model, b.hour, b.bucket
+    FROM sync_peer_buckets b JOIN sync_days d ON d.workspaceId = ? AND d.snapshot = b.snapshot
+    WHERE b.hour >= ? AND b.hour < ? AND b.localKeyId <> '' ${keyId ? "AND b.localKeyId = ?" : ""}
+    ORDER BY d.originNodeId COLLATE BINARY, b.hour, b.localKeyId COLLATE BINARY, b.model COLLATE BINARY`).all(workspaceId, start, end, ...(keyId ? [keyId] : []))
+  const appendEvents = (start: string, end: string, granularity: "hourly" | "daily", crossingOnly = false) => {
+    if (start >= end) return
+    for (const event of eventRows(start, end)) {
+      const interval = usageCalendarBucket(event.completedAt, "hourly")
+      if (crossingOnly) {
+        const day = usageCalendarBucket(event.completedAt, "daily")
+        if (interval.bucketStart >= day.bucketStart && interval.bucketEnd <= day.bucketEnd) continue
+      }
+      const measures = peerMeasures(event.measures)
+      const successful = measures.statusCoveredRequests === 1 && measures.failedRequests === 0
+      const value = JSON.stringify({ ...measures, latestEventAt: event.completedAt, latestSuccessAt: successful ? event.completedAt : null })
+      selected.push({ row: peerBucket(workspaceId, event.originNodeId, event.model, event.localKeyId || "", event.completedAt, granularity, value), segment: { from: start, to: end, granularity: granularity === "hourly" ? "raw" : "daily" } })
+      rawRows++
+    }
+  }
+  for (const segment of usageRangeSegments(from, to, hourly)) {
+    if (segment.granularity === "raw") {
+      appendEvents(segment.from, segment.to, "hourly")
+      continue
+    }
+    if (segment.granularity === "hourly") {
+      for (const row of bucketRowsFor(segment.from, segment.to)) {
+        const interval = usageCalendarBucket(row.hour, "hourly")
+        if (interval.bucketStart !== row.hour || interval.bucketStart < segment.from || interval.bucketEnd > segment.to) continue
+        selected.push({ row: peerBucket(workspaceId, row.originNodeId, row.model, row.localKeyId || "", row.hour, "hourly", row.bucket), segment })
+        bucketRows++
+      }
+      continue
+    }
+    for (const row of bucketRowsFor(segment.from, segment.to)) {
+      const interval = usageCalendarBucket(row.hour, "hourly")
+      const day = usageCalendarBucket(row.hour, "daily")
+      if (interval.bucketStart !== row.hour || interval.bucketStart < segment.from || interval.bucketEnd > segment.to || day.bucketStart < segment.from || day.bucketEnd > segment.to || interval.bucketEnd > day.bucketEnd) continue
+      selected.push({ row: peerBucket(workspaceId, row.originNodeId, row.model, row.localKeyId || "", row.hour, "daily", row.bucket), segment })
+      bucketRows++
+    }
+    for (const interval of dailyBoundaryHours(segment.from, segment.to)) {
+      const start = interval.bucketStart > segment.from ? interval.bucketStart : segment.from
+      const end = interval.bucketEnd < segment.to ? interval.bucketEnd : segment.to
+      appendEvents(start, end, "daily", true)
+    }
+  }
+  const grouped = new Map<string, Selected>()
+  for (const item of selected) {
+    const key = JSON.stringify([item.segment.granularity, item.segment.from, item.segment.to, usageBucketKey(item.row)])
+    const previous = grouped.get(key)
+    grouped.set(key, previous ? { ...previous, row: addUsageBucket(previous.row, item.row) } : item)
+  }
+  return { selected: [...grouped.values()], rawRows, bucketRows }
+}
+
+/** Local and peer reads share the caller's SQLite transaction snapshot. */
+export function readSqliteUsageRange(db: Database, workspaceId: string, collection: string, from: string, to: string, hourly = false, keyId?: string): UsageRangeResult {
+  return readSqliteUsageRangeInSnapshot(db, workspaceId, collection, from, to, hourly, keyId)
 }
 
 export function readMemoryUsageRange(workspaceId: string, buckets: ReadonlyMap<string, UsageBucket>, events: ReadonlyMap<string, UsageEvent>, eventsByHour: ReadonlyMap<string, ReadonlySet<string>>, from: string, to: string, hourly = false, keyId?: string): UsageRangeResult {
