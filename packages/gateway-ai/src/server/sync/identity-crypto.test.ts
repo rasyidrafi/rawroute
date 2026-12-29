@@ -55,7 +55,9 @@ test("sealed secrets authenticate ciphertext and reject tampering", () => {
   const sealed = sealSecret("local-signing-secret")
   expect(openSecret(sealed)).toBe("local-signing-secret")
   expect(openSecret(sealSecret(""))).toBe("")
-  expect(() => openSecret(`${sealed.slice(0, -1)}x`)).toThrow("SYNC_SECRET_OPEN_FAILED")
+  const start = sealed.lastIndexOf(".") + 1
+  const changed = sealed[start] === "A" ? "B" : "A"
+  expect(() => openSecret(sealed.slice(0, start) + changed + sealed.slice(start + 1))).toThrow("SYNC_SECRET_OPEN_FAILED")
 })
 
 test("RFC 9421 request signatures bind method, path, digest and link without signing the proxy authority", () => {

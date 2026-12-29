@@ -239,25 +239,6 @@ function peerBucket(workspaceId: string, originNodeId: string, model: string, lo
   }
 }
 
-function dailyBoundaryHours(from: string, to: string) {
-  const intervals = new Map<string, ReturnType<typeof usageCalendarBucket>>()
-  const addBoundary = (boundary: string) => {
-    const before = usageCalendarBucket(new Date(Date.parse(boundary) - 1).toISOString(), "hourly")
-    const after = usageCalendarBucket(boundary, "hourly")
-    for (const interval of [before, after]) if (interval.bucketStart < boundary && interval.bucketEnd > boundary) intervals.set(interval.bucketStart, interval)
-  }
-  addBoundary(from)
-  addBoundary(to)
-  let cursor = from
-  while (cursor < to) {
-    const boundary = usageCalendarBucket(cursor, "daily").bucketEnd
-    if (boundary >= to) break
-    addBoundary(boundary)
-    cursor = boundary
-  }
-  return [...intervals.values()]
-}
-
 function readPeerUsageRange(db: Database, workspaceId: string, from: string, to: string, hourly: boolean, keyId?: string): PeerSource {
   const selected: Selected[] = []
   let rawRows = 0
@@ -300,14 +281,19 @@ function readPeerUsageRange(db: Database, workspaceId: string, from: string, to:
       }
       continue
     }
-    for (const row of bucketRowsFor(segment.from, segment.to)) {
+    // Only populated hours can straddle a day. Include the partial first
+    // hour without iterating every calendar day in an all-time query.
+    const first = usageCalendarBucket(segment.from, "hourly")
+    const crossing = new Map<string, typeof first>()
+    for (const row of bucketRowsFor(first.bucketStart, segment.to)) {
       const interval = usageCalendarBucket(row.hour, "hourly")
       const day = usageCalendarBucket(row.hour, "daily")
+      if (interval.bucketEnd > day.bucketEnd) crossing.set(interval.bucketStart, interval)
       if (interval.bucketStart !== row.hour || interval.bucketStart < segment.from || interval.bucketEnd > segment.to || day.bucketStart < segment.from || day.bucketEnd > segment.to || interval.bucketEnd > day.bucketEnd) continue
       selected.push({ row: peerBucket(workspaceId, row.originNodeId, row.model, row.localKeyId || "", row.hour, "daily", row.bucket), segment })
       bucketRows++
     }
-    for (const interval of dailyBoundaryHours(segment.from, segment.to)) {
+    for (const interval of crossing.values()) {
       const start = interval.bucketStart > segment.from ? interval.bucketStart : segment.from
       const end = interval.bucketEnd < segment.to ? interval.bucketEnd : segment.to
       appendEvents(start, end, "daily", true)
