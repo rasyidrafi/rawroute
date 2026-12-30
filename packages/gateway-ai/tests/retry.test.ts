@@ -74,31 +74,107 @@ test("a 12s hint is not shortened to fit the 5s wait budget", async () => {
   expect(waits).toEqual([2_000])
 })
 
-test("an excessive HTTP date uses the same 30s deadline for the caller and the target", async () => {
-  const { retry, waits, advance } = clock(80_000)
+test("an excessive HTTP date uses the same 30s deadline for the caller and the probe", async () => {
+  const { retry, waits } = clock(80_000)
   const key = retry.key("owner", "provider", "model", "credential")
   const headers = new Headers({ "retry-after": new Date(3_600_000).toUTCString() })
   retry.dispatched(key)
-  expect(retry.failed(key, 503, headers)).toBe(false)
+  expect(retry.failed(key, 503, headers)).toBe(true)
   expect(headers.get("retry-after")).toBe("30")
-  expect(retry.preferredProbe([key])).toBeUndefined()
-  expect(await retry.nextRound(signal())).toBe(false)
-  expect(waits).toEqual([])
-  advance(29_000)
-  expect(await retry.nextRound(signal())).toBe(true)
-  expect(waits).toEqual([1_000])
+  expect(retry.preferredProbe([key])).toBe(key)
+  expect(await retry.waitForProbe(key, signal())).toBe(true)
+  expect(waits).toEqual([30_000])
   expect(retry.canDispatch(key)).toBe(true)
 })
 
-test("large prompts prefer a hinted target over an independent alternative only when affordable", async () => {
-  for (const [tokens, hint, prefers] of [[79_999, "2", false], [80_000, "2", true], [80_000, "6", false]] as const) {
+test("large prompts prefer a hinted target over an independent alternative only when affordable", () => {
+  for (const [tokens, hint, probe, effective] of [
+    [79_999, "2", false, "2"],
+    [80_000, "2", true, "2"],
+    [80_000, "6", true, "6"],
+    [80_000, "10", true, "10"],
+    [80_000, "40", true, "30"],
+  ] as const) {
     const { retry } = clock(tokens)
     const a = retry.key("owner", "provider-a", "model", "credential-a")
     const b = retry.key("owner", "provider-b", "model", "credential-b")
-    rejectTarget(retry, a, hint)
-    expect(retry.preferredProbe([a, b])).toBe(prefers ? a : undefined)
+    const headers = new Headers({ "retry-after": hint })
+    retry.dispatched(a)
+    expect(retry.failed(a, 429, headers, "rate-limit")).toBe(true)
+    expect(headers.get("retry-after")).toBe(effective)
+    expect(retry.preferredProbe([a, b])).toBe(probe ? a : undefined)
     expect(retry.canDispatch(b)).toBe(true)
   }
+})
+
+test("a 10s probe wait does not consume the ordinary 5s budget", async () => {
+  const { retry, waits } = clock(80_000)
+  const a = retry.key("owner", "provider-a", "model", "credential-a")
+  const b = retry.key("owner", "provider-b", "model", "credential-b")
+  expect(rejectTarget(retry, a, "10")).toBe(true)
+  expect(retry.preferredProbe([a, b])).toBe(a)
+  expect(await retry.waitForProbe(a, signal(), [a, b])).toBe(true)
+  expect(waits).toEqual([10_000])
+  expect(retry.round).toBe(1)
+  expect(retry.canDispatch(a)).toBe(true)
+  retry.block(a)
+  retry.scheduleAdmission("rpm_limit", 5_000, [b])
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(waits).toEqual([10_000, 5_000])
+})
+
+test("probe waits use the post-defer effective hint cap", async () => {
+  for (const hint of ["40", "3600"] as const) {
+    const { retry, waits } = clock(80_000)
+    const key = retry.key("owner", "provider", "model", "credential")
+    expect(rejectTarget(retry, key, hint)).toBe(true)
+    expect(await retry.waitForProbe(key, signal())).toBe(true)
+    expect(waits).toEqual([30_000])
+  }
+})
+
+test("probe pool overshoot rejects the probe wait", async () => {
+  const { retry, waits } = clock(80_000, 0, 25_000)
+  const key = retry.key("owner", "provider", "model", "credential")
+  expect(rejectTarget(retry, key, "10")).toBe(true)
+  expect(await retry.waitForProbe(key, signal())).toBe(false)
+  expect(waits).toEqual([10_000])
+  expect(retry.round).toBe(0)
+  expect(retry.canDispatch(key)).toBe(false)
+  expect(retry.preferredProbe([key])).toBeUndefined()
+  expect(await retry.waitForProbe(key, signal())).toBe(false)
+  expect(waits).toEqual([10_000])
+})
+
+test("a reserved fallback prevents probing the last same-provider credential", () => {
+  const { retry } = clock(80_000)
+  const endpoint = { endpoint: "https://a.example.test/v1" }
+  const first = retry.key("owner", "provider-a", "model", "credential-a", endpoint)
+  const second = retry.key("owner", "provider-a", "model", "credential-b", endpoint)
+  const independent = retry.key("owner", "provider-b", "model", "credential-c")
+  retry.reserveFallback = true
+  retry.dispatched(first)
+  expect(retry.failed(first, 429, new Headers({ "retry-after": "10" }), "rate-limit")).toBe(true)
+  retry.dispatched(second)
+  const headers = new Headers({ "retry-after": "10" })
+  expect(retry.failed(second, 429, headers, "rate-limit")).toBe(false)
+  expect(headers.get("retry-after")).toBe("10")
+  expect(retry.preferredProbe([first, second, independent])).toBeUndefined()
+  expect(retry.canDispatch(independent)).toBe(true)
+})
+
+test("a failed probe retry stops probing and leaves fallback available", async () => {
+  const { retry, waits } = clock(80_000)
+  const a = retry.key("owner", "provider-a", "model", "credential-a")
+  const b = retry.key("owner", "provider-b", "model", "credential-b")
+  expect(rejectTarget(retry, a, "10")).toBe(true)
+  expect(await retry.waitForProbe(a, signal(), [a, b])).toBe(true)
+  retry.dispatched(a)
+  const headers = new Headers({ "retry-after": "10" })
+  expect(retry.failed(a, 429, headers, "rate-limit")).toBe(false)
+  expect(retry.preferredProbe([a, b])).toBeUndefined()
+  expect(retry.canDispatch(b)).toBe(true)
+  expect(waits).toEqual([10_000])
 })
 
 test("backoff doubles across different targets", async () => {

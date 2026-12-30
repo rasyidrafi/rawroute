@@ -6,6 +6,7 @@ export { classifyUpstreamFailure, type UpstreamFailureClass } from "./retry-fail
 const MAX_DISPATCHES = 3
 const MAX_PER_TARGET = 2
 const WAIT_BUDGET_MS = 5_000
+const PROBE_WAIT_BUDGET_MS = 30_000
 const RETRY_WINDOW_MS = 300_000
 const CONCURRENCY_POLL_MS = [250, 500, 1_000] as const
 
@@ -42,6 +43,7 @@ export class GatewayRetry {
   private readonly blocked = new Set<string>()
   private readonly admissionBlocked = new Set<string>()
   private remaining = WAIT_BUDGET_MS
+  private probeRemaining = PROBE_WAIT_BUDGET_MS
   private dispatches = 0
   private owner?: string
   private cursor?: string
@@ -199,23 +201,42 @@ export class GatewayRetry {
     const delay = hint || (500 * 2 ** (this.count - 1) + this.random() * 100)
     attempt.readyAt = now + delay
     attempt.probe = this.inputTokens >= 80_000 && !!hint
-    return this.affordable(attempt.readyAt)
+    return this.affordable(attempt.readyAt) || (attempt.probe && this.probeAffordable(this.readyAt(key)))
   }
 
   private affordable(at: number) {
     return at < this.deadline && Math.ceil(at - this.now()) <= this.remaining
   }
 
+  private probeAffordable(at: number) {
+    return this.probeRemaining >= 0 && at < this.deadline && Math.ceil(at - this.now()) <= this.probeRemaining
+  }
+
   /** Large prompts may preserve affinity only when the effective delay fits. */
   preferredProbe(keys: string[]) {
     const key = this.cursor
     if (!key || !keys.includes(key) || !this.attempts.get(key)?.probe || this.stopped) return
-    if (this.affordable(this.readyAt(key))) return key
+    if (this.probeAffordable(this.readyAt(key))) return key
   }
 
   async waitForProbe(key: string, signal: AbortSignal, keys: string[] = [key]) {
     if (this.preferredProbe(keys) !== key) return false
-    return this.waitUntil(this.readyAt(key), signal)
+    signal.throwIfAborted()
+    const start = this.now()
+    const delay = Math.max(0, Math.ceil(this.readyAt(key) - start))
+    if (delay > this.probeRemaining || start + delay >= this.deadline) {
+      this.reason = "deadline"
+      return false
+    }
+    if (delay) {
+      await this.wait(delay, signal)
+      signal.throwIfAborted()
+      // A busy event loop can resume well after the requested timer.
+      this.probeRemaining -= Math.max(delay, Math.floor(this.now() - start))
+    }
+    const ready = !this.exhausted && this.probeRemaining >= 0
+    if (ready) this.round++
+    return ready
   }
 
   private async waitUntil(at: number, signal: AbortSignal) {

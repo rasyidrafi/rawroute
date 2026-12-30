@@ -260,7 +260,7 @@ test("removed preferred credential yields to alternate after one sleep", async (
   } finally { wait.mockRestore() }
 })
 
-test("a 60s hint on a large prompt permits immediate fallback to an independent member", async () => {
+test("a 60s hint on a large prompt probes at the 30s cap then falls back to an independent member", async () => {
   const model = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
     const second = await makeModel("b")
@@ -273,13 +273,13 @@ test("a 60s hint on a large prompt permits immediate fallback to an independent 
   const calls: string[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(new Headers(init?.headers).get("authorization")!)
-    return calls.length === 1
+    return calls.length <= 2
       ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "60" } })
       : Response.json({ choices: [] })
   }) as typeof fetch
   expect((await invoke(model, true)).status).toBe(200)
-  expect(calls).toEqual(["Bearer a", "Bearer b"])
-  expect(waits).toEqual([])
+  expect(calls).toEqual(["Bearer a", "Bearer a", "Bearer b"])
+  expect(waits).toEqual([30_000])
 })
 
 for (const status of [400, 422]) test(`Codex ${status} does not replay an invalid long request`, async () => {
