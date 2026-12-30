@@ -5,7 +5,7 @@ const state = { routingAttempts: 0, routingMode: undefined as RoutingMode | unde
 async function handleRequest(request: Request) {
   const url = new URL(request.url)
   const path = url.pathname
-  if (path === "/health" || path === "/executor/api/health") return Response.json({ status: "ok" })
+  if (path.endsWith("/health") || path.endsWith("/executor/api/health")) return Response.json({ status: "ok" })
   if (path === "/reset" && request.method === "POST") {
     state.routingAttempts = 0
     state.routingMode = undefined
@@ -18,7 +18,7 @@ async function handleRequest(request: Request) {
   }
   if (path === "/debug") return Response.json(state)
 
-  if (path === "/v1/responses" && request.method === "POST") {
+  if (path.endsWith("/v1/responses") && request.method === "POST") {
     state.routingAttempts++
     if (state.routingMode === "ambiguous-429") return Response.json({ error: { code: "upstream_error", message: "Temporary provider failure" } }, { status: 429, headers: { "retry-after": "3700" } })
     const cooldown = state.routingMode === "always-cooldown" || state.routingMode === "cooldown-once" && state.routingAttempts === 1

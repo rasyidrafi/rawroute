@@ -26,7 +26,7 @@ async function providerModels(request: APIRequestContext, count = 1) {
   const headers = { "x-rawroute-workspace-id": "default" }
   const prefix = `e2e${Date.now()}${Math.random().toString(36).slice(2, 7)}`
   const created = await request.post("/api/admin/providers", { headers, data: { provider: {
-    prefix, name: "E2E local provider", baseUrl: "http://127.0.0.1:3211", protocol: "openai-responses", authType: "none",
+    prefix, name: "E2E local provider", baseUrl: `http://127.0.0.1:3211/${prefix}`, protocol: "openai-responses", authType: "none",
   } } })
   expect(created.ok(), await created.text()).toBe(true)
   const { providerId } = await created.json() as { providerId: string }
