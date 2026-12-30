@@ -45,7 +45,7 @@ async function deleteProvider(request: APIRequestContext, providerId: string, he
   expect(response.ok(), await response.text()).toBe(true)
 }
 
-test("provider quota cooldown retries within the dispatch budget without exposing its delay", async ({ request }) => {
+test("provider model cooldown returns unavailable without exposing its delay", async ({ request }) => {
   test.setTimeout(270_000)
   const setup = await providerModels(request)
   await request.post("http://127.0.0.1:3211/routing-mode", { data: { mode: "always-cooldown" } })
@@ -60,12 +60,11 @@ test("provider quota cooldown retries within the dispatch budget without exposin
     await expect(response.json()).resolves.toMatchObject({ error: { code: "upstream_unavailable" } })
     const debug = await request.get("http://127.0.0.1:3211/debug")
     const { routingAttempts } = await debug.json()
-    expect(routingAttempts).toBeGreaterThan(1)
-    expect(routingAttempts).toBeLessThanOrEqual(24)
+    expect(routingAttempts).toBe(1)
   } finally { await deleteProvider(request, setup.providerId, setup.workspaceHeaders) }
 })
 
-test("ambiguous upstream 429 retries within the dispatch budget without exposing its deadline", async ({ request }) => {
+test("upstream 429 with a valid retry hint preserves its rate limit", async ({ request }) => {
   test.setTimeout(270_000)
   const setup = await providerModels(request)
   await request.post("http://127.0.0.1:3211/routing-mode", { data: { mode: "ambiguous-429" } })
@@ -75,13 +74,12 @@ test("ambiguous upstream 429 retries within the dispatch budget without exposing
       data: { model: setup.models[0], input: "hello", stream: true },
       timeout: 270_000,
     })
-    expect(response.status()).toBe(503)
-    expect(response.headers()["retry-after"]).toBeUndefined()
-    await expect(response.json()).resolves.toMatchObject({ error: { code: "upstream_unavailable" } })
+    expect(response.status()).toBe(429)
+    expect(response.headers()["retry-after"]).toBe("30")
+    await expect(response.json()).resolves.toMatchObject({ error: { code: "upstream_error" } })
     const debug = await request.get("http://127.0.0.1:3211/debug")
     const { routingAttempts } = await debug.json()
-    expect(routingAttempts).toBeGreaterThan(1)
-    expect(routingAttempts).toBeLessThanOrEqual(24)
+    expect(routingAttempts).toBe(1)
   } finally { await deleteProvider(request, setup.providerId, setup.workspaceHeaders) }
 })
 
