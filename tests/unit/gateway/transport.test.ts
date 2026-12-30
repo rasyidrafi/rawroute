@@ -7,11 +7,14 @@ import type { Protocol } from "../../../packages/gateway-ai/src/contracts/domain
 import { _resetMemoryBackend, listProviderApiKeys, upsertProvider, upsertProviderApiKey } from "../../../packages/gateway-ai/src/server/store"
 import { prepareProviderRequest, proxyToProvider as executeProviderRequest } from "../../../packages/gateway-ai/src/server/gateway/transport"
 import type { ResolvedGatewayModel } from "../../../packages/gateway-ai/src/server/gateway/model-resolution"
+import { GatewayRetry } from "../../../packages/gateway-ai/src/server/gateway/retry"
+import { RetryTraffic } from "../../../packages/gateway-ai/src/server/gateway/retry-traffic"
 
 const protocols: Protocol[] = ["openai-chat", "openai-responses", "anthropic-messages"]
 const model = "provider-model"
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 let originalFetch: typeof fetch
+let traffic: RetryTraffic
 let fetchMock: ReturnType<typeof mock>
 let providerIds: Record<Protocol, { anonymous: string; keyed: string }>
 let providerCredentials: Record<Protocol, Awaited<ReturnType<typeof listProviderApiKeys>>>
@@ -36,7 +39,7 @@ function resolved(protocol: Protocol, apiKeys: NonNullable<ResolvedGatewayModel[
 }
 
 async function proxyToProvider(request: Request, target: ResolvedGatewayModel, prepared: ReturnType<typeof prepareProviderRequest>, client: Protocol) {
-  return runInWorkspace(workspace, () => executeProviderRequest(request, target, prepared, client))
+  return runInWorkspace(workspace, () => executeProviderRequest(request, target, prepared, client, undefined, undefined, new GatewayRetry({ traffic })))
 }
 
 function clientRequest(protocol: Protocol, modelName = "client-model", stream = false) {
@@ -124,6 +127,7 @@ test("drops compression headers from decoded upstream streams and errors", async
 })
 
 beforeEach(async () => {
+  traffic = new RetryTraffic()
   originalFetch = globalThis.fetch
   await closeLocalDatabase()
   await closeLocalCache()

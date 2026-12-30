@@ -9,6 +9,7 @@ import type { Protocol } from "../../contracts/domain"
 import { resolveGatewayModel, type ResolvedGatewayModel } from "./model-resolution"
 import { createProviderCredentialScheduler, type ProviderCredentialScheduler } from "./provider-credential-scheduler"
 import { GatewayRetry } from "./retry"
+import { RetryTraffic } from "./retry-traffic"
 import { prepareProviderRequest, proxyToProvider } from "./transport"
 
 const encoder = new TextEncoder()
@@ -21,8 +22,9 @@ let resolved: ResolvedGatewayModel
 let scheduler: ProviderCredentialScheduler
 let now: number
 let providerSequence = 0
+let retryTraffic: RetryTraffic
 
-async function setupProvider(keys: Array<{ name: string; key: string; rpmLimit?: number; maxConcurrency?: number; priority?: number }>) {
+async function setupProvider(keys: Array<{ name: string; key: string; rpmLimit?: number; maxConcurrency?: number; priority?: number; accountId?: string }>) {
   const provider = await upsertProvider({
     name: "Synthetic Responses Provider",
     prefix: `synthetic${++providerSequence}`,
@@ -55,7 +57,7 @@ async function setupProvider(keys: Array<{ name: string; key: string; rpmLimit?:
   }
 }
 
-async function invoke(payload: Record<string, unknown>, headers: Record<string, string> = {}, callerIdentity = caller, model = resolved, signal?: AbortSignal) {
+async function invoke(payload: Record<string, unknown>, headers: Record<string, string> = {}, callerIdentity = caller, model = resolved, signal?: AbortSignal, retry?: GatewayRetry) {
   const body = encoder.encode(JSON.stringify(payload))
   const request = new Request("http://rawroute.test/v1/responses", {
     method: "POST",
@@ -64,7 +66,7 @@ async function invoke(payload: Record<string, unknown>, headers: Record<string, 
     ...(signal ? { signal } : {}),
   })
   const prepared = prepareProviderRequest(body, model, "openai-responses")
-  return runInWorkspace(ownerWorkspace, () => proxyToProvider(request, model, prepared, "openai-responses", callerIdentity, scheduler))
+  return runInWorkspace(ownerWorkspace, () => proxyToProvider(request, model, prepared, "openai-responses", callerIdentity, scheduler, retry ?? new GatewayRetry({ traffic: retryTraffic })))
 }
 
 function jsonResponse(id: string, outputId = `${id}-item`) {
@@ -100,6 +102,7 @@ beforeEach(async () => {
   Object.assign(process.env, { NODE_ENV: "test", STORAGE_BACKEND: "memory", SQLITE_PATH: ":memory:" })
   _resetMemoryBackend()
   now = 0
+  retryTraffic = new RetryTraffic()
   scheduler = createProviderCredentialScheduler({ now: () => now })
   await runInWorkspace(ownerWorkspace, async () => {
     await setupProvider([{ name: "First", key: "synthetic-key-first" }, { name: "Second", key: "synthetic-key-second" }])
@@ -115,7 +118,7 @@ afterEach(async () => {
 
 describe("retry credential ordering", () => {
   test("prioritizes a Codex probe without disturbing rotation or repeatedly serializing targets", async () => {
-    const retry = new GatewayRetry()
+    const retry = new GatewayRetry({ traffic: new RetryTraffic() })
     const apiKeys = Array.from({ length: 64 }, (_, index) => ({
       ...resolved.upstream!.apiKeys[0]!, id: `oauth-${index}`, credentialKind: "codex-oauth" as const,
     }))
@@ -132,7 +135,7 @@ describe("retry credential ordering", () => {
   })
 
   test("an ordinary probe cannot override a pinned retry target", async () => {
-    const retry = new GatewayRetry()
+    const retry = new GatewayRetry({ traffic: new RetryTraffic() })
     const keys = resolved.upstream!.apiKeys.map(key => retry.key(ownerWorkspace.id, providerId, resolved.upstreamModel, key.id))
     retry.pin(keys[1]!)
     const sent: Array<string | null> = []
@@ -284,7 +287,7 @@ describe("ordinary provider credential transport", () => {
       const body = encoder.encode(JSON.stringify(payload))
       const prepared = prepareProviderRequest(body, target, client)
       const request = new Request("http://rawroute.test/v1/messages", { method: "POST", body })
-      await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, target, prepared, client, caller, scheduler))
+      await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, target, prepared, client, caller, scheduler, new GatewayRetry({ traffic: retryTraffic })))
     }
     await send({ model: "x", messages: [{ role: "user", content: "hello" }], max_tokens: null, temperature: null, top_p: 0, response_format: null, verbosity: null }, "openai-chat")
     expect(bodies[0]!.temperature).toBeUndefined()
@@ -573,7 +576,7 @@ describe("ordinary provider credential transport", () => {
         const body = encoder.encode(JSON.stringify(requestForProtocol(clientProtocol)))
         const request = new Request(`http://rawroute.test/${clientProtocol}`, { method: "POST", body, headers: { "content-type": "application/json" } })
         const prepared = prepareProviderRequest(body, model, clientProtocol)
-        const result = await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, model, prepared, clientProtocol, caller, scheduler))
+        const result = await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, model, prepared, clientProtocol, caller, scheduler, new GatewayRetry({ traffic: retryTraffic })))
         expect(result.response.status).toBe(200)
         expect((await result.response.text()).length).toBeGreaterThan(0)
       }
@@ -598,7 +601,7 @@ describe("ordinary provider credential transport", () => {
     const body = encoder.encode(JSON.stringify(payload))
     const request = new Request("http://rawroute.test/v1/responses", { method: "POST", body, headers: { "content-type": "application/json" } })
     const prepared = prepareProviderRequest(body, model, "openai-responses")
-    const result = await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, model, prepared, "openai-responses", caller, scheduler))
+    const result = await runInWorkspace(ownerWorkspace, () => proxyToProvider(request, model, prepared, "openai-responses", caller, scheduler, new GatewayRetry({ traffic: retryTraffic })))
     const streamed = await result.response.text()
     await result.streamUsage
     expect(result.response.status).toBe(200)
@@ -752,8 +755,8 @@ describe("ordinary provider credential transport", () => {
       return calls.length === 1 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 }) : jsonResponse("rate-limit-fallback")
     }) as unknown as typeof fetch
     const rateFallback = await invoke({ model: "synthetic/model", input: "rate fallback" })
-    expect(rateFallback.response.status).toBe(200)
-    expect(calls).toHaveLength(2)
+    expect(rateFallback.response.status).toBe(429)
+    expect(calls).toHaveLength(1)
 
     await runInWorkspace(ownerWorkspace, async () => {
       _resetMemoryBackend()
@@ -775,7 +778,7 @@ describe("ordinary provider credential transport", () => {
     expect(ambiguousCalls).toBe(1)
   })
 
-  test("allows upstream server errors to fall back across credentials", async () => {
+  test("does not retry ambiguous upstream server errors", async () => {
     let calls = 0
     globalThis.fetch = (async () => {
       calls++
@@ -783,8 +786,197 @@ describe("ordinary provider credential transport", () => {
     }) as unknown as typeof fetch
     const failed = await invoke({ model: "synthetic/model", input: "server error" })
     expect(failed.response.status).toBe(500)
-    expect(failed.response.headers.get("x-rawroute-combo-terminal")).toBeNull()
-    expect(calls).toBe(2)
+    expect(failed.response.headers.get("x-rawroute-combo-terminal")).toBe("1")
+    expect(calls).toBe(1)
+  })
+
+  test("rotates rate-limited requests only to an explicit distinct account", async () => {
+    await runInWorkspace(ownerWorkspace, async () => {
+      _resetMemoryBackend()
+      await setupProvider([
+        { name: "Account A", key: "account-a-key", accountId: "account-a" },
+        { name: "Account B", key: "account-b-key", accountId: "account-b" },
+      ])
+    })
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    const calls: string[] = []
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const authorization = new Headers(init?.headers).get("authorization") || ""
+      calls.push(authorization)
+      return calls.length === 1
+        ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "120" } })
+        : jsonResponse("distinct-account-fallback")
+    }) as unknown as typeof fetch
+    const response = await invoke({ model: "synthetic/model", input: "account fallback" })
+    expect(response.response.status).toBe(200)
+    expect(calls).toHaveLength(2)
+    expect(new Set(calls)).toEqual(new Set(["Bearer account-a-key", "Bearer account-b-key"]))
+  })
+
+  test("returns terminal originals for redirects, opaque rate limits, and invalid payloads without rotating credentials", async () => {
+    const cases = [
+      { status: 307, response: () => new Response(null, { status: 307, headers: { location: "https://redirect.invalid", "x-rawroute-no-dispatch": "1", "x-rawroute-quota-failure": "1", "x-rawroute-combo-member-unavailable": "1" } }) },
+      { status: 429, response: () => Response.json({ error: { message: "something went wrong" } }, { status: 429 }) },
+      { status: 400, response: () => Response.json({ error: { code: "invalid_request_error", message: "Invalid payload" } }, { status: 400 }) },
+      { status: 502, response: () => Response.json({ error: { message: "bad gateway" } }, { status: 502 }) },
+      { status: 504, response: () => Response.json({ error: { message: "gateway timeout" } }, { status: 504 }) },
+    ]
+    for (const entry of cases) {
+      let calls = 0
+      globalThis.fetch = (async () => {
+        calls++
+        return entry.response()
+      }) as unknown as typeof fetch
+      const result = await invoke({ model: "synthetic/model", input: `terminal ${entry.status}` })
+      expect(result.response.status).toBe(entry.status)
+      expect(result.response.headers.get("x-rawroute-combo-terminal")).toBe("1")
+      expect(result.response.headers.get("x-rawroute-no-dispatch")).toBeNull()
+      expect(result.response.headers.get("x-rawroute-quota-failure")).toBeNull()
+      expect(result.response.headers.get("x-rawroute-combo-member-unavailable")).toBeNull()
+      expect(calls).toBe(1)
+    }
+  })
+
+  test("caps a valid body retry hint when the response header is malformed", async () => {
+    const retry = new GatewayRetry({ traffic: retryTraffic, now: () => 1_000, random: () => 0 })
+    const failed = spyOn(retry, "failed")
+    const remembered = spyOn(retry, "rememberFailure")
+    let calls = 0
+    globalThis.fetch = (async () => {
+      calls++
+      return Response.json(
+        { error: { code: "rate_limit_exceeded", message: "slow down", retry_after: 42 } },
+        { status: 429, headers: { "retry-after": "not-a-delay", etag: '"uncapped"' } },
+      )
+    }) as unknown as typeof fetch
+    const result = await invoke({ model: "synthetic/model", input: "body hint" }, {}, caller, resolved, undefined, retry)
+    expect(calls).toBe(1)
+    expect(result.response.status).toBe(429)
+    expect(result.response.headers.get("retry-after")).toBe("30")
+    expect(result.response.headers.has("etag")).toBe(false)
+    expect(await result.response.json()).toEqual({ error: { code: "rate_limit_exceeded", message: "slow down", retry_after: 30 } })
+    expect(result.response.headers.get("x-rawroute-combo-terminal")).toBeNull()
+    expect(failed).toHaveBeenCalledTimes(1)
+    const [, failedStatus, failedHeaders, failureClass] = failed.mock.calls[0]!
+    expect(failedStatus).toBe(429)
+    expect(failedHeaders.get("retry-after")).toBe("30")
+    expect(failureClass).toBe("rate-limit")
+    expect(remembered).toHaveBeenCalledTimes(1)
+    expect(remembered.mock.calls[0]![0].headers.get("retry-after")).toBe("30")
+    expect(retry.previousFailure()?.headers.get("retry-after")).toBe("30")
+    expect(await retry.previousFailure()?.json()).toMatchObject({ error: { retry_after: 30 } })
+  })
+
+  test("rejects malformed body retry hints on opaque failures", async () => {
+    const cases: Array<{ status: number; error: Record<string, unknown> }> = [
+      { status: 503, error: { message: "provider failed", retry_after: true } },
+      { status: 503, error: { message: "provider failed", retry_after: [2] } },
+      { status: 503, error: { message: "provider failed", retry_after: "0x1" } },
+      { status: 503, error: { message: "provider failed", retry_after: { toString: "invalid" } } },
+      { status: 429, error: { message: "provider failed", resets_in_seconds: "soon" } },
+    ]
+    for (const { status, error } of cases) {
+      let calls = 0
+      let clock = 1_000
+      globalThis.fetch = (async () => {
+        calls++
+        return Response.json({ error }, { status })
+      }) as unknown as typeof fetch
+      const retry = new GatewayRetry({
+        traffic: new RetryTraffic(),
+        now: () => clock,
+        random: () => 0,
+        wait: async milliseconds => { clock += milliseconds },
+      })
+      const result = await invoke({ model: "synthetic/model", input: `opaque ${status}` }, {}, caller, resolved, undefined, retry)
+      expect(calls).toBe(1)
+      expect(result.response.status).toBe(status)
+      expect(result.response.headers.get("retry-after")).toBeNull()
+      expect(result.response.headers.get("x-rawroute-combo-terminal")).toBe("1")
+    }
+  })
+
+  test("returns a safe remaining cooldown hint with no-dispatch marker across requests", async () => {
+    await runInWorkspace(ownerWorkspace, async () => {
+      _resetMemoryBackend()
+      await setupProvider([{ name: "Cooldown", key: "cooldown-key" }])
+    })
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    const traffic = new RetryTraffic()
+    let clock = 100_000
+    const makeRetry = () => new GatewayRetry({ traffic, now: () => clock, random: () => 0, wait: async ms => { clock += ms } })
+    let calls = 0
+    globalThis.fetch = (async () => {
+      calls++
+      return Response.json(
+        { error: { code: "rate_limit_exceeded", message: "account acct-cooldown-secret exhausted" } },
+        { status: 429, headers: { "retry-after": "120" } },
+      )
+    }) as unknown as typeof fetch
+    const first = await invoke({ model: "synthetic/model", input: "first" }, {}, caller, resolved, undefined, makeRetry())
+    expect(first.response.status).toBe(429)
+    expect(calls).toBe(1)
+    clock += 10_000
+    const second = await invoke({ model: "synthetic/model", input: "second" }, {}, caller, resolved, undefined, makeRetry())
+    expect(second.response.status).toBe(429)
+    expect(second.response.headers.get("retry-after")).toBe("20")
+    expect(second.response.headers.get("x-rawroute-no-dispatch")).toBe("1")
+    expect(await second.response.text()).not.toContain("acct-cooldown-secret")
+    expect(calls).toBe(1)
+  })
+
+  test("does not rotate credentials for explicit model_not_found but keeps the response non-terminal", async () => {
+    let calls = 0
+    globalThis.fetch = (async () => {
+      calls++
+      return Response.json({ error: { code: "model_not_found", message: "Model not found" } }, { status: 404 })
+    }) as unknown as typeof fetch
+    const result = await invoke({ model: "synthetic/model", input: "model missing" })
+    expect(result.response.status).toBe(404)
+    expect(result.response.headers.get("x-rawroute-combo-terminal")).toBeNull()
+    expect(calls).toBe(1)
+  })
+
+  test("does not replay the same credential after a 401", async () => {
+    await runInWorkspace(ownerWorkspace, async () => {
+      _resetMemoryBackend()
+      await setupProvider([{ name: "Only key", key: "only-key" }])
+    })
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    let calls = 0
+    globalThis.fetch = (async () => {
+      calls++
+      return Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided" } }, { status: 401 })
+    }) as unknown as typeof fetch
+    const result = await invoke({ model: "synthetic/model", input: "unauthorized" })
+    expect(result.response.status).toBe(401)
+    expect(result.response.headers.get("x-rawroute-combo-terminal")).toBeNull()
+    expect(calls).toBe(1)
+  })
+
+  test("applies the safe dispatch policy without an explicit retry context", async () => {
+    const noRetryOwner = { id: "provider-credential-no-retry-owner", storageMode: "scoped" as const }
+    await runInWorkspace(noRetryOwner, async () => {
+      _resetMemoryBackend()
+      await setupProvider([{ name: "No retry first", key: "no-retry-first" }, { name: "No retry second", key: "no-retry-second" }])
+    })
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    let calls = 0
+    globalThis.fetch = (async () => {
+      calls++
+      return Response.json({ error: { message: "provider failed" } }, { status: 500 })
+    }) as unknown as typeof fetch
+    const body = encoder.encode(JSON.stringify({ model: "synthetic/model", input: "without retry context" }))
+    const request = new Request("http://rawroute.test/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    })
+    const prepared = prepareProviderRequest(body, resolved, "openai-responses")
+    const result = await runInWorkspace(noRetryOwner, () => proxyToProvider(request, resolved, prepared, "openai-responses", caller, scheduler))
+    expect(result.response.status).toBe(500)
+    expect(result.response.headers.get("x-rawroute-combo-terminal")).toBe("1")
+    expect(calls).toBe(1)
   })
 
   test("keeps per-minute rate-limit responses separate from exhausted-quota failures", async () => {
@@ -833,6 +1025,57 @@ describe("ordinary provider credential transport", () => {
     expect(limited.response.headers.get("x-rawroute-combo-terminal")).toBeNull()
     expect((await normalizeRoutingFailure(limited.response.clone())).status).toBe(429)
     expect(calls).toBe(1)
+  })
+
+  test("treats a thrown markDispatched after fetch as terminal and releases the lease", async () => {
+    await runInWorkspace(ownerWorkspace, async () => {
+      _resetMemoryBackend()
+      await setupProvider([
+        { name: "First", key: "mark-failure-first", maxConcurrency: 1 },
+        { name: "Second", key: "mark-failure-second", maxConcurrency: 1 },
+      ])
+    })
+    const realScheduler = scheduler
+    scheduler = {
+      isAdmissible: input => realScheduler.isAdmissible(input),
+      acquire: input => {
+        const admission = realScheduler.acquire(input)
+        if (!admission.ok) return admission
+        return {
+          ...admission,
+          markDispatched: () => {
+            admission.markDispatched()
+            throw new Error("synthetic markDispatched failure")
+          },
+        }
+      },
+    }
+    let calls = 0
+    let upstreamAborted = false
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      calls++
+      const signal = init?.signal as AbortSignal
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => {
+          upstreamAborted = true
+          reject(signal.reason ?? new Error("synthetic abort"))
+        }, { once: true })
+      })
+    }) as unknown as typeof fetch
+    const result = await invoke({ model: "synthetic/model", input: "mark dispatch failure" })
+    expect(calls).toBe(1)
+    expect(result.response.status).toBe(502)
+    expect(result.response.headers.get("x-rawroute-combo-terminal")).toBe("1")
+    expect((await result.response.json()).error.code).toBe("provider_request_outcome_unknown")
+    expect(upstreamAborted).toBe(true)
+    const credential = resolved.upstream!.apiKeys[0]!
+    const reusable = await runInWorkspace(ownerWorkspace, () => realScheduler.acquire({
+      ownerWorkspaceId: ownerWorkspace.id,
+      providerId,
+      credentials: [credential],
+    }))
+    expect(reusable.ok).toBe(true)
+    if (reusable.ok) reusable.release()
   })
 
   test("maps mixed RPM and concurrency saturation to a local 503", async () => {

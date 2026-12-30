@@ -4,7 +4,8 @@ import { testsInWorkspace } from "../helpers/workspace-test"
 const workspaceTest = testsInWorkspace("default")
 import { _resetMemoryBackend, createApiKey, upsertAlias, upsertCombo, upsertModel, upsertProvider } from "../../packages/gateway-ai/src/server/store"
 import { getBudgetRequestState, getBudgetRows, listRequestLogs, recordGatewayUsage, repriceExactUsageEvent, resetAnalyticsForTests, setBudgetBeyondLimitsSettings, setBudgetBypassEnabled, setBudgetUnlimitedSettings, upsertBudget } from "../../packages/gateway-ai/src/server/analytics"
-import { proxyGatewayRequest } from "../../packages/gateway-ai/src/server/gateway/gateway"
+import { proxyGatewayRequest, setGatewayRetryOptionsForTests } from "../../packages/gateway-ai/src/server/gateway/gateway"
+import { RetryTraffic } from "../../packages/gateway-ai/src/server/gateway/retry-traffic"
 import { saveModelPricingVersion } from "../../packages/gateway-ai/src/server/model-pricing"
 import { createWorkspace, listWorkspaces, resetWorkspacesForTests } from "../../packages/platform/src/server/runtime"
 import { listSharedModelsForRecipient, resetModelSharesForTests, setModelShareTargets } from "../../packages/gateway-ai/src/server/model-shares"
@@ -21,14 +22,19 @@ beforeEach(async () => {
   resetAnalyticsForTests()
   resetModelSharesForTests()
   await resetWorkspacesForTests()
+  let now = 0
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { now += ms } })
   upstream = spyOn(fetchTarget, "fetch")
   upstream.mockClear()
   upstream.mockImplementation(async () => Response.json({ id: "response", output: [], usage: { input_tokens: 2, output_tokens: 1, total_tokens: 3 } }))
 })
-afterEach(() => upstream.mockRestore())
+afterEach(() => {
+  upstream.mockRestore()
+  setGatewayRetryOptionsForTests()
+})
 
 async function pricedModel(id: string) {
-  const provider = await upsertProvider({ name: id, prefix: id, baseUrl: "https://example.test/v1", protocol: "openai-responses", authType: "none", enabled: true })
+  const provider = await upsertProvider({ name: id, prefix: id, baseUrl: `https://${id}.example.test/v1`, protocol: "openai-responses", authType: "none", enabled: true })
   const model = await upsertModel(provider.id, { name: id, gatewayModelId: `${id}/model`, upstreamModel: id, enabled: true })
   await saveModelPricingVersion({ modelId: model.id, rates: { inputMicrosPerMillion: 1_000_000, outputMicrosPerMillion: 1_000_000, cacheReadMicrosPerMillion: 0, cacheCreationMicrosPerMillion: 0 }, contextTiers: [], serviceTiers: [] })
   return model

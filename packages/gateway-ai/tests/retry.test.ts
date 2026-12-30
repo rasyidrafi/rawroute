@@ -1,16 +1,22 @@
 import { expect, test } from "bun:test"
 import { classifyUpstreamFailure, GatewayRetry } from "../src/server/gateway/retry"
+import { RetryTraffic } from "../src/server/gateway/retry-traffic"
 
-function clock(inputTokens = 0, random = 0) {
+function clock(inputTokens = 0, random = 0, overrun = 0) {
   let now = 0
   const waits: number[] = []
-  const retry = new GatewayRetry({ inputTokens, now: () => now, random: () => random, wait: async ms => { waits.push(ms); now += ms } })
-  return { retry, waits, time: () => now }
+  const retry = new GatewayRetry({
+    inputTokens, now: () => now, random: () => random, traffic: new RetryTraffic(),
+    wait: async ms => { waits.push(ms); now += ms + overrun },
+  })
+  return { retry, waits, advance: (ms: number) => { now += ms } }
 }
+
 const signal = () => new AbortController().signal
-const fail = (retry: GatewayRetry, key: string, hint?: string) => {
+
+function rejectTarget(retry: GatewayRetry, key: string, hint?: string) {
   retry.dispatched(key)
-  expect(retry.failed(key, 402, new Headers(hint === undefined ? {} : { "retry-after": hint }), "quota")).toBe(true)
+  return retry.failed(key, 429, new Headers(hint === undefined ? {} : { "retry-after": hint }), "rate-limit")
 }
 
 test("classification remains available for response shaping", () => {
@@ -35,215 +41,210 @@ test("an invalid credential reported as HTTP 400 only blocks the affected key", 
   expect(await retry.nextRound(signal())).toBe(false)
 })
 
-test("first failure probes on normal backoff, second respects seconds and HTTP dates", async () => {
+test("seconds and HTTP dates are respected on the very first failure", async () => {
+  for (const [hint, expected] of [["3", 3_000], [new Date(4_000).toUTCString(), 4_000]] as const) {
+    const { retry, waits } = clock()
+    const target = retry.key("owner", "provider-a", "model", "credential")
+    expect(rejectTarget(retry, target, hint)).toBe(true)
+    expect(await retry.nextRound(signal())).toBe(true)
+    expect(waits).toEqual([expected])
+  }
+})
+
+test("zero, invalid, and past hints retain the 500ms backoff plus jitter", async () => {
+  for (const hint of ["0", "invalid", new Date(0).toUTCString()]) {
+    const { retry, waits, advance } = clock(0, 0.5)
+    advance(1_000)
+    const target = retry.key("owner", "provider-a", "model", "credential")
+    expect(rejectTarget(retry, target, hint)).toBe(true)
+    expect(await retry.nextRound(signal())).toBe(true)
+    expect(waits).toEqual([550])
+  }
+})
+
+test("a 12s hint is not shortened to fit the 5s wait budget", async () => {
+  const { retry, waits, advance } = clock()
+  const target = retry.key("owner", "provider-a", "model", "credential")
+  expect(rejectTarget(retry, target, "12")).toBe(false)
+  expect(await retry.nextRound(signal())).toBe(false)
+  expect(waits).toEqual([])
+  advance(10_000)
+  expect(retry.canDispatch(target)).toBe(false)
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(waits).toEqual([2_000])
+})
+
+test("an excessive HTTP date uses the same 30s deadline for the caller and the target", async () => {
+  const { retry, waits, advance } = clock(80_000)
+  const key = retry.key("owner", "provider", "model", "credential")
+  const headers = new Headers({ "retry-after": new Date(3_600_000).toUTCString() })
+  retry.dispatched(key)
+  expect(retry.failed(key, 503, headers)).toBe(false)
+  expect(headers.get("retry-after")).toBe("30")
+  expect(retry.preferredProbe([key])).toBeUndefined()
+  expect(await retry.nextRound(signal())).toBe(false)
+  expect(waits).toEqual([])
+  advance(29_000)
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(waits).toEqual([1_000])
+  expect(retry.canDispatch(key)).toBe(true)
+})
+
+test("large prompts prefer a hinted target over an independent alternative only when affordable", async () => {
+  for (const [tokens, hint, prefers] of [[79_999, "2", false], [80_000, "2", true], [80_000, "6", false]] as const) {
+    const { retry } = clock(tokens)
+    const a = retry.key("owner", "provider-a", "model", "credential-a")
+    const b = retry.key("owner", "provider-b", "model", "credential-b")
+    rejectTarget(retry, a, hint)
+    expect(retry.preferredProbe([a, b])).toBe(prefers ? a : undefined)
+    expect(retry.canDispatch(b)).toBe(true)
+  }
+})
+
+test("backoff doubles across different targets", async () => {
   const { retry, waits } = clock()
-  fail(retry, "a", "10")
+  const a = retry.key("owner", "provider-a", "model", "credential-a")
+  const b = retry.key("owner", "provider-b", "model", "credential-b")
+  expect(rejectTarget(retry, a)).toBe(true)
   expect(await retry.nextRound(signal())).toBe(true)
-  fail(retry, "a", new Date(10_500).toUTCString())
+  retry.block(a)
+  expect(rejectTarget(retry, b)).toBe(true)
   expect(await retry.nextRound(signal())).toBe(true)
-  expect(waits).toEqual([500, 9_500])
-  fail(retry, "a", "3")
-  await retry.nextRound(signal())
-  expect(waits.at(-1)).toBe(3_000)
+  expect(waits).toEqual([500, 1_000])
 })
 
-test.each([undefined, "0", "nonsense", "2099.5", new Date(0).toUTCString()])("invalid or elapsed hint %s retains backoff floor", async hint => {
-  const { retry, waits } = clock(0, 0.5)
-  fail(retry, "a", hint)
-  await retry.nextRound(signal())
-  fail(retry, "a", hint)
-  await retry.nextRound(signal())
-  expect(waits).toEqual([550, 1_050])
-})
-
-test("context threshold selects preferential probe and patience", async () => {
-  for (const [tokens, preferred, secondWait] of [[79_999, undefined, 15_000], [80_000, "a", 30_000]] as const) {
-    const { retry, waits } = clock(tokens)
-    fail(retry, "a", "30")
-    expect(retry.preferredProbe(["a", "b"])).toBe(preferred)
-    await retry.nextRound(signal())
-    fail(retry, "a", "30")
-    await retry.nextRound(signal())
-    expect(waits).toEqual([500, secondWait])
-  }
-})
-
-test("inverted jitter does not invert actual dispatch order", async () => {
-  let now = 0
-  let calls = 0
-  const retry = new GatewayRetry({ now: () => now, random: () => calls++ % 2 === 0 ? 0.99 : 0, wait: async ms => { now += ms } })
-  const wire: string[] = []
-  for (let i = 0; i < 8; i++) {
-    let key = retry.orderedTargets(["a", "b"]).find(candidate => retry.canDispatch(candidate))
-    if (!key) {
-      expect(await retry.nextRound(signal())).toBe(true)
-      key = retry.orderedTargets(["a", "b"]).find(candidate => retry.canDispatch(candidate))
-    }
-    expect(key).toBeDefined()
-    wire.push(key!)
-    fail(retry, key!)
-  }
-  expect(wire).toEqual(["a", "b", "a", "b", "a", "b", "a", "b"])
-})
-
-test("preference waits permit dispatch, yield to admission, and distinguish hint patience", async () => {
-  const { retry, waits } = clock(80_000)
-  fail(retry, "a", "30")
-  expect(retry.preferredProbe(["a", "b"])).toBe("a")
-  expect(await retry.waitForProbe("a", signal(), ["a", "b"])).toBe(true)
-  expect(retry.canDispatch("a")).toBe(true)
-  fail(retry, "a", "30")
-  expect(retry.preferredProbe(["a", "b"])).toBe("a")
-  expect(await retry.waitForProbe("a", signal(), ["a", "b"])).toBe(true)
-  expect(retry.canDispatch("a")).toBe(true)
-  expect(waits).toEqual([500, 30_000])
-  fail(retry, "a", "61")
-  expect(retry.preferredProbe(["a", "b"])).toBeUndefined()
-  expect(retry.canDispatch("b")).toBe(true)
-  retry.scheduleAdmission("rpm_limit", 1_000, ["a"])
-  expect(retry.preferredProbe(["a", "b"])).toBeUndefined()
-})
-
-test("same over-patience hint waits for sole target but yields to an alternate", async () => {
-  const { retry, waits } = clock(79_999)
-  fail(retry, "a", "30"); await retry.nextRound(signal())
-  fail(retry, "a", "30")
-  expect(retry.preferredProbe(["a", "b"])).toBeUndefined()
-  expect(retry.canDispatch("b")).toBe(true)
-  await retry.nextRound(signal())
-  expect(waits).toEqual([500, 15_000])
-})
-
-test("short context does not prefer a cheap second hint over a ready alternate", async () => {
-  const { retry, waits } = clock(79_999)
-  fail(retry, "a", "5")
-  await retry.nextRound(signal())
-  fail(retry, "a", "5")
-  expect(retry.preferredProbe(["a", "b"])).toBeUndefined()
-  expect(retry.canDispatch("b")).toBe(true)
-  fail(retry, "b")
+test("stops after two dispatches to the same target without a final sleep", async () => {
+  const { retry, waits } = clock()
+  const key = retry.key("owner", "provider", "model", "credential")
+  expect(rejectTarget(retry, key)).toBe(true)
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(rejectTarget(retry, key)).toBe(false)
+  expect(retry.count).toBe(2)
+  expect(retry.canDispatch(key)).toBe(false)
+  expect(await retry.nextRound(signal())).toBe(false)
   expect(waits).toEqual([500])
 })
 
-test("mixed hinted and ordinary cooldowns debit against the hint-free cursor successor", async () => {
-  let now = 0
-  const waits: number[] = []
-  const retry = new GatewayRetry({ inputTokens: 80_000, now: () => now, random: () => 0, wait: async ms => { waits.push(ms); now += ms } })
-  fail(retry, "a", "60")
-  fail(retry, "b")
-  await retry.nextRound(signal())
-  fail(retry, "a", "60")
-  now += 1_000
-  fail(retry, "b")
-  await retry.nextRound(signal())
-  expect(waits.at(-1)).toBe(1_000)
-  // B's backoff is 1s while A was already normal-ready; expose the debit.
-  retry.block("b")
-  for (let i = 0; i < 3; i++) { fail(retry, "a", "60"); await retry.nextRound(signal()) }
-  expect(waits.at(-1)).toBe(9_000)
-})
-
-test("probe wait charges only time holding a ready alternate", async () => {
-  for (const [keys, expectedLast] of [[ ["a"], 7_000 ], [ ["a", "b"], 6_500 ]] as const) {
-    const { retry, waits } = clock(80_000)
-    fail(retry, "a", "60")
-    expect(await retry.waitForProbe("a", signal(), [...keys])).toBe(true)
-    for (let i = 0; i < 3; i++) { fail(retry, "a", "60"); await retry.nextRound(signal()) }
-    expect(waits.at(-1)).toBe(expectedLast)
-  }
-})
-
-test("elapsed local admission does not consume allowance or erase a hint", async () => {
-  const { retry, waits } = clock(80_000)
-  fail(retry, "a", "60"); await retry.nextRound(signal())
-  fail(retry, "a", "60")
-  retry.scheduleAdmission("rpm_limit", 30_000, ["a"])
-  await retry.nextRound(signal())
-  expect(retry.canDispatch("a")).toBe(false)
-  await retry.nextRound(signal())
-  expect(waits).toEqual([500, 30_000, 30_000])
-  for (let i = 0; i < 2; i++) { fail(retry, "a", "60"); await retry.nextRound(signal()) }
-  expect(waits.at(-1)).toBe(36_000)
-})
-
-test("elapsed dispatch time preserves allowance and remaining hint cooldown", async () => {
-  let now = 0
-  const waits: number[] = []
-  const retry = new GatewayRetry({ inputTokens: 80_000, now: () => now, random: () => 0, wait: async ms => { waits.push(ms); now += ms } })
-  fail(retry, "a", "60"); await retry.nextRound(signal())
-  fail(retry, "a", "60")
-  now += 30_000
-  expect(retry.canDispatch("a")).toBe(false)
-  await retry.nextRound(signal())
-  expect(waits).toEqual([500, 30_000])
-  for (let i = 0; i < 2; i++) { fail(retry, "a", "60"); await retry.nextRound(signal()) }
-  expect(waits.at(-1)).toBe(36_000)
-})
-
-test("allowance is clamped before sleep and exhausted allowance falls back to normal pacing", async () => {
-  const { retry, waits } = clock(80_000)
-  fail(retry, "a", "60")
-  await retry.nextRound(signal())
-  for (let i = 0; i < 3; i++) { fail(retry, "a", "60"); await retry.nextRound(signal()) }
-  expect(waits).toEqual([500, 60_000, 60_000, 7_000])
-  fail(retry, "a", "60")
-  await retry.nextRound(signal())
-  expect(waits.at(-1)).toBe(4_000)
-})
-
-test("overlapping cooldowns debit one sleep and rotation follows dispatch order", async () => {
-  const { retry, waits } = clock(80_000)
-  fail(retry, "a", "10"); fail(retry, "b", "10")
-  expect(retry.orderedTargets(["a", "b", "c"])).toEqual(["c", "a", "b"])
-  await retry.nextRound(signal())
-  fail(retry, "a", "10"); fail(retry, "b", "10")
-  await retry.nextRound(signal())
-  expect(waits).toEqual([500, 10_000])
-})
-
-test("RPM overlap does not spend extra hint allowance and wakes are bounded", async () => {
-  const { retry, waits } = clock(80_000)
-  fail(retry, "a", "10"); await retry.nextRound(signal())
-  fail(retry, "a", "10")
-  retry.scheduleAdmission("rpm_limit", 5_000, ["a"])
-  expect(await retry.nextRound(signal())).toBe(true)
-  expect(waits).toEqual([500, 5_000])
-  retry.scheduleAdmission("rpm_limit", 5_000, ["a"])
-  expect(await retry.nextRound(signal())).toBe(false)
-  retry.dispatched("a")
-  retry.scheduleAdmission("rpm_limit", 2_000, ["a"])
-  expect(await retry.nextRound(signal())).toBe(true)
-})
-
-test("concurrency polls are request-wide and exhaust without progress", async () => {
+test("rotates across providers and stops after three dispatches without a final sleep", async () => {
   const { retry, waits } = clock()
-  for (let i = 0; i < 3; i++) {
-    retry.scheduleAdmission("concurrency_limit", undefined)
-    expect(await retry.nextRound(signal())).toBe(true)
-  }
-  retry.scheduleAdmission("concurrency_limit", undefined)
-  expect(await retry.nextRound(signal())).toBe(false)
-  expect(waits).toEqual([250, 500, 1_000])
-})
-
-test("24 dispatches stop without another sleep or dispatch", async () => {
-  const { retry, waits } = clock()
-  for (let i = 0; i < 24; i++) {
-    expect(retry.canDispatch("a")).toBe(true)
-    fail(retry, "a")
-    if (i < 23) expect(await retry.nextRound(signal())).toBe(true)
-  }
-  expect(await retry.nextRound(signal())).toBe(false)
+  const a = retry.key("owner", "provider-a", "model", "credential-a")
+  const b = retry.key("owner", "provider-b", "model", "credential-b")
+  const keys = [a, b]
+  const next = () => retry.orderedTargets(keys).find(key => retry.canDispatch(key))
+  expect(next()).toBe(a)
+  expect(rejectTarget(retry, a)).toBe(true)
+  expect(retry.orderedTargets(keys)).toEqual([b, a])
+  expect(next()).toBe(b)
+  expect(rejectTarget(retry, b)).toBe(true)
+  expect(retry.orderedTargets(keys)).toEqual([a, b])
+  expect(next()).toBeUndefined()
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(next()).toBe(a)
+  expect(rejectTarget(retry, a)).toBe(false)
+  expect(retry.count).toBe(3)
   expect(retry.stopReason()).toBe("dispatch_limit")
-  expect(retry.canDispatch("a")).toBe(false)
-  expect(waits).toHaveLength(23)
+  expect(await retry.nextRound(signal())).toBe(false)
+  expect(waits).toEqual([500])
+})
+
+test("hard quota blocks the entire account while an independent account stays available", () => {
+  const { retry, advance } = clock()
+  const target = retry.key("owner", "provider", "model-a", "credential-a", { accountId: "account-a" })
+  const sameAccount = retry.key("owner", "provider", "model-b", "credential-b", { accountId: "account-a" })
+  const independent = retry.key("owner", "provider", "model-c", "credential-c", { accountId: "account-b" })
+  retry.dispatched(target)
+  expect(retry.failed(target, 402, new Headers({ "retry-after": "5" }), "quota")).toBe(false)
+  advance(10_000)
+  expect(retry.canDispatch(target)).toBe(false)
+  expect(retry.canDispatch(sameAccount)).toBe(false)
+  expect(retry.canDispatch(independent)).toBe(true)
 })
 
 test("abort cancels a scheduled wait", async () => {
-  const retry = new GatewayRetry({ now: () => 0, wait: (_ms, s) => new Promise<void>((_resolve, reject) => { s.addEventListener("abort", () => reject(s.reason), { once: true }) }) })
-  fail(retry, "a")
+  const retry = new GatewayRetry({
+    traffic: new RetryTraffic(), now: () => 0,
+    wait: (_ms, s) => new Promise<void>((_, reject) => s.addEventListener("abort", () => reject(s.reason), { once: true })),
+  })
+  expect(rejectTarget(retry, retry.key("owner", "provider", "model", "credential"))).toBe(true)
   const controller = new AbortController()
   const waiting = retry.nextRound(controller.signal)
   controller.abort(new Error("cancel retry"))
   await expect(waiting).rejects.toThrow("cancel retry")
+})
+
+test("local RPM admission wakes once without a dispatch", async () => {
+  const { retry, waits } = clock()
+  const key = retry.key("owner", "provider", "model", "credential")
+  retry.scheduleAdmission("rpm_limit", 1_000, [key])
+  expect(await retry.nextRound(signal())).toBe(true)
+  retry.scheduleAdmission("rpm_limit", 1_000, [key])
+  expect(await retry.nextRound(signal())).toBe(false)
+  expect(waits).toEqual([1_000])
+  expect(retry.count).toBe(0)
+})
+
+test("local concurrency admission polls three bounded times without dispatch", async () => {
+  const { retry, waits } = clock()
+  const key = retry.key("owner", "provider", "model", "credential")
+  for (let i = 0; i < 3; i++) {
+    retry.scheduleAdmission("concurrency_limit", undefined, [key])
+    expect(await retry.nextRound(signal())).toBe(true)
+  }
+  retry.scheduleAdmission("concurrency_limit", undefined, [key])
+  expect(await retry.nextRound(signal())).toBe(false)
+  expect(waits).toEqual([250, 500, 1_000])
+  expect(retry.count).toBe(0)
+})
+
+test("local and upstream waits share the 5s budget through the exact boundary", async () => {
+  const { retry, waits } = clock()
+  const key = retry.key("owner", "provider", "model", "credential")
+  retry.scheduleAdmission("rpm_limit", 2_000, [key])
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(rejectTarget(retry, key, "3")).toBe(true)
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(waits).toEqual([2_000, 3_000])
+  expect(retry.canDispatch(key)).toBe(true)
+  retry.scheduleAdmission("concurrency_limit", undefined, [key])
+  expect(await retry.nextRound(signal())).toBe(false)
+})
+
+test("overslept local and upstream waits charge actual elapsed time", async () => {
+  const { retry, waits } = clock(0, 0, 750)
+  const key = retry.key("owner", "provider", "model", "credential")
+  retry.scheduleAdmission("rpm_limit", 1_000, [key])
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(rejectTarget(retry, key, "3")).toBe(true)
+  expect(await retry.nextRound(signal())).toBe(false)
+  expect(waits).toEqual([1_000, 3_000])
+  expect(retry.stopReason()).toBe("deadline")
+})
+
+test("300s retry-start deadline blocks retry after slow provider or crossing wait", async () => {
+  const slow = clock()
+  const slowKey = slow.retry.key("owner", "provider", "model", "credential")
+  slow.retry.dispatched(slowKey)
+  slow.advance(300_000)
+  expect(slow.retry.failed(slowKey, 429, new Headers(), "rate-limit")).toBe(false)
+  expect(slow.retry.canDispatch(slowKey)).toBe(false)
+  expect(slow.retry.stopReason()).toBe("deadline")
+
+  const crossing = clock()
+  const crossKey = crossing.retry.key("owner", "provider", "model", "credential")
+  crossing.advance(299_000)
+  crossing.retry.scheduleAdmission("rpm_limit", 2_000, [crossKey])
+  expect(await crossing.retry.nextRound(signal())).toBe(false)
+  expect(crossing.waits).toEqual([])
+  expect(crossing.retry.stopReason()).toBe("deadline")
+})
+
+test("51s of provider time still allows a retry", async () => {
+  const { retry, waits, advance } = clock()
+  const key = retry.key("owner", "provider", "model", "credential")
+  retry.dispatched(key)
+  advance(51_000)
+  expect(retry.failed(key, 429, new Headers(), "rate-limit")).toBe(true)
+  expect(await retry.nextRound(signal())).toBe(true)
+  expect(waits).toEqual([500])
+  expect(retry.canDispatch(key)).toBe(true)
 })

@@ -1,9 +1,12 @@
+import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { assertUnmeteredGatewayRequestAllowed, BudgetModelExcludedError, BudgetPricingUnavailableError } from "../analytics"
 import { CODEX_IMAGE_TIMEOUT_MS, generateCodexImages } from "../codex/upstream"
 import { boundedBody } from "../realtime-body"
 import type { Model, Provider, ProviderApiKey } from "../../contracts/domain"
 import { listModels, listProviderApiKeys, listProviders } from "../store"
 import { admitGatewayExecution, gatewayDrainSignal } from "./admission"
+import { retryAfterMs } from "./retry-failure"
+import { retryClock, retryTraffic, type RetryTarget } from "./retry-traffic"
 
 const imageModels = ["gpt-image-2", "gpt-image-1.5"] as const
 const inputLimit = 256 * 1024
@@ -62,10 +65,17 @@ async function imagePayload(request: Request, signal: AbortSignal) {
   return { payload, model }
 }
 
-function upstreamError(status: number, retryAfter: string | null) {
+function upstreamError(upstream: Response, target: RetryTarget, dispatchedAt: number) {
+  const { status } = upstream
   if (status === 429) {
-    return imageError("The connected Codex account is rate limited.", 429, "rate_limit_error", { code: "rate_limit_exceeded" },
-      retryAfter && /^\d{1,8}$/.test(retryAfter) ? { "retry-after": retryAfter } : undefined)
+    const now = retryClock()
+    const delay = retryAfterMs(upstream.headers, now)
+    const headers = new Headers({ "x-should-retry": "false" })
+    if (delay !== undefined) {
+      const until = retryTraffic.defer(target, "rate-limit", status, now + delay, now, dispatchedAt)
+      headers.set("retry-after", String(Math.ceil((until - now) / 1_000)))
+    }
+    return imageError("The connected Codex account is rate limited.", 429, "rate_limit_error", { code: "rate_limit_exceeded" }, headers)
   }
   if (status === 400 || status === 422) return invalid("The connected Codex account rejected the image generation parameters.", undefined, status)
   if (status === 403 || status === 404) return imageError("The connected Codex account does not have access to this image model.", status, "invalid_request_error", { code: "model_not_available" })
@@ -144,11 +154,15 @@ export async function imagesRequest(request: Request, apiKeyId: string) {
     const account = (await listProviderApiKeys(provider.id)).find(eligibleAccount)
     if (!account) return imageError("Connect and enable a Codex account to use image generation.", 503, "server_error")
 
+    // Image generation is single-shot. Only its client hint uses the shared policy.
+    const target = { owner: currentWorkspaceId(), provider: provider.id, model, credential: account.id, accountId: account.accountId }
+    const dispatchedAt = retryClock()
     const upstream = await generateCodexImages(account, payload, signal)
     if (!upstream.ok) {
       void upstream.body?.cancel().catch(() => undefined)
-      return upstreamError(upstream.status, upstream.headers.get("retry-after"))
+      return upstreamError(upstream, target, dispatchedAt)
     }
+    retryTraffic.succeeded(target, dispatchedAt)
     const contentType = upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase()
     if (payload.stream === true && contentType === "text/event-stream" && upstream.body) {
       const response = new Response(streamImages(upstream.body, signal, release), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } })

@@ -9,7 +9,7 @@ const identifierFields = new Set(["providerId", "modelId", "memberModelId", "acc
 const labelFields = new Set(["model", "upstreamModel", "protocol", "upstreamProtocol", "errorCode", "action", "setting", "method", "route", "page", "endedAt", "source", "reason"])
 const numericFields = new Set(["exitCode", "attempt", "restartAttempts", "status", "durationMs", "ttftMs", "inputTokens", "outputTokens", "cachedTokens", "messageCount", "toolCount", "count", "modelCount", "recipientCount", "added", "removed", "updated", "retryAfter", "providers", "keys", "models", "projectedCredentials", "projectedModels", "hourlyRows", "dailyRows", "rollupRows", "boundaryRows"])
 const booleanFields = new Set(["succeeded", "enabled", "autoDeactivateAtWindowEnd", "terminalEvent", "usageKnown", "reordered", "streaming", "promptCacheKey", "supportPromptCacheKey", "expiryEnabled", "weeklyExhaustionEnabled"])
-const safeRetryReasons = new Set(["upstream_failure", "rpm_limit", "concurrency_limit", "mixed_limits", "deadline", "dispatch_limit", "no_retryable_targets", "non_retryable_failure", "quota_exhausted"])
+const safeRetryReasons = new Set(["upstream_failure", "rpm_limit", "concurrency_limit", "mixed_limits", "deadline", "dispatch_limit", "retry_budget", "no_retryable_targets", "non_retryable_failure", "quota_exhausted"])
 
 export function safeDetails(input: Record<string, unknown>): LogDetails {
   const result: LogDetails = {}

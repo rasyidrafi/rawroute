@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { configurePlatformServer, createWorkspace, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
@@ -96,6 +96,25 @@ test("does not replay an upstream failure or return its private body or headers"
   mockUpstream(() => Response.json({ created: 1780000000, data: [] }))
   expect((await generate({ prompt: "circle" })).status).toBe(502)
   expect(calls).toBe(2)
+})
+
+test("caps image retry hints without replaying a generation", async () => {
+  let now = performance.now()
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  try {
+    mockUpstream(() => new Response(null, { status: 429, headers: { "retry-after": "300", "retry-after-ms": "3600000" } }))
+    for (const seconds of [30, 60, 300]) {
+      const limited = await generate({ prompt: "circle" })
+      expect(limited.status).toBe(429)
+      expect(limited.headers.get("retry-after")).toBe(String(seconds))
+      expect(limited.headers.has("retry-after-ms")).toBe(false)
+      expect(limited.headers.get("x-should-retry")).toBe("false")
+      now += seconds * 1_000
+    }
+    expect(calls).toBe(3)
+  } finally {
+    clock.mockRestore()
+  }
 })
 
 test("drain cancels a pending image upload without dispatching it", async () => {

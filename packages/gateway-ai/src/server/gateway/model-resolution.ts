@@ -126,6 +126,12 @@ export async function resolveRealtimeModel(model: string = liveModel): Promise<R
 async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders>>[number], target: Awaited<ReturnType<typeof listModels>>[number]) {
   if (isLiveTarget(provider, target)) return modelNotFound(modelGatewayId(target))
   const protocol = provider.prefix === "codex" ? provider.protocol : target.protocolOverride ?? provider.protocol
+  let apiKeys = await listProviderApiKeys(provider.id)
+  if (provider.prefix === "codex" && target.source === "discovered" && target.discovery?.accountIds.length) {
+    // Discovery records workspace credential row IDs, not the upstream account IDs.
+    const observed = new Set(target.discovery.accountIds)
+    apiKeys = apiKeys.filter(credential => observed.has(credential.id))
+  }
   return {
     upstreamModel: target.upstreamModel || modelGatewayId(target),
     upstreamProtocol: protocol,
@@ -146,7 +152,7 @@ async function resolveProvider(provider: Awaited<ReturnType<typeof listProviders
       providerProtocol: provider.protocol,
       authType: provider.authType,
       headers: provider.headers || {},
-      apiKeys: await listProviderApiKeys(provider.id),
+      apiKeys,
       codex: provider.prefix === "codex",
     },
   }

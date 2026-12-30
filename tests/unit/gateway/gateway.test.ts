@@ -87,6 +87,19 @@ const { collectStreamUsage, isTerminalStreamEvent, normalizeRoutingFailure, prox
 const { drainBackgroundTasks } = await import("../../../packages/platform/src/server/background-tasks")
 const { resolveGatewayModel } = await import("../../../packages/gateway-ai/src/server/gateway/model-resolution")
 const { prepareProviderRequest } = await import("../../../packages/gateway-ai/src/server/gateway/transport")
+const { RetryTraffic } = await import("../../../packages/gateway-ai/src/server/gateway/retry-traffic")
+
+test("successful request completion log reports only fresh work for a first-attempt response", async () => {
+  const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+    method: "POST",
+    headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+    body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+  }))
+  await response.text()
+
+  expect(response.status).toBe(200)
+  expect(mocks.recordLog).toHaveBeenCalledWith("gateway.request.completed", expect.objectContaining({ status: 200, attempt: 1 }))
+})
 
 test("confirmed unavailable Codex models and their aliases cannot reach inference", async () => {
   mocks.listModels.mockResolvedValue([{ id: "removed", providerId: "codex", gatewayModelId: "codex/gpt-5.5", upstreamModel: "gpt-5.5", name: "Retired", enabled: true, source: "discovered", discovery: { stale: true, accountIds: [] } }])
@@ -98,7 +111,7 @@ test("confirmed unavailable Codex models and their aliases cannot reach inferenc
 
 beforeEach(() => {
   let now = 0
-  setGatewayRetryOptionsForTests({ now: () => now, random: () => 0, wait: async ms => { now += ms } })
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { now += ms } })
   mock.clearAllMocks()
   mocks.authenticateProxyKey.mockResolvedValue({
     workspace: { id: "default", storageMode: "scoped" },
@@ -135,8 +148,9 @@ afterEach(async () => {
 })
 
 test("OpenAI-compatible providers forward stable scoped cache keys through normalization and combo fallback", async () => {
-  mocks.listModels.mockResolvedValue(["a", "b"].map(id => ({ id, providerId: "codex", gatewayModelId: `codex/${id}`, upstreamModel: id, name: id, enabled: true })))
-  mocks.listCombos.mockResolvedValue([{ id: "combo", combo: "coding", name: "Coding", members: [{ modelId: "codex/a" }, { modelId: "codex/b" }] }])
+  mocks.listProviders.mockResolvedValue(["a", "b"].map(id => ({ id: `p-${id}`, name: `Provider ${id}`, prefix: `p-${id}`, baseUrl: `https://provider-${id}.test/v1`, protocol: "openai-responses", authType: "none", headers: {}, supportPromptCacheKey: true, enabled: true })))
+  mocks.listModels.mockResolvedValue(["a", "b"].map(id => ({ id, providerId: `p-${id}`, gatewayModelId: `p-${id}/${id}`, upstreamModel: id, name: id, enabled: true })))
+  mocks.listCombos.mockResolvedValue([{ id: "combo", combo: "coding", name: "Coding", members: [{ modelId: "p-a/a" }, { modelId: "p-b/b" }] }])
   const sent: Record<string, unknown>[] = []
   spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => {
     const body = JSON.parse(String(init?.body))
@@ -196,9 +210,9 @@ test("advertises and routes a discovered model unknown to the bundled catalog", 
 })
 
 test("fallback attempts retain client tier, account for each sent override and collect actual served tier", async () => {
-  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://api.example.com", protocol: "openai-responses", authType: "none", headers: {}, enabled: true }])
-  mocks.listModels.mockResolvedValue(["a", "b"].map(id => ({ id, providerId: "p", gatewayModelId: `p/${id}`, name: id, upstreamModel: id, enabled: true })))
-  mocks.listCombos.mockResolvedValue([{ id: "c", combo: "combo", name: "Combo", members: [{ modelId: "p/a", customPayload: { service_tier: "priority" } }, { modelId: "p/b", customPayload: { service_tier: "ultrafast" } }] }])
+  mocks.listProviders.mockResolvedValue(["a", "b"].map(id => ({ id: `p-${id}`, name: `Provider ${id}`, prefix: `p-${id}`, baseUrl: `https://${id}.example.com`, protocol: "openai-responses", authType: "none", headers: {}, enabled: true })))
+  mocks.listModels.mockResolvedValue(["a", "b"].map(id => ({ id, providerId: `p-${id}`, gatewayModelId: `p-${id}/${id}`, name: id, upstreamModel: id, enabled: true })))
+  mocks.listCombos.mockResolvedValue([{ id: "c", combo: "combo", name: "Combo", members: [{ modelId: "p-a/a", customPayload: { service_tier: "priority" } }, { modelId: "p-b/b", customPayload: { service_tier: "ultrafast" } }] }])
   spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => JSON.parse(String(init?.body)).model === "a"
     ? Response.json({ error: { type: "rate_limit_error", message: "Rate limit exceeded." } }, { status: 429 })
     : Response.json({ service_tier: "default", usage: { input_tokens: 10, output_tokens: 1 } })))
@@ -446,6 +460,7 @@ test("returns 429 when budget reservation is denied", async () => {
 
   expect(response.status).toBe(429)
   expect(response.headers.get("retry-after")).toBe("1")
+  expect(response.headers.get("x-should-retry")).toBe("false")
   await expect(response.json()).resolves.toEqual({ error: { message: "Weekly budget exceeded." } })
   expect(mocks.recordLog).toHaveBeenCalledWith("gateway.budget.admission.denied", {
     apiKeyId: "gateway-key",
@@ -456,12 +471,15 @@ test("returns 429 when budget reservation is denied", async () => {
 })
 
 test("tries combo members in order after an upstream failure", async () => {
-  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", protocol: "openai-chat", enabled: true }])
-  mocks.listModels.mockResolvedValue([
-    { id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true, createdAt: new Date().toISOString() },
-    { id: "b", providerId: "p", gatewayModelId: "p/b", name: "B", upstreamModel: "b", enabled: true, createdAt: new Date().toISOString() },
+  mocks.listProviders.mockResolvedValue([
+    { id: "p-a", name: "Provider A", prefix: "p-a", baseUrl: "https://provider-a.test/v1", protocol: "openai-chat", authType: "none", enabled: true },
+    { id: "p-b", name: "Provider B", prefix: "p-b", baseUrl: "https://provider-b.test/v1", protocol: "openai-chat", authType: "none", enabled: true },
   ])
-  mocks.listCombos.mockResolvedValue([{ id: "combo-1", combo: "coding-fallback", name: "Coding fallback", members: ["p/a", "p/b"].map(modelId => ({ modelId, reasoning: { mode: "inherit" as const } })), createdAt: new Date().toISOString() }])
+  mocks.listModels.mockResolvedValue([
+    { id: "a", providerId: "p-a", gatewayModelId: "p-a/a", name: "A", upstreamModel: "a", enabled: true, createdAt: new Date().toISOString() },
+    { id: "b", providerId: "p-b", gatewayModelId: "p-b/b", name: "B", upstreamModel: "b", enabled: true, createdAt: new Date().toISOString() },
+  ])
+  mocks.listCombos.mockResolvedValue([{ id: "combo-1", combo: "coding-fallback", name: "Coding fallback", members: ["p-a/a", "p-b/b"].map(modelId => ({ modelId, reasoning: { mode: "inherit" as const } })), createdAt: new Date().toISOString() }])
   spyOn(fetchTarget, "fetch").mockImplementation(mock()
     .mockResolvedValueOnce(Response.json({ error: { message: "rate limited" } }, { status: 429 }))
     .mockResolvedValueOnce(Response.json({ id: "response-from-b" })))
@@ -475,8 +493,8 @@ test("tries combo members in order after an upstream failure", async () => {
   const response = await proxyGatewayRequest(request)
   expect(readBody).toHaveBeenCalledTimes(1)
   expect(mocks.createGatewayUsageEvent.mock.calls.map(call => call[0])).toMatchObject([
-    { requestedModel: "coding-fallback", gatewayModelId: "p/a" },
-    { requestedModel: "coding-fallback", gatewayModelId: "p/b" },
+    { requestedModel: "coding-fallback", gatewayModelId: "p-a/a" },
+    { requestedModel: "coding-fallback", gatewayModelId: "p-b/b" },
   ])
   expect(response.status).toBe(200)
   await expect(response.json()).resolves.toEqual({ id: "response-from-b" })
@@ -485,8 +503,6 @@ test("tries combo members in order after an upstream failure", async () => {
 })
 
 test("public combo response preserves converted quota status and hides its internal marker", async () => {
-  let now = 0
-  setGatewayRetryOptionsForTests({ now: () => now, random: () => 0, wait: async ms => { now += ms } })
   mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", protocol: "anthropic-messages", enabled: true }])
   mocks.listModels.mockResolvedValue([{ id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true }])
   mocks.listCombos.mockResolvedValue([{ id: "combo", combo: "quota", name: "Quota", members: [{ modelId: "p/a" }] }])
@@ -496,7 +512,7 @@ test("public combo response preserves converted quota status and hides its inter
     body: JSON.stringify({ model: "quota", messages: [{ role: "user", content: "hello" }] }),
   }))
   expect(response.status).toBe(429)
-  expect(fetchMock).toHaveBeenCalledTimes(24)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
   expect(response.headers.has("x-rawroute-quota-failure")).toBe(false)
   expect(await response.json()).toMatchObject({ error: { message: "See billing" } })
 })
@@ -597,15 +613,21 @@ test("deep merges a combo member custom payload and keeps the routed model", asy
   expect(forwarded.messages).toEqual([{ role: "user", content: "hello" }])
 })
 
-test("falls back after a non-terminal provider error regardless of status class", async () => {
-  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", protocol: "openai-chat", enabled: true }])
-  mocks.listModels.mockResolvedValue([
-    { id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true, createdAt: new Date().toISOString() },
-    { id: "b", providerId: "p", gatewayModelId: "p/b", name: "B", upstreamModel: "b", enabled: true, createdAt: new Date().toISOString() },
+test("falls back to another credential and member after an explicit invalid-key rejection", async () => {
+  mocks.listProviders.mockResolvedValue([
+    { id: "p-a", name: "Provider A", prefix: "p-a", baseUrl: "https://provider-a.test/v1", protocol: "openai-chat", authType: "bearer", enabled: true },
+    { id: "p-b", name: "Provider B", prefix: "p-b", baseUrl: "https://provider-b.test/v1", protocol: "openai-chat", authType: "bearer", enabled: true },
   ])
-  mocks.listCombos.mockResolvedValue([{ id: "combo-1", combo: "coding-fallback", name: "Coding fallback", members: ["p/a", "p/b"].map(modelId => ({ modelId, reasoning: { mode: "inherit" as const } })), createdAt: new Date().toISOString() }])
+  mocks.listModels.mockResolvedValue([
+    { id: "a", providerId: "p-a", gatewayModelId: "p-a/a", name: "A", upstreamModel: "a", enabled: true, createdAt: new Date().toISOString() },
+    { id: "b", providerId: "p-b", gatewayModelId: "p-b/b", name: "B", upstreamModel: "b", enabled: true, createdAt: new Date().toISOString() },
+  ])
+  mocks.listProviderApiKeys.mockImplementation(async (providerId: string) => [{
+    id: `key-${providerId}`, providerId, name: `Key ${providerId}`, key: `secret-${providerId}`, enabled: true, createdAt: new Date().toISOString(),
+  }])
+  mocks.listCombos.mockResolvedValue([{ id: "combo-1", combo: "coding-fallback", name: "Coding fallback", members: ["p-a/a", "p-b/b"].map(modelId => ({ modelId, reasoning: { mode: "inherit" as const } })), createdAt: new Date().toISOString() }])
   spyOn(fetchTarget, "fetch").mockImplementation(mock()
-    .mockResolvedValueOnce(Response.json({ error: { message: "credential rejected" } }, { status: 403, headers: { "retry-after": "3700" } }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided" } }, { status: 401, headers: { "retry-after": "3700" } }))
     .mockResolvedValueOnce(Response.json({ id: "response-from-b" })))
 
   const response = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
@@ -618,11 +640,12 @@ test("falls back after a non-terminal provider error regardless of status class"
   expect(globalThis.fetch).toHaveBeenCalledTimes(2)
   const recorded = mocks.createGatewayUsageEvent.mock.calls.map(call => call[0])
   expect(recorded).toHaveLength(2)
-  expect(recorded[0]).toMatchObject({ requestedModel: "coding-fallback", gatewayModelId: "p/a", attemptIndex: 0, requestFinal: false, status: 403 })
-  expect(recorded[1]).toMatchObject({ requestedModel: "coding-fallback", gatewayModelId: "p/b", attemptIndex: 1, requestFinal: true, status: 200 })
+  expect(recorded[0]).toMatchObject({ requestedModel: "coding-fallback", gatewayModelId: "p-a/a", attemptIndex: 0, requestFinal: false, status: 401 })
+  expect(recorded[1]).toMatchObject({ requestedModel: "coding-fallback", gatewayModelId: "p-b/b", attemptIndex: 1, requestFinal: true, status: 200 })
   expect(recorded[0].requestId).toBeString()
   expect(recorded[0].requestId).toBe(recorded[1].requestId)
   expect(recorded[0].id).not.toBe(recorded[1].id)
+  expect(mocks.recordLog).toHaveBeenCalledWith("gateway.request.completed", expect.objectContaining({ status: 200, attempt: 2 }))
 })
 
 test("treats provider model cooldown as an immediate fallback signal", async () => {
@@ -647,52 +670,180 @@ test("treats provider model cooldown as an immediate fallback signal", async () 
   expect(globalThis.fetch).toHaveBeenCalledTimes(2)
 })
 
-test("does not expose a synthetic cooldown or non-limit Retry-After to clients", async () => {
-  spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => Response.json({
-    error: { code: "model_cooldown", message: "All credentials for model codex/gpt-5 are cooling down" },
-  }, { status: 429, headers: { "retry-after": "3700" } })))
-
-  const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
-    method: "POST",
-    headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
-    body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+test("falls back across models after an explicit model_not_found error", async () => {
+  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol: "openai-chat", authType: "none", headers: {}, enabled: true }])
+  mocks.listModels.mockResolvedValue([
+    { id: "a", providerId: "p", gatewayModelId: "p/a", name: "A", upstreamModel: "a", enabled: true, createdAt: new Date().toISOString() },
+    { id: "b", providerId: "p", gatewayModelId: "p/b", name: "B", upstreamModel: "b", enabled: true, createdAt: new Date().toISOString() },
+  ])
+  mocks.listCombos.mockResolvedValue([{ id: "combo-1", combo: "coding-fallback", name: "Coding fallback", members: ["p/a", "p/b"].map(modelId => ({ modelId, reasoning: { mode: "inherit" as const } })), createdAt: new Date().toISOString() }])
+  spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as { model: string }
+    return body.model === "a"
+      ? Response.json({ error: { code: "model_not_found", message: "Model a was not found" } }, { status: 404 })
+      : Response.json({ id: "response-from-b" })
   }))
 
-  expect(response.status).toBe(503)
-  expect(response.headers.has("retry-after")).toBe(false)
-  await expect(response.json()).resolves.toEqual({ error: { code: "upstream_unavailable", message: "Upstream routing is temporarily unavailable." } })
-})
-
-test("does not expose Codex cooldown retry instructions", async () => {
-  spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => Response.json({
-    error: { code: "codex_cooldown", message: "Codex cooldown is still active." },
-  }, { status: 429, headers: { "retry-after": "3700" } })))
-
-  const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+  const response = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
     method: "POST",
     headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
-    body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+    body: JSON.stringify({ model: "coding-fallback", messages: [{ role: "user", content: "hello" }] }),
   }))
 
-  expect(response.status).toBe(503)
-  expect(response.headers.has("retry-after")).toBe(false)
-  await expect(response.json()).resolves.toMatchObject({ error: { code: "upstream_unavailable" } })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual({ id: "response-from-b" })
+  expect(globalThis.fetch).toHaveBeenCalledTimes(2)
 })
 
-test("preserves Retry-After only for an upstream rate limit", async () => {
-  spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => Response.json({
-    error: { code: "rate_limit_exceeded", message: "Requests per minute exceeded" },
-  }, { status: 429, headers: { "retry-after": "120" } })))
+test("rotates to a different credential after an explicit invalid-key rejection", async () => {
+  mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true }])
+  mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "upstream-model", enabled: true }])
+  mocks.listProviderApiKeys.mockResolvedValue(["first", "second"].map((id, index) => ({
+    id, name: id, providerId: "p", key: `secret-${id}`, enabled: true, priority: index, createdAt: "2026-01-01T00:00:00.000Z",
+  })))
+  const authorizations: string[] = []
+  spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => {
+    authorizations.push(new Headers(init?.headers).get("authorization") || "")
+    return authorizations.length === 1
+      ? Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided" } }, { status: 401 })
+      : Response.json({ id: "response-from-second-key" })
+  }))
 
-  const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+  const response = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
     method: "POST",
     headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
-    body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+    body: JSON.stringify({ model: "p/model", messages: [{ role: "user", content: "hello" }] }),
   }))
 
-  expect(response.status).toBe(429)
-  expect(response.headers.get("retry-after")).toBe("120")
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual({ id: "response-from-second-key" })
+  expect(authorizations).toHaveLength(2)
+  expect(new Set(authorizations)).toEqual(new Set(["Bearer secret-first", "Bearer secret-second"]))
 })
+
+for (const [code, hint] of [
+  ["model_cooldown", "3700"], ["codex_cooldown", "3700"], ["combo_cooldown", "3700"],
+  ["combo_rate_limited", "3700"], ["codex_cooldown", "2"],
+] as const) {
+  test(`keeps ${code} with a ${hint}s hint private on the original and cached request`, async () => {
+    const converted = hint === "2"
+    const error = converted ? { error: { code } } : { code }
+    const fetchMock = spyOn(fetchTarget, "fetch").mockImplementation(mock(async () =>
+      Response.json({ error }, { status: 429, headers: { "retry-after": hint } })))
+    const path = converted ? "/v1/chat/completions" : "/v1/responses"
+    const input = converted ? { messages: [{ role: "user", content: "hello" }] } : { input: "hello" }
+    for (let i = 0; i < 2; i++) {
+      const response = await proxyGatewayRequest(new Request(`http://gateway${path}`, {
+        method: "POST",
+        headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+        body: JSON.stringify({ model: "codex/gpt-5", ...input }),
+      }))
+      expect(response.status).toBe(503)
+      expect(response.headers.has("retry-after")).toBe(false)
+      expect(response.headers.get("x-should-retry")).toBe("false")
+      expect([...response.headers.keys()].some(name => name.startsWith("x-rawroute-"))).toBe(false)
+      await expect(response.json()).resolves.toEqual({ error: { code: "upstream_unavailable", message: "Upstream routing is temporarily unavailable." } })
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(mocks.createGatewayUsageEvent).toHaveBeenCalledTimes(1)
+    expect(mocks.createGatewayUsageEvent.mock.calls[0]![0]).toMatchObject({ status: 429, requestFinal: true })
+  })
+}
+
+test("short upstream hints determine the first and second cooldown exactly", async () => {
+  let now = 0
+  const calls: number[] = []
+  const waits: number[] = []
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, wait: async ms => { waits.push(ms); now += ms } })
+  spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => {
+    calls.push(now)
+    if (calls.length > 2) return Response.json({ id: "recovered" })
+    const hint = calls.length === 1 ? "8" : "12"
+    return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": hint } })
+  }))
+  const send = () => proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+    method: "POST", headers: { authorization: "Bearer gateway-secret" },
+    body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+  }))
+  expect((await send()).headers.get("retry-after")).toBe("8")
+  now = 7_999
+  expect((await send()).headers.get("retry-after")).toBe("1")
+  now = 8_000
+  expect((await send()).headers.get("retry-after")).toBe("12")
+  now = 19_999
+  expect((await send()).headers.get("retry-after")).toBe("1")
+  now = 20_000
+  expect((await send()).status).toBe(200)
+  expect(calls).toEqual([0, 8_000, 20_000])
+  expect(waits).toEqual([])
+})
+
+for (const [source, headers, error, delay] of [
+  ["milliseconds", { "retry-after-ms": "150" }, {}, 150],
+  ["fractional JSON", {}, { retry_after: "1.25" }, 1_250],
+  ["seconds", { "retry-after": "3" }, {}, 3_000],
+] as const) {
+  test(`waits only the specified delay for a short hint in ${source}`, async () => {
+    let now = 0
+    const waits: number[] = []
+    setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, wait: async ms => { waits.push(ms); now += ms } })
+    const upstream = spyOn(fetchTarget, "fetch")
+      .mockResolvedValueOnce(Response.json({ error: { code: "rate_limit_exceeded", ...error } }, { status: 429, headers }))
+      .mockResolvedValueOnce(Response.json({ id: "recovered" }))
+    const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+      method: "POST", headers: { authorization: "Bearer gateway-secret" },
+      body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+    }))
+    expect(response.status).toBe(200)
+    expect(waits).toEqual([delay])
+    expect(upstream).toHaveBeenCalledTimes(2)
+  })
+}
+
+for (const [name, status, headers, expected] of [
+  ["long seconds", 429, { "retry-after": "300", "retry-after-ms": "3600000" }, 30],
+  ["short seconds", 429, { "retry-after": "12", "retry-after-ms": "3600000" }, 12],
+  ["milliseconds alone", 503, { "retry-after-ms": "3600000" }, 30],
+  ["partial seconds", 529, { "retry-after-ms": "8500" }, 9],
+  ["HTTP date", 503, { "retry-after": new Date(15_000).toUTCString() }, 15],
+  ["body alone", 429, {}, 30],
+] as const) {
+  test(`uses one effective Retry-After for ${name} in headers, JSON, logs and cooldown`, async () => {
+    const error = { code: status === 429 ? "rate_limit_exceeded" : "overloaded_error", retry_after: "3600", resets_in_seconds: 7200 }
+    const upstream = spyOn(fetchTarget, "fetch").mockImplementation(mock(async () =>
+      Response.json({ error, retry_after: 3600 }, { status, headers })))
+    const send = () => proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+      method: "POST",
+      headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+      body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+    }))
+    const response = await send()
+    expect(response.status).toBe(status)
+    expect(response.headers.get("retry-after")).toBe(String(expected))
+    expect(response.headers.has("retry-after-ms")).toBe(false)
+    expect(await response.json()).toEqual({ error: { ...error, retry_after: String(expected) }, retry_after: expected })
+    expect(mocks.recordLog).toHaveBeenCalledWith("gateway.request.failed",
+      expect.objectContaining({ status, retryAfter: expected }), { level: "warn" })
+    expect((await send()).headers.get("retry-after")).toBe(String(expected))
+    expect(upstream).toHaveBeenCalledTimes(1)
+  })
+}
+
+for (const [status, ms] of [[503, "3e3"], [503, "-1"], [502, "1000"], [504, "1000"]] as const) {
+  test(`does not replay an ambiguous ${status} with retry-after-ms ${ms}`, async () => {
+    const upstream = spyOn(fetchTarget, "fetch").mockImplementation(mock(async () =>
+      Response.json({ error: { message: "provider failed" } }, { status, headers: { "retry-after-ms": ms } })))
+    const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+      method: "POST",
+      headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+      body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+    }))
+    expect(response.status).toBe(status)
+    expect(response.headers.has("retry-after")).toBe(false)
+    expect(response.headers.has("retry-after-ms")).toBe(false)
+    expect(upstream).toHaveBeenCalledTimes(1)
+  })
+}
 
 test("does not forward caller routing control headers to the provider", async () => {
   let forwarded: Headers | undefined
@@ -710,13 +861,19 @@ test("does not forward caller routing control headers to the provider", async ()
   expect(response.headers.has("x-rawroute-combo-terminal")).toBe(false)
 })
 
-test("unclassified 429 is shaped as a 503 without Retry-After", async () => {
-  const response = await normalizeRoutingFailure(Response.json({ error: { message: "temporary failure" } }, { status: 429, headers: { "retry-after": "120" } }))
-  expect(response.status).toBe(503)
-  expect(response.headers.has("retry-after")).toBe(false)
+test("unclassified 429 without limit evidence or a valid Retry-After is shaped as a 503", async () => {
+  for (const hint of [undefined, "soon"]) {
+    const response = await normalizeRoutingFailure(Response.json(
+      { error: { message: "temporary failure" } },
+      { status: 429, ...(hint ? { headers: { "retry-after": hint } } : {}) },
+    ))
+    expect(response.status).toBe(503)
+    expect(response.headers.has("retry-after")).toBe(false)
+    await expect(response.json()).resolves.toEqual({ error: { code: "upstream_unavailable", message: "Upstream routing is temporarily unavailable." } })
+  }
 })
 
-test("does not trust an unclassified upstream 429 as proof of exhausted usage", async () => {
+test("caps a valid Retry-After on an opaque upstream 429", async () => {
   spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => Response.json({
     error: { code: "upstream_error", message: "Temporary provider failure" },
   }, { status: 429, headers: { "retry-after": "3700" } })))
@@ -727,9 +884,86 @@ test("does not trust an unclassified upstream 429 as proof of exhausted usage", 
     body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
   }))
 
-  expect(response.status).toBe(503)
-  expect(response.headers.has("retry-after")).toBe(false)
+  expect(response.status).toBe(429)
+  expect(response.headers.get("retry-after")).toBe("30")
+  await expect(response.json()).resolves.toMatchObject({ error: { code: "upstream_error", message: "Temporary provider failure" } })
 })
+
+for (const status of [503, 529]) {
+  test(`preserves a valid overload Retry-After on upstream ${status}`, async () => {
+    const upstream = Response.json({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, { status, headers: { "retry-after": "30" } })
+    const response = await normalizeRoutingFailure(upstream)
+    expect(response.status).toBe(status)
+    expect(response.headers.get("retry-after")).toBe("30")
+    await expect(response.json()).resolves.toMatchObject({ error: { message: "Overloaded" } })
+  })
+}
+
+for (const [status, error] of [
+  [500, { message: "Internal server error" }],
+  [502, { message: "Bad gateway" }],
+  [504, { message: "Gateway timeout" }],
+  [401, { message: "Unauthorized" }],
+  [403, { message: "Forbidden" }],
+] as const) {
+  test(`does not forward Retry-After or add client instructions on ambiguous upstream ${status}`, async () => {
+    const response = await normalizeRoutingFailure(Response.json({ error }, { status, headers: { "retry-after": "30" } }))
+    expect(response.status).toBe(status)
+    expect(response.headers.has("retry-after")).toBe(false)
+    await expect(response.json()).resolves.toEqual({ error })
+  })
+}
+
+for (const [path, protocol, payload, upstreamError] of [
+  ["/v1/chat/completions", "openai-chat", { model: "p/model", messages: [{ role: "user", content: "hello" }] }, { error: { code: "rate_limit_exceeded", message: "Requests per minute exceeded" } }],
+  ["/v1/responses", "openai-responses", { model: "p/model", input: "hello" }, { error: { code: "rate_limit_exceeded", message: "Requests per minute exceeded" } }],
+  ["/v1/messages", "anthropic-messages", { model: "p/model", max_tokens: 16, messages: [{ role: "user", content: "hello" }] }, { type: "error", error: { type: "rate_limit_error", message: "Rate limit exceeded" } }],
+] as const) {
+  test(`${path} marks a final throttled failure as non-retryable and caps Retry-After`, async () => {
+    mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol, authType: "none", headers: {}, enabled: true }])
+    mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "model", enabled: true }])
+    spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => Response.json(upstreamError, {
+      status: 429,
+      headers: { "content-type": "application/json", "retry-after": "120", "x-should-retry": "true" },
+    })))
+
+    const response = await proxyGatewayRequest(new Request(`http://gateway${path}`, {
+      method: "POST",
+      headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }))
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get("retry-after")).toBe("30")
+    expect(response.headers.get("x-should-retry")).toBe("false")
+  })
+}
+
+for (const [path, protocol, payload] of [
+  ["/v1/chat/completions", "openai-chat", { model: "p/model", messages: [{ role: "user", content: "hello" }] }],
+  ["/v1/responses", "openai-responses", { model: "p/model", input: "hello" }],
+  ["/v1/messages", "anthropic-messages", { model: "p/model", max_tokens: 16, messages: [{ role: "user", content: "hello" }] }],
+] as const) {
+  test(`${path} strips a provider redirect Location without retrying the POST`, async () => {
+    mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol, authType: "none", headers: {}, enabled: true }])
+    mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "model", enabled: true }])
+    const fetchMock = spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => new Response(null, {
+      status: 307,
+      headers: { location: "https://redirect.example.test/next", "x-should-retry": "true" },
+    })))
+
+    const response = await proxyGatewayRequest(new Request(`http://gateway${path}`, {
+      method: "POST",
+      headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(response.ok).toBe(false)
+    expect(response.headers.has("location")).toBe(false)
+    expect(response.headers.get("x-should-retry")).toBe("false")
+  })
+}
 
 test("skips an unavailable combo member and does not expose its internal retry marker", async () => {
   mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", protocol: "openai-chat", enabled: true }])
@@ -1114,7 +1348,7 @@ test("reports a Rosetta request error before budget admission or upstream I/O", 
   expect(mocks.reserveBudgetAdmission).not.toHaveBeenCalled()
 })
 
-test("preserves an Anthropic rate-limit classification and Retry-After across Chat conversion", async () => {
+test("preserves an Anthropic rate-limit classification with a capped Retry-After across Chat conversion", async () => {
   mocks.listProviders.mockResolvedValue([{ id: "anthropic", name: "Anthropic", prefix: "a", baseUrl: "https://anthropic.test", protocol: "anthropic-messages", authType: "none", enabled: true }])
   mocks.listModels.mockResolvedValue([{ id: "a-model", providerId: "anthropic", gatewayModelId: "a/model", name: "Model", upstreamModel: "model", enabled: true }])
   spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => new Response(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Please wait before trying again." } }), {
@@ -1127,9 +1361,35 @@ test("preserves an Anthropic rate-limit classification and Retry-After across Ch
     body: JSON.stringify({ model: "a/model", messages: [{ role: "user", content: "hello" }] }),
   }))
   expect(response.status).toBe(429)
-  expect(response.headers.get("retry-after")).toBe("80")
+  expect(response.headers.get("retry-after")).toBe("30")
   await expect(response.json()).resolves.toMatchObject({ error: { type: "rate_limit_error", message: "Please wait before trying again." } })
 })
+
+for (const [name, status, body, contentType, retryAfter, posts] of [
+  ["plain-text 429", 429, "Too many requests", "text/plain", undefined, 2],
+  ["nested-JSON 429", 429, JSON.stringify({ error: { error: { code: "rate_limit_exceeded" } } }), "application/json", undefined, 2],
+  ["explicit gateway_timeout 503", 503, JSON.stringify({ error: { code: "gateway_timeout" } }), "application/json", "60", 1],
+] as const) {
+  test(`${name} stays public-safe after protocol conversion (${posts} POST${posts === 1 ? "" : "s"})`, async () => {
+    mocks.listProviders.mockResolvedValue([{ id: "anthropic", name: "Anthropic", prefix: "a", baseUrl: "https://anthropic.test", protocol: "anthropic-messages", authType: "none", enabled: true }])
+    mocks.listModels.mockResolvedValue([{ id: "a-model", providerId: "anthropic", gatewayModelId: "a/model", name: "Model", upstreamModel: "model", enabled: true }])
+    const fetchMock = spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => new Response(body, {
+      status,
+      headers: { "content-type": contentType, ...(retryAfter ? { "retry-after": retryAfter } : {}) },
+    })))
+    const response = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+      body: JSON.stringify({ model: "a/model", messages: [{ role: "user", content: "hello" }] }),
+    }))
+    expect(fetchMock).toHaveBeenCalledTimes(posts)
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method === "POST")).toBe(true)
+    expect(response.status).toBe(status)
+    expect(response.headers.get("x-should-retry")).toBe("false")
+    expect(response.headers.has("retry-after")).toBe(false)
+    expect([...response.headers.keys()].filter((key) => key.startsWith("x-rawroute-"))).toEqual([])
+  })
+}
 
 function chatUpstreamUsageStream() {
   return [
@@ -1376,8 +1636,10 @@ for (const path of ["/v1/chat/completions", "/v1/messages"]) {
     mocks.listProviderApiKeys.mockResolvedValue(["a", "b"].map((id, index) => ({ id, name: id, providerId: "p", key: id, enabled: true, priority: index, createdAt: "2026-01-01T00:00:00.000Z" })))
     mocks.getBudgetRequestState.mockResolvedValue({ estimatedUsage: { input: 50, output: 10 }, estimatedCostMicros: 70 })
     let calls = 0
-    spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => {
-      if (++calls === 1) return Response.json({ error: { code: "rate_limit_exceeded" }, usage: { prompt_tokens: 4, completion_tokens: 1 } }, { status: 429, headers: { "retry-after": "600" } })
+    const authorizations: string[] = []
+    spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => {
+      authorizations.push(new Headers(init?.headers).get("authorization") || "")
+      if (++calls === 1) return Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided" }, usage: { prompt_tokens: 4, completion_tokens: 1 } }, { status: 401 })
       return Response.json({ error: { message: "invalid request" }, usage: { prompt_tokens: 12, completion_tokens: 3 } }, { status: 400 })
     }))
     const response = await proxyGatewayRequest(new Request("http://gateway" + path, {
@@ -1386,9 +1648,10 @@ for (const path of ["/v1/chat/completions", "/v1/messages"]) {
     }))
     expect(response.status).toBe(400)
     expect(calls).toBe(2)
+    expect(new Set(authorizations).size).toBe(2)
     const entries = mocks.createGatewayUsageEvent.mock.calls.map(([event]) => event)
     expect(entries).toHaveLength(2)
-    expect(entries[0]).toMatchObject({ metrics: { input: 4, output: 1 }, status: 429, attemptIndex: 0, requestFinal: false })
+    expect(entries[0]).toMatchObject({ metrics: { input: 4, output: 1 }, status: 401, attemptIndex: 0, requestFinal: false })
     expect(entries[1]).toMatchObject({ metrics: { input: 12, output: 3 }, status: 400, attemptIndex: 1, requestFinal: true })
     for (const event of entries) {
       expect(event.assumedCostMicros).toBeUndefined()

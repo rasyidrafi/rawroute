@@ -18,8 +18,9 @@ import { collectStreamUsage } from "./stream-usage"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { providerCredentialScheduler, type ProviderCredentialAdmission, type ProviderCredentialScheduler } from "./provider-credential-scheduler"
 import { classifyUpstreamFailure, GatewayRetry } from "./retry"
+import { retryAfterMs, routingUnavailable } from "./retry-failure"
+import { bodyRetryAfterMs, limitBodyRetryAfter } from "../upstream-failure"
 import { gatewayDrainSignal } from "./admission"
-import { upstreamFailure } from "../upstream-failure"
 import { recordLog } from "../logging"
 import { museToolNamespaces } from "./muse-tool-namespaces"
 
@@ -187,12 +188,16 @@ function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, 
       baseURL: resolved.upstream!.baseUrl,
       fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
         const context = init?.signal ? codexRetrySignals.get(init.signal) : undefined
-        if (init?.method?.toUpperCase() === "POST") {
+        const method = init?.method?.toUpperCase()
+        if (method === "POST") {
+          if (init?.signal?.aborted) throw init.signal.reason ?? new Error("Aborted")
           if (gatewayDrainSignal().aborted) throw new CodexPreDispatchError("drain")
-          if (context && !context.retry.canDispatch(context.target)) throw new CodexPreDispatchError("unavailable")
-          if (context) context.retry.dispatched(context.target)
+          if (!context || !context.retry.canDispatch(context.target)) {
+            throw new CodexPreDispatchError("unavailable")
+          }
+          context.retry.dispatched(context.target)
         }
-        return globalThis.fetch(input, init?.method?.toUpperCase() === "POST" ? { ...init, redirect: "manual" } : init)
+        return globalThis.fetch(input, method === "POST" ? { ...init, redirect: "manual" } : init)
       }, { preconnect: globalThis.fetch.preconnect }),
     })
     codexTransportSessions.set(transport, state)
@@ -276,10 +281,6 @@ function noDispatch(response: Response) {
   return response
 }
 
-function lastProviderFailure(retry: GatewayRetry | undefined, fallback: Response) {
-  return noDispatch(retry?.previousFailure() || fallback)
-}
-
 function ambiguousProviderFailure() {
   return localProviderError(502, "provider_request_outcome_unknown", "The provider request did not complete. It was not retried because its outcome is unknown.", { terminal: true })
 }
@@ -328,16 +329,19 @@ function upstreamHeaders(request: Request, upstream: NonNullable<ResolvedGateway
   return headers
 }
 
-function eligibleCredentials(resolved: ResolvedGatewayModel): Array<ProviderApiKey | undefined> {
-  const upstream = resolved.upstream
-  if (!upstream) return []
-  if (upstream.codex) return upstream.apiKeys.filter((key) => key.enabled && key.credentialKind === "codex-oauth")
-  if (upstream.authType === "none") return [undefined]
-  return upstream.apiKeys.filter((key) => key.enabled && key.credentialKind !== "codex-oauth" && key.key.trim())
-}
-
-export function gatewayMemberTargetKeys(resolved: ResolvedGatewayModel, retry: GatewayRetry) {
-  return eligibleCredentials(resolved).map(credential => retry.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId || "", resolved.upstreamModel, credential?.id || "__none__"))
+function providerTargetKey(retry: GatewayRetry, resolved: ResolvedGatewayModel, credential?: ProviderApiKey) {
+  return retry.key(
+    resolved.shared?.ownerWorkspaceId || currentWorkspaceId(),
+    resolved.providerId || "",
+    resolved.upstreamModel,
+    credential?.id || "__none__",
+    {
+      accountId: credential?.accountId,
+      endpoint: resolved.upstream?.baseUrl,
+      // Failure recording and subsequent candidates compare key material across rows.
+      keyFingerprint: retry.count && !resolved.upstream?.codex ? credentialFingerprint(credential) : undefined,
+    },
+  )
 }
 
 function expired(expiresAt: string | undefined) {
@@ -474,7 +478,7 @@ function bodyView(bytes: Uint8Array) {
   return bytes.buffer instanceof ArrayBuffer ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Buffer.from(bytes)
 }
 
-async function makeCodexUpstreamResponse(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey, prepared: PreparedProviderRequest, abort: AbortController, caller?: GatewayCaller, retry?: GatewayRetry, target?: string) {
+async function makeCodexUpstreamResponse(request: Request, resolved: ResolvedGatewayModel, credential: ProviderApiKey, prepared: PreparedProviderRequest, abort: AbortController, retry: GatewayRetry, target: string, caller?: GatewayCaller) {
   const upstream = resolved.upstream!
   const headers = upstreamHeaders(request, upstream, prepared.stream, credential)
   const signal = AbortSignal.any([request.signal, abort.signal])
@@ -484,13 +488,12 @@ async function makeCodexUpstreamResponse(request: Request, resolved: ResolvedGat
   const hint = request.headers.get("session-id")
   const sessionId = hint && /^[a-zA-Z0-9._:-]{1,256}$/.test(hint) ? hint : cacheSession
   if (sessionId && !headers.has("session-id")) headers.set("session-id", sessionId)
-  if (retry && target) codexRetrySignals.set(signal, { retry, target })
+  codexRetrySignals.set(signal, { retry, target })
   const path = `/v1/responses${new URL(request.url).search}`
   const body = bodyView(prepared.body)
   const send = () => transport.request(path, { method: "POST", headers, body, signal, cache: "no-store" })
-  let response = await send()
+  const response = await send()
   if (response.status === 401 && sessionState?.lastSession?.refreshToken) {
-    if (!retry) await response.body?.cancel().catch(() => undefined)
     const usedAccessToken = sessionState.lastSession.accessToken
     try {
       const current = await loadSession()
@@ -498,9 +501,9 @@ async function makeCodexUpstreamResponse(request: Request, resolved: ResolvedGat
         const { refreshCodexCredentialSession } = await import("../codex/login")
         await refreshCodexCredentialSession(resolved.providerId!, credential.id)
       }
-    } catch (error) { if (!retry) throw error; if (target) retry.block(target) }
-    if (retry && target) return response
-    response = await send()
+    } catch {
+      retry.block(target)
+    }
   }
   if (capture) codexResponseCaptures.set(response, capture)
   return response
@@ -514,7 +517,7 @@ export interface GatewayUpstreamResponse {
 }
 
 type FailureObserver = (status: number, usage?: UsageMetrics) => void
-type ProviderFailure = ReturnType<typeof providerFailure>
+type ProviderFailure = ReturnType<typeof providerFailure> & { classification: ReturnType<typeof classifyUpstreamFailure> }
 
 function providerFailure(response: Response, body: Uint8Array, protocol: Protocol, onFailure?: FailureObserver) {
   const { payload, usage } = parseProviderResponse(body, serviceTierProfile(protocol))
@@ -525,8 +528,17 @@ function providerFailure(response: Response, body: Uint8Array, protocol: Protoco
 function responseFromProviderFailure(failure: ProviderFailure, clientProtocol: Protocol, upstreamProtocol: Protocol, terminal = false): GatewayUpstreamResponse {
   const { payload, usage } = failure
   const responseHeadersForFailure = responseHeaders(failure.headers)
-  if (classifyUpstreamFailure(failure.status, failure.body) === "quota") responseHeadersForFailure.set("x-rawroute-quota-failure", "1")
+  // Protocol conversion may discard a plain-text or nested provider limit signal.
+  if (failure.classification === "quota" || failure.classification === "rate-limit") {
+    responseHeadersForFailure.set("x-rawroute-quota-failure", "1")
+  }
+  if ((failure.status === 503 || failure.status === 529) && failure.classification !== "retryable") {
+    responseHeadersForFailure.delete("retry-after")
+  }
   if (terminal) responseHeadersForFailure.set("x-rawroute-combo-terminal", "1")
+  if (failure.status === 429 && (failure.classification === "model" || failure.classification === "cooldown")) {
+    return { usage, response: routingUnavailable(responseHeadersForFailure) }
+  }
   if (clientProtocol === upstreamProtocol) {
     return { usage, response: new Response(bodyView(failure.body), { status: failure.status, statusText: failure.statusText, headers: responseHeadersForFailure }) }
   }
@@ -534,6 +546,35 @@ function responseFromProviderFailure(failure: ProviderFailure, clientProtocol: P
   headers.set("content-type", "application/json")
   headers.delete("content-length")
   return { usage, response: Response.json(makeClientError(clientProtocol, upstreamErrorDetails(payload)), { status: failure.status, statusText: failure.statusText, headers }) }
+}
+
+function recordProviderFailure(
+  retry: GatewayRetry,
+  key: string,
+  response: Response,
+  body: Uint8Array,
+  upstreamProtocol: Protocol,
+  clientProtocol: Protocol,
+  onFailure?: FailureObserver,
+) {
+  const base = providerFailure(response, body, upstreamProtocol, onFailure)
+  const bodyHint = body.byteLength <= 8_192 ? bodyRetryAfterMs(base.payload) : undefined
+  if (bodyHint !== undefined && retryAfterMs(base.headers, Date.now()) === undefined) {
+    base.headers.set("retry-after-ms", String(bodyHint))
+  }
+  const classification = classifyUpstreamFailure(response.status, body, base.headers)
+  const failure: ProviderFailure = { ...base, classification }
+  if (retry.failed(key, response.status, base.headers, classification)) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
+  if (clientProtocol === upstreamProtocol && failure.payload && bodyHint !== undefined) {
+    const seconds = Number(failure.headers.get("retry-after") ?? NaN)
+    if (Number.isFinite(seconds) && limitBodyRetryAfter(failure.payload, seconds)) {
+      failure.body = new TextEncoder().encode(JSON.stringify(failure.payload))
+      failure.headers.delete("etag")
+    }
+  }
+  const terminal = retry.terminal
+  retry.rememberFailure(responseFromProviderFailure(failure, clientProtocol, upstreamProtocol, terminal).response)
+  return { failure, terminal }
 }
 
 function responseReferencesForOrdinaryRequest(payload: Record<string, unknown>, clientProtocol: Protocol, resolved: ResolvedGatewayModel, caller: GatewayCaller | undefined) {
@@ -623,10 +664,10 @@ function orderRetryCredentials(retry: GatewayRetry, credentials: ProviderApiKey[
   return prioritized.map(key => byKey.get(key)!)
 }
 
-async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayModel, converted: PreparedProviderRequest, clientProtocol: Protocol, caller?: GatewayCaller, retry?: GatewayRetry, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
+async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayModel, converted: PreparedProviderRequest, clientProtocol: Protocol, retry: GatewayRetry, caller?: GatewayCaller, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
-  const credentials = eligibleCredentials(resolved).filter((credential): credential is ProviderApiKey => credential !== undefined)
-  if (!credentials.length) return { response: localProviderError(503, "provider_credentials_unavailable", "No enabled Codex accounts are available.") }
+  const credentials = upstream.apiKeys.filter((key) => key.enabled && key.credentialKind === "codex-oauth")
+  if (!credentials.length) return { response: noDispatch(retry.previousFailure() ?? localProviderError(503, "provider_credentials_unavailable", "No enabled Codex accounts are available.")) }
   let preferred: ReturnType<typeof preferredCodexCredential>
   try { preferred = preferredCodexCredential(request, converted.payload, resolved, caller) }
   catch { return { response: continuationConflict() } }
@@ -636,32 +677,36 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     if (selected) credentials.splice(0, credentials.length, selected, ...credentials.filter((credential) => credential.id !== selected.id))
   }
   let lastFailure: ProviderFailure | undefined
-  const dispatchesBefore = retry?.count
+  const dispatchesBefore = retry.count
   let skippedByRetry = false
   const pinned = preferred?.continuation === true
-  const targetKey = (credential: ProviderApiKey) => retry!.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId || "", resolved.upstreamModel, credential.id)
-  const keys = retry ? credentials.map(targetKey) : []
-  const orderedCredentials = retry ? orderRetryCredentials(retry, credentials, keys, probeKey) : credentials
+  const keys = credentials.map(credential => providerTargetKey(retry, resolved, credential))
+  const orderedCredentials = orderRetryCredentials(retry, credentials, keys, probeKey)
   const memberKeys = pinned ? keys.filter((_, index) => credentials[index]!.id === preferred?.credentialId) : keys
-  for (const [index, credential] of orderedCredentials.entries()) {
+  for (const credential of orderedCredentials) {
     if (request.signal.aborted) throw request.signal.reason
-    if (retry && gatewayDrainSignal().aborted) return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
+    if (gatewayDrainSignal().aborted) return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
     if (pinned && credential.id !== preferred?.credentialId) continue
-    const target = retry?.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId || "", resolved.upstreamModel, credential.id)
-    if (pinned && retry && target) retry.pin(target)
-    if (retry && target && !retry.canDispatch(target)) { skippedByRetry = true; continue }
+    const target = providerTargetKey(retry, resolved, credential)
+    if (pinned) retry.pin(target)
+    if (!retry.canDispatch(target)) { skippedByRetry = true; continue }
     const abort = new AbortController()
-    const dispatchesBeforeCredential = retry?.count
+    const dispatchesBeforeCredential = retry.count
     let response: Response
-    try { response = await makeCodexUpstreamResponse(request, resolved, credential, converted, abort, caller, retry, target) }
+    try { response = await makeCodexUpstreamResponse(request, resolved, credential, converted, abort, retry, target, caller) }
     catch (error) {
       abort.abort()
       if (request.signal.aborted) throw request.signal.reason
       if (error instanceof CodexPreDispatchError) {
-        if (error.reason === "unavailable") { skippedByRetry = true; continue }
+        if (error.reason === "unavailable") {
+          // A failed session refresh must not keep waking an otherwise ready target.
+          retry.block(target)
+          skippedByRetry = true
+          continue
+        }
         return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
       }
-      if (!pinned && probeKey && retry && target === probeKey && retry.count === dispatchesBeforeCredential) {
+      if (!pinned && probeKey && target === probeKey && retry.count === dispatchesBeforeCredential) {
         probeKey = undefined
         continue
       }
@@ -671,19 +716,18 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       let body: Uint8Array
       try { body = new Uint8Array(await response.arrayBuffer()) }
       catch { abort.abort(); return { response: ambiguousProviderFailure() } }
-      const failure = providerFailure(response, body, upstream.protocol, onFailure)
-      lastFailure = failure
-      if (retry && target) {
-        const details = await upstreamFailure(new Response(bodyView(body), { headers: failure.headers }))
-        if (details.retrySeconds && !failure.headers.has("retry-after")) failure.headers.set("retry-after", String(details.retrySeconds))
-        if (retry.failed(target, response.status, failure.headers, classifyUpstreamFailure(response.status, body))) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
-        retry.rememberFailure(responseFromProviderFailure(failure, clientProtocol, upstream.protocol).response)
-        if (retry.preferredProbe(memberKeys) === target) return { ...responseFromProviderFailure(failure, clientProtocol, upstream.protocol), probe: { key: target, memberKeys } }
+      const recorded = recordProviderFailure(retry, target, response, body, upstream.protocol, clientProtocol, onFailure)
+      lastFailure = recorded.failure
+      if (recorded.terminal) return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol, true)
+      if (retry.preferredProbe(memberKeys) === target) return {
+        ...responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol),
+        probe: { key: target, memberKeys },
       }
-      if (!pinned && index < orderedCredentials.length - 1) continue
-      return responseFromProviderFailure(failure, clientProtocol, upstream.protocol, pinned && !retry)
+      if (pinned) return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol)
+      continue
     }
 
+    retry.succeeded()
     // Codex can return SSE without a media type, which Bun may expose as octet-stream.
     const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
     const inferredStream = converted.stream && (!mediaType || mediaType === "application/octet-stream")
@@ -706,15 +750,17 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     return providerJsonResponse(upstreamBody, response, converted, upstream.protocol,
       payload => rememberCodexResponse(codexCapture, payload))
   }
-  if (skippedByRetry && retry && retry.count === dispatchesBefore) {
-    return { response: noDispatch(retry.previousFailure() || localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.")) }
+  if (retry.count === dispatchesBefore) {
+    const fallback = skippedByRetry ? retry.previousFailure() || retry.cooldownFailure() : retry.cooldownFailure()
+    if (fallback) return { response: noDispatch(fallback) }
+    if (skippedByRetry) return { response: noDispatch(localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.")) }
   }
   return lastFailure
     ? responseFromProviderFailure(lastFailure, clientProtocol, upstream.protocol)
     : { response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
 }
 
-async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatewayModel, prepared: PreparedProviderRequest, clientProtocol: Protocol, caller: GatewayCaller | undefined, scheduler: ProviderCredentialScheduler, retry?: GatewayRetry, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
+async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatewayModel, prepared: PreparedProviderRequest, clientProtocol: Protocol, caller: GatewayCaller | undefined, scheduler: ProviderCredentialScheduler, retry: GatewayRetry, probeKey?: string, onFailure?: FailureObserver): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream!
   if (!resolved.providerId) return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.") }
   const body = bodyView(prepared.body)
@@ -730,22 +776,21 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
   const responseCaptureEnabled = namespace !== undefined && clientProtocol === "openai-responses" && upstream.protocol === "openai-responses"
   const attemptedCredentialIds = new Set<string>()
   const sessionScopeHash = caller ? sessionPromptCacheScope(request.headers, caller.workspaceId, caller.gatewayKeyId) : undefined
-  const targetKey = (credential: ProviderApiKey | undefined) => retry?.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId!, resolved.upstreamModel, credential?.id || "__none__")
+  const targetKey = (credential: ProviderApiKey | undefined) => providerTargetKey(retry, resolved, credential)
   let lastFailure: ProviderFailure | undefined
+  const dispatchesAtEntry = retry.count
   const blockedFailure = (failure: ProviderFailure, skipped = false) => {
     const result = responseFromProviderFailure(failure, clientProtocol, upstream.protocol)
-    if (skipped) noDispatch(result.response)
+    if (skipped && retry.count === dispatchesAtEntry) noDispatch(result.response)
     return { kind: "blocked" as const, ...result }
   }
   let override = probeKey
-  const dispatchesAtEntry = retry?.count
   let skippedByRetry = false
-  let skippedFailure: Response | undefined
   let memberKeys: string[] = []
 
   while (true) {
     if (request.signal.aborted) throw request.signal.reason
-    if (retry && gatewayDrainSignal().aborted) return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
+    if (gatewayDrainSignal().aborted) return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
     type DispatchResult =
       | { kind: "dispatched"; pending: Promise<Response>; signal: AbortSignal; abort: AbortController; credential?: ProviderApiKey; lease?: Extract<ProviderCredentialAdmission, { ok: true }> }
       | { kind: "retry" }
@@ -779,6 +824,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           return lastFailure ? blockedFailure(lastFailure) : { kind: "blocked", response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
         }
 
+        let continuationCredential: ProviderApiKey | undefined
         if (continuation.credential) {
           if (continuation.credential.credentialId === null) {
             if (upstream.authType !== "none") return { kind: "blocked", response: continuationUnavailable() }
@@ -787,18 +833,18 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
             if (!original || credentialFingerprint(original) !== continuation.credential.keyFingerprint) {
               return { kind: "blocked", response: continuationUnavailable() }
             }
+            continuationCredential = original
           }
-          if (retry) retry.pin(retry.key(resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), resolved.providerId!, resolved.upstreamModel, continuation.credential.credentialId || "__none__"))
+          retry.pin(providerTargetKey(retry, resolved, continuationCredential))
         }
 
         const keys: string[] = []
-        if (retry) for (const candidate of credentials) {
-          const key = targetKey(candidate)!
+        for (const candidate of credentials) {
+          const key = targetKey(candidate)
           keys.push(key)
           if (!retry.canDispatch(key)) {
             attemptedCredentialIds.add(candidate?.id || "__none__")
             skippedByRetry = true
-            if (!skippedFailure && retry.previousFailure()) skippedFailure = retry.previousFailure()
           }
         }
         memberKeys = continuation.credential ? keys.filter((_, index) => (credentials[index]?.id || null) === continuation.credential!.credentialId) : keys
@@ -810,8 +856,8 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         let lease: Extract<ProviderCredentialAdmission, { ok: true }> | undefined
         if (usesCredentialScheduler) {
           const eligible = credentials.filter((value): value is ProviderApiKey => value !== undefined)
-          const rotate = retry && (override !== undefined || retry.hasDispatched(keys))
-          const ordered = rotate && retry ? orderRetryCredentials(retry, eligible, keys, override) : eligible
+          const rotate = override !== undefined || retry.hasDispatched(keys)
+          const ordered = rotate ? orderRetryCredentials(retry, eligible, keys, override) : eligible
           override = undefined
           let admission: ProviderCredentialAdmission
           do {
@@ -825,26 +871,19 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
               ...(continuation.credential?.credentialId ? { requiredCredentialId: continuation.credential.credentialId } : candidate ? { requiredCredentialId: candidate.id } : {}),
             })
             if (admission.ok || !candidate || continuation.continuation || admission.reason === "no_eligible_credentials" || admission.reason === "required_credential_unavailable") break
-            retry!.scheduleAdmission(admission.reason, admission.retryAfterMs, [targetKey(candidate)!])
+            retry.scheduleAdmission(admission.reason, admission.retryAfterMs, [targetKey(candidate)])
             recordLog("gateway.retry.scheduled", { reason: admission.reason })
             attemptedCredentialIds.add(candidate.id)
           } while (ordered.some(item => !attemptedCredentialIds.has(item.id)))
           if (!admission.ok) {
-            if (retry && admission.reason !== "no_eligible_credentials" && admission.reason !== "required_credential_unavailable") {
-              retry.scheduleAdmission(admission.reason, admission.retryAfterMs, credentials.filter(candidate => !attemptedCredentialIds.has(candidate?.id || "__none__")).map(candidate => targetKey(candidate)!))
+            if (admission.reason !== "no_eligible_credentials" && admission.reason !== "required_credential_unavailable") {
+              retry.scheduleAdmission(admission.reason, admission.retryAfterMs, credentials.filter(candidate => !attemptedCredentialIds.has(candidate?.id || "__none__")).map(candidate => targetKey(candidate)))
               recordLog("gateway.retry.scheduled", { reason: admission.reason })
             }
-            const hasAlternative = retry && credentials.some((candidate) => {
-              const key = targetKey(candidate)!
-              return !attemptedCredentialIds.has(candidate?.id || "__none__") && retry.canDispatch(key)
-            })
             if (lastFailure && !continuation.continuation) {
               return blockedFailure(lastFailure, true)
             }
-            if (hasAlternative && !continuation.continuation && admission.reason !== "no_eligible_credentials" && admission.reason !== "required_credential_unavailable") {
-              return { kind: "blocked", response: noDispatch(providerAdmissionFailure(admission)) }
-            }
-            return { kind: "blocked", response: noDispatch(providerAdmissionFailure(admission, continuation.continuation && !retry)) }
+            return { kind: "blocked", response: noDispatch(providerAdmissionFailure(admission)) }
           }
           lease = admission
           credential = admission.credential
@@ -867,35 +906,43 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           }
         }
 
-        if (request.signal.aborted || (retry && gatewayDrainSignal().aborted) || (retry && retry.count >= 24)) {
+        const key = targetKey(credential)
+        if (request.signal.aborted) {
           lease?.cancelBeforeDispatch()
-          if (!request.signal.aborted && retry && retry.count >= 24) return { kind: "blocked", response: noDispatch(lastProviderFailure(retry, localProviderError(503, "retry_dispatch_limit", "The retry dispatch limit was reached."))) }
-          if (!request.signal.aborted) return { kind: "blocked", response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
           return { kind: "aborted" }
+        }
+        if (gatewayDrainSignal().aborted) {
+          lease?.cancelBeforeDispatch()
+          return { kind: "blocked", response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
+        }
+        if (!retry.canDispatch(key)) {
+          lease?.cancelBeforeDispatch()
+          skippedByRetry = true
+          return { kind: "blocked", response: retry.previousFailure() || retry.cooldownFailure() || localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
         }
         if (credential) attemptedCredentialIds.add(credential.id)
         else attemptedCredentialIds.add("__none__")
         const abort = new AbortController()
-        let dispatched = false
+        let pending: Promise<Response> | undefined
         try {
           const headers = new Headers(baseHeaders)
           if (credential && upstream.authType === "bearer") headers.set("authorization", `Bearer ${credential.key}`)
           if (credential && upstream.authType === "x-api-key") headers.set("x-api-key", credential.key)
           const signal = AbortSignal.any([request.signal, abort.signal])
-          const pending = fetch(url, { method: "POST", headers, body, signal, cache: "no-store", redirect: "manual" })
-          const key = targetKey(credential)
-          if (retry && key) retry.dispatched(key)
+          pending = fetch(url, { method: "POST", headers, body, signal, cache: "no-store", redirect: "manual" })
+          retry.dispatched(key)
           lease?.markDispatched()
-          dispatched = true
           return { kind: "dispatched", pending, signal, abort, credential, lease }
         } catch {
-          abort.abort()
-          if (!dispatched) {
+          if (!pending) {
+            abort.abort()
             lease?.cancelBeforeDispatch()
             if (request.signal.aborted) return { kind: "aborted" }
             if (continuation.continuation) return { kind: "blocked", response: continuationUnavailable() }
             return { kind: "retry" }
           }
+          void pending.catch(() => undefined)
+          abort.abort()
           lease?.release()
           return { kind: "blocked", response: ambiguousProviderFailure() }
         }
@@ -908,9 +955,16 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
       return { response: localProviderError(503, "provider_configuration_unavailable", "Provider configuration is temporarily unavailable.", { terminal: continuation.continuation }) }
     }
     if (dispatch.kind === "blocked") {
-      if (retry && retry.count === dispatchesAtEntry && skippedByRetry) recordLog("gateway.retry.stopped", { reason: "no_retryable_targets" })
-      const response = retry && retry.count === dispatchesAtEntry ? skippedFailure || retry.previousFailure() || dispatch.response : dispatch.response
-      return { usage: dispatch.usage, response: retry && retry.count === dispatchesAtEntry && (skippedByRetry || dispatch.response.headers.get("x-rawroute-no-dispatch") === "1") ? noDispatch(response) : response }
+      const zeroDispatch = retry.count === dispatchesAtEntry
+      if (zeroDispatch && skippedByRetry) recordLog("gateway.retry.stopped", { reason: "no_retryable_targets" })
+      let response = dispatch.response
+      if (zeroDispatch) {
+        const fallback = retry.previousFailure() || retry.cooldownFailure()
+        if (fallback) response = fallback
+        else if (skippedByRetry) response = localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.")
+        if (skippedByRetry || dispatch.response.headers.get("x-rawroute-no-dispatch") === "1") noDispatch(response)
+      }
+      return { usage: dispatch.usage, response }
     }
     if (dispatch.kind === "aborted") throw request.signal.reason
     if (dispatch.kind === "retry") continue
@@ -929,25 +983,21 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
       try { responseBody = new Uint8Array(await response.arrayBuffer()) }
       catch { abort.abort(); lease?.release(); return { response: ambiguousProviderFailure() } }
       lease?.release()
-      const failure = providerFailure(response, responseBody, upstream.protocol, onFailure)
-      lastFailure = failure
       const key = targetKey(credential)
-      if (retry && key) {
-        const details = await upstreamFailure(new Response(bodyView(responseBody), { headers: failure.headers }))
-        if (details.retrySeconds && !failure.headers.has("retry-after")) failure.headers.set("retry-after", String(details.retrySeconds))
-        if (retry.failed(key, response.status, failure.headers, classifyUpstreamFailure(response.status, responseBody))) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
-        retry.rememberFailure(responseFromProviderFailure(failure, clientProtocol, upstream.protocol).response)
-        if (retry.preferredProbe(memberKeys) === key) return {
-          ...responseFromProviderFailure(failure, clientProtocol, upstream.protocol),
-          probe: { key, memberKeys, ...(credential ? { isAdmissible: () => scheduler.isAdmissible({ ownerWorkspaceId: resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), providerId: resolved.providerId!, credential }) } : {}) },
-        }
+      const recorded = recordProviderFailure(retry, key, response, responseBody, upstream.protocol, clientProtocol, onFailure)
+      lastFailure = recorded.failure
+      if (recorded.terminal) return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol, true)
+      if (retry.preferredProbe(memberKeys) === key) return {
+        ...responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol),
+        probe: { key, memberKeys, ...(credential ? { isAdmissible: () => scheduler.isAdmissible({ ownerWorkspaceId: resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), providerId: resolved.providerId!, credential }) } : {}) },
       }
       if (continuation.continuation) {
-        return responseFromProviderFailure(failure, clientProtocol, upstream.protocol, continuation.continuation && !retry)
+        return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol)
       }
       continue
     }
 
+    retry.succeeded()
     const isEventStream = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") === true
     if (isEventStream && response.body) {
       try {
@@ -1003,6 +1053,7 @@ export async function proxyToProvider(
 ): Promise<GatewayUpstreamResponse> {
   const upstream = resolved.upstream
   if (!upstream) return { response: Response.json({ error: { message: "Provider configuration is unavailable." } }, { status: 503 }) }
-  if (upstream.codex) return proxyToCodexProvider(request, resolved, prepared, clientProtocol, caller, retry, probeKey, onFailure)
-  return proxyToOrdinaryProvider(request, resolved, prepared, clientProtocol, caller, scheduler, retry, probeKey, onFailure)
+  const activeRetry = retry ?? new GatewayRetry()
+  if (upstream.codex) return proxyToCodexProvider(request, resolved, prepared, clientProtocol, activeRetry, caller, probeKey, onFailure)
+  return proxyToOrdinaryProvider(request, resolved, prepared, clientProtocol, caller, scheduler, activeRetry, probeKey, onFailure)
 }

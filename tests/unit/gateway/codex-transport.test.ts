@@ -9,6 +9,7 @@ import { setCodexOAuthFetchForTests } from "../../../packages/gateway-ai/src/ser
 import { prepareProviderRequest, proxyToProvider } from "../../../packages/gateway-ai/src/server/gateway/transport"
 import type { ResolvedGatewayModel } from "../../../packages/gateway-ai/src/server/gateway/model-resolution"
 import { GatewayRetry } from "../../../packages/gateway-ai/src/server/gateway/retry"
+import { RetryTraffic } from "../../../packages/gateway-ai/src/server/gateway/retry-traffic"
 
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 let originalFetch: typeof fetch
@@ -68,6 +69,17 @@ function completedResponse(id: string, text: string) {
   }
 }
 
+function completedStream(response: ReturnType<typeof completedResponse>) {
+  return new Response(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response })}\n\n`, {
+    headers: { "content-type": "text/event-stream" },
+  })
+}
+
+function sendCodex(target: ResolvedGatewayModel, body: Record<string, unknown>, retry?: GatewayRetry, caller?: { workspaceId: string; gatewayKeyId: string }) {
+  const prepared = prepareProviderRequest(Buffer.from(JSON.stringify(body)), target, "openai-responses")
+  return runInWorkspace(workspace, () => proxyToProvider(request(body), target, prepared, "openai-responses", caller, undefined, retry))
+}
+
 beforeEach(async () => {
   originalFetch = globalThis.fetch
   await closeLocalDatabase()
@@ -122,33 +134,34 @@ test("Codex dispatch keeps client credentials, browser and proxy headers out of 
   })
 })
 
-test("continues a Codex retry after slow preparation", async () => {
-  const first = await runInWorkspace(workspace, () => addAccount("acct-deadline-a", "first-token"))
-  const second = await runInWorkspace(workspace, () => addAccount("acct-deadline-b", "expired-token", new Date(Date.now() - 60_000).toISOString()))
-  const target = resolved(first)
-  target.upstream!.apiKeys = [first, second]
-  const realNow = Date.now
-  let offset = 0
-  Date.now = () => realNow() + offset
-  const retry = new GatewayRetry({ now: () => Date.now() })
-  let posts = 0
-  setCodexOAuthFetchForTests((async () => {
-    offset = 51_000
-    return Response.json({ access_token: "refreshed", refresh_token: "next", id_token: idToken("acct-deadline-b"), expires_in: 3600 })
-  }) as unknown as typeof fetch)
-  globalThis.fetch = mock(async (input, init) => {
-    if (String(input).includes("/models")) return Response.json({ object: "list", data: [] })
-    if (init?.method === "POST") { posts++; return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "120" } }) }
-    return Response.json({})
-  }) as unknown as typeof fetch
-  try {
-    const body = { model: "gpt-5", input: "hello" }
-    const result = await runInWorkspace(workspace, () => proxyToProvider(request(body), target, prepareProviderRequest(new TextEncoder().encode(JSON.stringify(body)), target, "openai-responses"), "openai-responses", { workspaceId: workspace.id, gatewayKeyId: "deadline-key" }, undefined, retry))
-    expect(posts).toBe(2)
+for (const testCase of [
+  { name: "continues a Codex retry after slow preparation", advanceTo: 51_000, posts: 2, dispatches: 2 },
+  { name: "stops a Codex retry when the retry deadline expires during slow preparation", advanceTo: 300_000, posts: 1, dispatches: 1 },
+]) {
+  test(testCase.name, async () => {
+    const first = await runInWorkspace(workspace, () => addAccount(`acct-deadline-a-${testCase.advanceTo}`, "first-token"))
+    const second = await runInWorkspace(workspace, () => addAccount(`acct-deadline-b-${testCase.advanceTo}`, "expired-token", new Date(Date.now() - 60_000).toISOString()))
+    const target = resolved(first)
+    target.upstream!.apiKeys = [first, second]
+    let now = 0
+    const retry = new GatewayRetry({ traffic: new RetryTraffic(), now: () => now })
+    let posts = 0
+    setCodexOAuthFetchForTests((async () => {
+      now = testCase.advanceTo
+      return Response.json({ access_token: "refreshed", refresh_token: "next", id_token: idToken(`acct-deadline-b-${testCase.advanceTo}`), expires_in: 3600 })
+    }) as unknown as typeof fetch)
+    globalThis.fetch = mock(async (input, init) => {
+      if (String(input).includes("/models")) return Response.json({ object: "list", data: [] })
+      if (init?.method === "POST") { posts++; return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "120" } }) }
+      return Response.json({})
+    }) as unknown as typeof fetch
+    const result = await sendCodex(target, { model: "gpt-5", input: "hello" }, retry, { workspaceId: workspace.id, gatewayKeyId: "deadline-key" })
+    expect(posts).toBe(testCase.posts)
+    expect(retry.count).toBe(testCase.dispatches)
     expect(result.response.status).toBe(429)
-    expect(result.response.headers.get("retry-after")).toBe("120")
-  } finally { Date.now = realNow }
-})
+    expect(result.response.headers.get("retry-after")).toBe("30")
+  })
+}
 
 test("falls back to another Codex account when session preparation fails before dispatch", async () => {
   await runInWorkspace(workspace, async () => {
@@ -386,4 +399,223 @@ test("filters Codex fields after conversion and keeps metadata session affinity 
   expect(posts[1]!.session).toBe(posts[0]!.session)
   expect(posts[2]!.session).toBe(posts[0]!.session)
   expect(posts[3]!.session).not.toBe(posts[0]!.session)
+})
+
+test("counts only Codex inference POSTs toward retry state", async () => {
+  const account = await runInWorkspace(workspace, () => addAccount("acct-count-posts", "expired-count", new Date(Date.now() - 60_000).toISOString()))
+  const target = resolved(account)
+  const now = 0
+  const retry = new GatewayRetry({ traffic: new RetryTraffic(), now: () => now })
+  const requests: Array<{ method: string; host: string; path: string }> = []
+  const inference: string[] = []
+  globalThis.fetch = mock(async (input, init) => {
+    const url = new URL(String(input))
+    const method = (init?.method || "GET").toUpperCase()
+    requests.push({ method, host: url.hostname, path: url.pathname })
+    if (url.hostname === "auth.openai.com" && url.pathname.endsWith("/oauth/token")) {
+      return Response.json({ access_token: "fresh-count", refresh_token: "next", id_token: idToken("acct-count-posts"), expires_in: 3600 })
+    }
+    if (url.hostname === "registry.npmjs.org") return Response.json({ version: "1.0.0" })
+    if (url.pathname.endsWith("/models")) return Response.json({ models: [{ slug: "gpt-5" }] })
+    if (url.pathname.endsWith("/responses") && method === "POST") {
+      inference.push(new Headers(init?.headers).get("authorization") || "")
+      return completedStream(completedResponse("count-response", "ok"))
+    }
+    return Response.json({ error: { message: "unexpected request" } }, { status: 500 })
+  }) as unknown as typeof fetch
+
+  const result = await sendCodex(target, { model: "gpt-5", input: "hello" }, retry)
+  expect(result.response.status).toBe(200)
+  await result.response.text()
+  expect(requests.some(entry => entry.method === "POST" && entry.host === "auth.openai.com" && entry.path === "/oauth/token")).toBe(true)
+  expect(requests.some(entry => entry.method === "GET" && entry.host === "chatgpt.com" && entry.path.endsWith("/models"))).toBe(true)
+  expect(inference).toEqual(["Bearer fresh-count"])
+  expect(retry.count).toBe(1)
+})
+
+for (const failure of [
+  { name: "rate-limit", status: 429, body: { error: { code: "rate_limit_exceeded" } } },
+  { name: "quota", status: 402, body: { error: { code: "insufficient_quota" } } },
+] as const) {
+  test(`falls back to an independent Codex account after a ${failure.name} failure`, async () => {
+    const [first, second] = await runInWorkspace(workspace, async () => [
+      await addAccount(`acct-fallback-a-${failure.name}`, `token-a-${failure.name}`),
+      await addAccount(`acct-fallback-b-${failure.name}`, `token-b-${failure.name}`),
+    ] as const)
+    const target = resolved(first)
+    target.upstream!.apiKeys = [first, second]
+    const now = 100_000
+    const retry = new GatewayRetry({ traffic: new RetryTraffic(), now: () => now })
+    const auths: string[] = []
+    let posts = 0
+    globalThis.fetch = mock(async (input, init) => {
+      if (String(input).includes("/models")) return Response.json({ models: [] })
+      auths.push(new Headers(init?.headers).get("authorization") || "")
+      if (++posts === 1) return Response.json(failure.body, { status: failure.status, headers: { "retry-after": "120" } })
+      return completedStream(completedResponse(`fallback-${failure.name}`, "ok"))
+    }) as unknown as typeof fetch
+
+    const result = await sendCodex(target, { model: "gpt-5", input: "hello" }, retry)
+    expect(result.response.status).toBe(200)
+    await result.response.text()
+    expect(posts).toBe(2)
+    expect(retry.count).toBe(2)
+    expect(auths).toEqual([`Bearer token-a-${failure.name}`, `Bearer token-b-${failure.name}`])
+  })
+}
+
+test("does not fall back for a pinned Codex continuation after a rate limit", async () => {
+  const [first, second] = await runInWorkspace(workspace, async () => [
+    await addAccount("acct-pinned-a", "token-pinned-a"),
+    await addAccount("acct-pinned-b", "token-pinned-b"),
+  ] as const)
+  const caller = { workspaceId: workspace.id, gatewayKeyId: "pinned-key" }
+  const now = 100_000
+  const traffic = new RetryTraffic()
+  const auths: string[] = []
+  let posts = 0
+  globalThis.fetch = mock(async (input, init) => {
+    if (String(input).includes("/models")) return Response.json({ models: [] })
+    auths.push(new Headers(init?.headers).get("authorization") || "")
+    if (++posts === 1) return completedStream(completedResponse("pinned-response", "first"))
+    return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "120" } })
+  }) as unknown as typeof fetch
+
+  const firstResult = await sendCodex(resolved(first), { model: "gpt-5", input: "first" }, new GatewayRetry({ traffic, now: () => now }), caller)
+  expect(firstResult.response.status).toBe(200)
+  await firstResult.response.text()
+
+  const target = resolved(first)
+  target.upstream!.apiKeys = [first, second]
+  const secondResult = await sendCodex(target, { model: "gpt-5", previous_response_id: "pinned-response", input: "follow up" }, new GatewayRetry({ traffic, now: () => now }), caller)
+  expect(secondResult.response.status).toBe(429)
+  expect(secondResult.response.headers.get("retry-after")).toBe("30")
+  await secondResult.response.text()
+  expect(posts).toBe(2)
+  expect(auths).toEqual(["Bearer token-pinned-a", "Bearer token-pinned-a"])
+})
+
+test("shares Codex cooldown across requests and returns a safe remaining hint when no account is usable", async () => {
+  const [first, second] = await runInWorkspace(workspace, async () => [
+    await addAccount("acct-cooldown-a", "token-cool-a"),
+    await addAccount("acct-cooldown-b", "token-cool-b"),
+  ] as const)
+  let now = 100_000
+  const traffic = new RetryTraffic()
+  const auths: string[] = []
+  globalThis.fetch = mock(async (input, init) => {
+    if (String(input).includes("/models")) return Response.json({ models: [] })
+    const authorization = new Headers(init?.headers).get("authorization") || ""
+    auths.push(authorization)
+    if (authorization === "Bearer token-cool-a") {
+      return Response.json({ error: { code: "rate_limit_exceeded", message: "account acct-cooldown-a exhausted" } }, { status: 429, headers: { "retry-after": "120" } })
+    }
+    return completedStream(completedResponse("cooldown-response", "ok"))
+  }) as unknown as typeof fetch
+
+  const blocked = await sendCodex(resolved(first), { model: "gpt-5", input: "hello" }, new GatewayRetry({ traffic, now: () => now }))
+  expect(blocked.response.status).toBe(429)
+  await blocked.response.text()
+  expect(auths).toEqual(["Bearer token-cool-a"])
+
+  now += 10_000
+  const hintedRetry = new GatewayRetry({ traffic, now: () => now })
+  const hinted = await sendCodex(resolved(first), { model: "gpt-5", input: "hello" }, hintedRetry)
+  expect(auths).toHaveLength(1)
+  expect(hintedRetry.count).toBe(0)
+  expect(hinted.response.status).toBe(429)
+  expect(hinted.response.headers.get("retry-after")).toBe("20")
+  const hintedBody = await hinted.response.text()
+  expect(hintedBody).not.toContain("acct-cooldown-a")
+  expect(hintedBody).not.toContain("token-cool-a")
+
+  const target = resolved(first)
+  target.upstream!.apiKeys = [first, second]
+  const fallbackRetry = new GatewayRetry({ traffic, now: () => now })
+  const fallback = await sendCodex(target, { model: "gpt-5", input: "hello" }, fallbackRetry)
+  expect(fallback.response.status).toBe(200)
+  await fallback.response.text()
+  expect(fallbackRetry.count).toBe(1)
+  expect(auths).toEqual(["Bearer token-cool-a", "Bearer token-cool-b"])
+
+  // B succeeding must not erase A's rate-limit history.
+  now += 20_000
+  const repeated = await sendCodex(resolved(first), { model: "gpt-5", input: "hello" }, new GatewayRetry({ traffic, now: () => now }))
+  expect(repeated.response.headers.get("retry-after")).toBe("60")
+  expect(auths).toHaveLength(3)
+})
+
+for (const outcome of [
+  {
+    name: "server status",
+    status: 500,
+    errorCode: undefined,
+    respond: async () => Response.json({ error: { message: "Internal server error" } }, { status: 500, headers: { "retry-after": "30" } }),
+  },
+  {
+    name: "network failure",
+    status: 502,
+    errorCode: "provider_request_outcome_unknown",
+    respond: async () => { throw new Error("connection lost") },
+  },
+  {
+    name: "response payload",
+    status: 502,
+    errorCode: "provider_request_outcome_unknown",
+    respond: async () => new Response('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n', {
+      headers: { "content-type": "text/event-stream" },
+    }),
+  },
+] as const) {
+  test(`does not replay a Codex request after ambiguous ${outcome.name}`, async () => {
+    const suffix = outcome.name.replaceAll(" ", "-")
+    const [first, second] = await runInWorkspace(workspace, async () => [
+      await addAccount(`acct-ambiguous-${suffix}-a`, `token-${suffix}-a`),
+      await addAccount(`acct-ambiguous-${suffix}-b`, `token-${suffix}-b`),
+    ] as const)
+    const target = resolved(first)
+    target.upstream!.apiKeys = [first, second]
+    const retry = new GatewayRetry({ traffic: new RetryTraffic(), now: () => 100_000 })
+    const auths: string[] = []
+    globalThis.fetch = mock(async (input, init) => {
+      if (String(input).includes("/models")) return Response.json({ models: [] })
+      auths.push(new Headers(init?.headers).get("authorization") || "")
+      return outcome.respond()
+    }) as unknown as typeof fetch
+
+    const result = await sendCodex(target, { model: "gpt-5", input: "hello" }, retry)
+    expect(result.response.status).toBe(outcome.status)
+    if (outcome.errorCode) await expect(result.response.json()).resolves.toMatchObject({ error: { code: outcome.errorCode } })
+    else await result.response.text()
+    expect(auths).toEqual([`Bearer token-${suffix}-a`])
+    expect(retry.count).toBe(1)
+  })
+}
+
+test("does not replay after accepting a Codex SSE response", async () => {
+  const [first, second] = await runInWorkspace(workspace, async () => [
+    await addAccount("acct-accepted-sse-a", "token-sse-a"),
+    await addAccount("acct-accepted-sse-b", "token-sse-b"),
+  ] as const)
+  const target = resolved(first)
+  target.upstream!.apiKeys = [first, second]
+  const now = 100_000
+  const retry = new GatewayRetry({ traffic: new RetryTraffic(), now: () => now })
+  const auths: string[] = []
+  globalThis.fetch = mock(async (input, init) => {
+    if (String(input).includes("/models")) return Response.json({ models: [] })
+    auths.push(new Headers(init?.headers).get("authorization") || "")
+    if (auths.length > 1) return completedStream(completedResponse("accepted-sse-fallback", "wrong"))
+    const created = { type: "response.created", response: { ...completedResponse("accepted-sse", "partial"), status: "in_progress", output: [] } }
+    return new Response(`event: response.created\ndata: ${JSON.stringify(created)}\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    })
+  }) as unknown as typeof fetch
+
+  const result = await sendCodex(target, { model: "gpt-5", input: "hello", stream: true }, retry)
+  expect(result.response.status).toBe(200)
+  expect(await result.response.text()).toContain("response.created")
+  await expect(result.streamUsage).resolves.toMatchObject({ terminalEventSeen: false })
+  expect(auths).toEqual(["Bearer token-sse-a"])
+  expect(retry.count).toBe(1)
 })

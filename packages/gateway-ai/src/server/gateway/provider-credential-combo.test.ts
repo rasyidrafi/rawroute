@@ -6,6 +6,7 @@ import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
 import { _resetMemoryBackend, deleteProviderApiKey, listProviderApiKeys, upsertAlias, upsertCombo, upsertModel, upsertProvider, upsertProviderApiKey } from "../store"
 import { resetModelSharesForTests, setModelShareTargets } from "../model-shares"
 import { normalizeRoutingFailure, proxyGatewayRequestInWorkspace, setGatewayRetryOptionsForTests, testComboMemberPolicy } from "./gateway"
+import { RetryTraffic } from "./retry-traffic"
 import { resumeGatewayExecutions } from "./admission"
 import { providerCredentialScheduler } from "./provider-credential-scheduler"
 import { listUsageEvents, resetAnalyticsForTests } from "../analytics"
@@ -58,6 +59,7 @@ beforeEach(async () => {
   await resetWorkspacesForTests()
   resetModelSharesForTests()
   resumeGatewayExecutions()
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic() })
 })
 
 afterEach(async () => {
@@ -72,7 +74,7 @@ afterEach(async () => {
 
 function instantRetries() {
   let now = 0
-  setGatewayRetryOptionsForTests({ now: () => now, random: () => 0, wait: async ms => { now += ms } })
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { now += ms } })
 }
 
 test("tries alternate credentials and combo members before repeating a failed target", async () => {
@@ -86,7 +88,7 @@ test("tries alternate credentials and combo members before repeating a failed ta
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(`${String(input)} ${new Headers(init?.headers).get("authorization")}`)
     return calls.length < 3
-      ? Response.json({ error: { message: "unavailable" } }, { status: 503, headers: { "retry-after": "3600", "x-rawroute-combo-terminal": "1" } })
+      ? Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided" } }, { status: 401 })
       : chatResponse()
   }) as unknown as typeof fetch
   const response = await comboRequest("retry-combo")
@@ -171,9 +173,9 @@ test("classifies original provider failures before conversion and tries combo al
   expect(response.status).toBe(200)
   expect(calls).toHaveLength(3)
   expect(calls[0]).toContain("classified-retry-first.synthetic.invalid")
-  expect(calls[1]).toContain("classified-retry-first.synthetic.invalid")
-  expect(calls[0]).not.toBe(calls[1])
-  expect(calls[2]).toContain("classified-retry-second.synthetic.invalid")
+  expect(calls[1]).toContain("classified-retry-second.synthetic.invalid")
+  expect(calls[2]).toContain("classified-retry-first.synthetic.invalid")
+  expect(calls[2]).toBe(calls[0])
 })
 
 test("preserves a cross-protocol quota failure when no alternative succeeds", async () => {
@@ -192,21 +194,23 @@ test("preserves a cross-protocol quota failure when no alternative succeeds", as
   }) as unknown as typeof fetch
   const response = await comboRequest(model)
   expect(response.status).toBe(429)
-  expect(calls).toBe(24)
+  expect(calls).toBe(1)
   expect(await response.json()).toMatchObject({ error: { message: "See billing" } })
 })
 
-test("retries a single target after a transient 403", async () => {
+test("does not retry a single target after a permanent 403", async () => {
   const target = await runInWorkspace(workspace, () => providerModel("Retry single"))
   let calls = 0
-  globalThis.fetch = (async () => ++calls === 1
-    ? Response.json({ error: { message: "permission denied" } }, { status: 403 })
-    : chatResponse()) as unknown as typeof fetch
+  globalThis.fetch = (async () => {
+    calls++
+    return Response.json({ error: { message: "permission denied" } }, { status: 403 })
+  }) as unknown as typeof fetch
   const response = await comboRequest(target.modelId)
-  expect(response.status).toBe(200)
-  expect(calls).toBe(2)
+  expect(response.status).toBe(403)
+  expect(await response.json()).toMatchObject({ error: { message: "permission denied" } })
+  expect(calls).toBe(1)
   const events = await runInWorkspace(workspace, () => listUsageEvents())
-  expect(events.filter(event => event.requestedModel === target.modelId).map(event => event.requestFinal)).toEqual([false, true])
+  expect(events.filter(event => event.requestedModel === target.modelId).map(event => ({ final: event.requestFinal, status: event.status }))).toEqual([{ final: true, status: 403 }])
 })
 
 for (const combo of [false, true]) test(`${combo ? "combo" : "direct"} settles when its only credential is removed during backoff`, async () => {
@@ -217,7 +221,7 @@ for (const combo of [false, true]) test(`${combo ? "combo" : "direct"} settles w
   })
   let now = 0
   let waits = 0
-  setGatewayRetryOptionsForTests({ now: () => now, random: () => 0, wait: async ms => {
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => {
     if (++waits === 1) await runInWorkspace(workspace, () => deleteProviderApiKey(target.provider.id, target.credential.id))
     now += ms
   } })
@@ -246,7 +250,7 @@ test("combo retires a removed target while another member remains concurrency bl
   lease.markDispatched()
   let now = 0
   const waits: number[] = []
-  setGatewayRetryOptionsForTests({ now: () => now, random: () => 0, wait: async ms => {
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => {
     waits.push(ms)
     if (waits.length === 1) await runInWorkspace(workspace, () => deleteProviderApiKey(first.provider.id, first.credential.id))
     now += ms
@@ -304,10 +308,10 @@ test("marks an exhausted combo as failed and bounds same-target dispatches", asy
   globalThis.fetch = (async () => { calls++; return Response.json({ error: { message: "unavailable" } }, { status: 503 }) }) as unknown as typeof fetch
   const response = await comboRequest("retry-exhausted")
   expect(response.status).toBe(503)
-  expect(calls).toBe(24)
+  expect(calls).toBe(2)
   expect(await response.json()).toMatchObject({ error: { message: "unavailable" } })
   const events = await runInWorkspace(workspace, () => listUsageEvents())
-  expect(events.filter(event => event.requestedModel === "retry-exhausted").map(event => event.requestFinal)).toEqual([...Array(23).fill(false), true])
+  expect(events.filter(event => event.requestedModel === "retry-exhausted").map(event => event.requestFinal)).toEqual([false, true])
 }, 15_000)
 
 test("retries a pinned Responses continuation only on its original credential", async () => {
@@ -321,7 +325,7 @@ test("retries a pinned Responses continuation only on its original credential", 
   const calls: string[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(new Headers(init?.headers).get("authorization") || "")
-    if (calls.length === 2) return Response.json({ error: { message: "temporary" } }, { status: 503 })
+    if (calls.length === 2) return Response.json({ error: { code: "overloaded_error", message: "Overloaded" } }, { status: 503 })
     return Response.json({ id: calls.length === 1 ? "pinned-response" : "pinned-next", output: [] })
   }) as unknown as typeof fetch
   const send = (payload: Record<string, unknown>) => runInWorkspace(workspace, () => proxyGatewayRequestInWorkspace(new Request("http://rawroute.test/v1/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: target, ...payload }) }), "/v1/responses", { id: "pinned-gateway-key" }))
@@ -447,17 +451,229 @@ test("shapes an exhausted unclassified 429 as a public 503", async () => {
   instantRetries()
   const target = await runInWorkspace(workspace, () => providerModel("Unclassified failure"))
   let calls = 0
-  globalThis.fetch = (async () => { calls++; return Response.json({ error: { message: "temporary failure" } }, { status: 429, headers: { "retry-after": "120" } }) }) as unknown as typeof fetch
+  globalThis.fetch = (async () => { calls++; return Response.json({ error: { message: "temporary failure" } }, { status: 429 }) }) as unknown as typeof fetch
   const response = await normalizeRoutingFailure(await runInWorkspace(workspace, () => proxyGatewayRequestInWorkspace(new Request("http://rawroute.test/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: target.modelId, messages: [{ role: "user", content: "hello" }] }),
   }), "/v1/chat/completions", { id: "synthetic-gateway-key" })))
   expect(response.status).toBe(503)
-  expect(calls).toBe(24)
+  expect(calls).toBe(1)
   expect(response.headers.has("retry-after")).toBe(false)
   const events = await runInWorkspace(workspace, () => listUsageEvents())
-  expect(events.filter(event => event.requestedModel === target.modelId).map(event => event.requestFinal)).toEqual([...Array(23).fill(false), true])
+  expect(events.filter(event => event.requestedModel === target.modelId).map(event => event.requestFinal)).toEqual([true])
+})
+
+test("reserves an independent combo fallback after two primary auth failures", async () => {
+  const { primary, backup } = await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Fallback primary")
+    await upsertProviderApiKey(primary.provider.id, { name: "Primary second", key: "primary-second-synthetic-key", enabled: true })
+    await upsertProviderApiKey(primary.provider.id, { name: "Primary third", key: "primary-third-synthetic-key", enabled: true })
+    const backup = await providerModel("Fallback backup")
+    await upsertCombo({ combo: "auth-fallback", name: "Auth fallback", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+    return { primary, backup }
+  })
+  const calls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${new URL(String(input)).hostname} ${new Headers(init?.headers).get("authorization")}`)
+    if (calls.length <= 2) return Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided" } }, { status: 401 })
+    return chatResponse()
+  }) as unknown as typeof fetch
+  const response = await comboRequest("auth-fallback")
+  expect(response.status).toBe(200)
+  expect(calls).toHaveLength(3)
+  const primaryHost = new URL(primary.provider.baseUrl).hostname
+  const backupHost = new URL(backup.provider.baseUrl).hostname
+  expect(calls[0]).toContain(primaryHost)
+  expect(calls[1]).toContain(primaryHost)
+  expect(calls[0]).not.toBe(calls[1])
+  expect(calls[2]).toContain(backupHost)
+  const events = await runInWorkspace(workspace, () => listUsageEvents())
+  const attempts = events.filter(event => event.requestedModel === "auth-fallback").sort((a, b) => (a.attemptIndex ?? 0) - (b.attemptIndex ?? 0))
+  expect(attempts.map(event => ({ status: event.status, final: event.requestFinal, index: event.attemptIndex }))).toEqual([
+    { status: 401, final: false, index: 0 },
+    { status: 401, final: false, index: 1 },
+    { status: 200, final: true, index: 2 },
+  ])
+  expect(attempts.at(-1)).toMatchObject({ inputTokens: 1, outputTokens: 1, totalTokens: 2 })
+})
+
+test("tries ordered combo models on one provider before falling back", async () => {
+  await runInWorkspace(workspace, async () => {
+    const provider = await upsertProvider({
+      name: "Ordered combo provider",
+      prefix: "ordered-combo",
+      baseUrl: "https://ordered-combo.synthetic.invalid/v1",
+      protocol: "openai-chat",
+      authType: "bearer",
+      headers: {},
+      enabled: true,
+    })
+    await upsertProviderApiKey(provider.id, { name: "Ordered key", key: "ordered-combo-synthetic-key", enabled: true })
+    const modelIds: string[] = []
+    for (const model of ["a", "b", "c", "d"]) {
+      const gatewayModelId = `ordered-combo/${model}`
+      await upsertModel(provider.id, { gatewayModelId, name: `Model ${model}`, upstreamModel: model, enabled: true })
+      modelIds.push(gatewayModelId)
+    }
+    await upsertCombo({ combo: "ordered-combo", name: "Ordered combo", members: modelIds.map(modelId => ({ modelId })) })
+  })
+  const models: string[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const { model } = JSON.parse(String(init?.body)) as { model: string }
+    models.push(model)
+    if (model === "c") return chatResponse()
+    return Response.json({ error: { code: "model_not_found", message: "Model was not found" } }, { status: 404 })
+  }) as unknown as typeof fetch
+  const response = await comboRequest("ordered-combo")
+  expect(response.status).toBe(200)
+  expect(models).toEqual(["a", "b", "c"])
+  expect(await response.json()).toMatchObject({ id: "chatcmpl-synthetic", choices: [{ message: { content: "hello" }, finish_reason: "stop" }] })
+})
+
+test("falls back once from duplicate-key credentials to an independent combo member", async () => {
+  const { primary, backup, first, second } = await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Duplicate key primary")
+    const second = await upsertProviderApiKey(primary.provider.id, { name: "Duplicate primary key", key: primary.credential.key, credentialKind: "api-key", enabled: true })
+    const backup = await providerModel("Duplicate key backup")
+    await upsertCombo({ combo: "duplicate-key-combo", name: "Duplicate key", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+    return { primary, backup, first: primary.credential, second }
+  })
+  expect(second.id).not.toBe(first.id)
+  expect(second.key).toBe(first.key)
+  const calls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method} ${new URL(String(input)).hostname}`)
+    if (new URL(String(input)).hostname === new URL(primary.provider.baseUrl).hostname) {
+      return Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided" } }, { status: 401 })
+    }
+    return chatResponse()
+  }) as unknown as typeof fetch
+  const response = await comboRequest("duplicate-key-combo")
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ id: "chatcmpl-synthetic", choices: [{ finish_reason: "stop" }] })
+  expect(calls).toEqual([`POST ${new URL(primary.provider.baseUrl).hostname}`, `POST ${new URL(backup.provider.baseUrl).hostname}`])
+  const events = await runInWorkspace(workspace, () => listUsageEvents())
+  const attempts = events.filter(event => event.requestedModel === "duplicate-key-combo").sort((a, b) => (a.attemptIndex ?? 0) - (b.attemptIndex ?? 0))
+  expect(attempts.map(event => ({ status: event.status, final: event.requestFinal, index: event.attemptIndex }))).toEqual([
+    { status: 401, final: false, index: 0 },
+    { status: 200, final: true, index: 1 },
+  ])
+})
+
+test("shares overload cooldown by endpoint while independent providers still fall back", async () => {
+  const { primary, backup } = await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Shared cooldown primary")
+    await upsertProviderApiKey(primary.provider.id, { name: "Second primary key", key: "shared-cooldown-second-key", enabled: true })
+    const backup = await providerModel("Shared cooldown backup")
+    await upsertCombo({ combo: "shared-cooldown-combo", name: "Shared cooldown", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+    return { primary, backup }
+  })
+  let now = 0
+  const waits: number[] = []
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { waits.push(ms); now += ms } })
+  const calls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const host = new URL(String(input)).hostname
+    calls.push(host)
+    if (host === new URL(primary.provider.baseUrl).hostname) {
+      return Response.json({ error: { code: "overloaded_error", message: "Overloaded" } }, { status: 503, headers: { "retry-after": "30" } })
+    }
+    if (host === new URL(backup.provider.baseUrl).hostname) return chatResponse()
+    throw new Error(`Unexpected upstream host ${host}.`)
+  }) as unknown as typeof fetch
+  const response = await comboRequest("shared-cooldown-combo")
+  expect(response.status).toBe(200)
+  expect(calls).toEqual([new URL(primary.provider.baseUrl).hostname, new URL(backup.provider.baseUrl).hostname])
+  expect(waits).toEqual([])
+  const blocked = await comboRequest(primary.modelId)
+  expect(blocked.ok).toBe(false)
+  expect(calls).toHaveLength(2)
+  const events = await runInWorkspace(workspace, () => listUsageEvents())
+  expect(events.filter(event => event.requestedModel === primary.modelId)).toHaveLength(0)
+})
+
+test("does not rotate after an invalid payload", async () => {
+  await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Invalid payload primary")
+    const backup = await providerModel("Invalid payload backup")
+    await upsertCombo({ combo: "invalid-payload-combo", name: "Invalid payload", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+  })
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls++
+    return Response.json({ error: { code: "invalid_request_error", message: "Invalid payload" } }, { status: 400 })
+  }) as unknown as typeof fetch
+  const response = await comboRequest("invalid-payload-combo")
+  expect(response.status).toBe(400)
+  expect(calls).toBe(1)
+  const events = await runInWorkspace(workspace, () => listUsageEvents())
+  expect(events.filter(event => event.requestedModel === "invalid-payload-combo").map(event => ({ final: event.requestFinal, status: event.status }))).toEqual([{ final: true, status: 400 }])
+})
+
+test("falls back after an explicit model-specific rejection", async () => {
+  const { backup } = await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Model specific primary")
+    const backup = await providerModel("Model specific backup")
+    await upsertCombo({ combo: "model-specific-combo", name: "Model specific", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+    return { backup }
+  })
+  let calls = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls++
+    if (new URL(String(input)).hostname === new URL(backup.provider.baseUrl).hostname) return chatResponse()
+    return Response.json({ error: { code: "model_not_found", message: "Model was not found" } }, { status: 404 })
+  }) as unknown as typeof fetch
+  const response = await comboRequest("model-specific-combo")
+  expect(response.status).toBe(200)
+  expect(calls).toBe(2)
+  const events = await runInWorkspace(workspace, () => listUsageEvents())
+  expect(events.filter(event => event.requestedModel === "model-specific-combo").sort((a, b) => (a.attemptIndex ?? 0) - (b.attemptIndex ?? 0)).map(event => ({ status: event.status, final: event.requestFinal }))).toEqual([{ status: 404, final: false }, { status: 200, final: true }])
+})
+
+for (const status of [500, 502, 504]) test(`does not rotate after an ambiguous bare upstream ${status}`, async () => {
+  await runInWorkspace(workspace, async () => {
+    const primary = await providerModel(`Ambiguous primary ${status}`)
+    const backup = await providerModel(`Ambiguous backup ${status}`)
+    await upsertCombo({ combo: `ambiguous-bare-${status}`, name: "Ambiguous bare", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+  })
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls++
+    return Response.json({ error: { message: "failure" } }, { status })
+  }) as unknown as typeof fetch
+  const response = await comboRequest(`ambiguous-bare-${status}`)
+  expect(response.status).toBe(status)
+  expect(calls).toBe(1)
+  const events = await runInWorkspace(workspace, () => listUsageEvents())
+  expect(events.filter(event => event.requestedModel === `ambiguous-bare-${status}`).map(event => ({ final: event.requestFinal, status: event.status }))).toEqual([{ final: true, status }])
+})
+
+test("preserves valid Retry-After only for confirmed limits and clear overloads", async () => {
+  const opaque = await normalizeRoutingFailure(Response.json({ error: { code: "upstream_error", message: "Temporary provider failure" } }, { status: 429, headers: { "retry-after": "120" } }))
+  expect(opaque.status).toBe(429)
+  expect(opaque.headers.get("retry-after")).toBe("120")
+  await expect(opaque.json()).resolves.toMatchObject({ error: { code: "upstream_error" } })
+  for (const hint of [undefined, "soon"] as const) {
+    const synthetic = await normalizeRoutingFailure(Response.json({ error: { message: "temporary failure" } }, { status: 429, headers: hint ? { "retry-after": hint } : undefined }))
+    expect(synthetic.status).toBe(503)
+    expect(synthetic.headers.has("retry-after")).toBe(false)
+  }
+  const marker = await normalizeRoutingFailure(Response.json({ error: { message: "temporary failure" } }, { status: 429, headers: { "x-rawroute-combo-terminal": "1" } }))
+  expect(marker.status).toBe(503)
+  const budget = await normalizeRoutingFailure(Response.json({ error: { message: "Weekly budget exceeded." } }, { status: 429, headers: { "retry-after": "60", "x-rawroute-combo-terminal": "1" } }))
+  expect(budget.status).toBe(429)
+  expect(budget.headers.get("retry-after")).toBe("60")
+  for (const status of [503, 529]) {
+    const overload = await normalizeRoutingFailure(Response.json({ error: { type: "overloaded_error", message: "Overloaded" } }, { status, headers: { "retry-after": "30" } }))
+    expect(overload.status).toBe(status)
+    expect(overload.headers.get("retry-after")).toBe("30")
+  }
+  for (const status of [500, 502, 504, 401, 403]) {
+    const ambiguous = await normalizeRoutingFailure(Response.json({ error: { message: "failure" } }, { status, headers: { "retry-after": "30" } }))
+    expect(ambiguous.status).toBe(status)
+    expect(ambiguous.headers.has("retry-after")).toBe(false)
+  }
 })
 
 test("combo-member policy probes use provider admission without a caller identity", async () => {
