@@ -75,7 +75,7 @@ test("upstream 429 with a valid retry hint preserves its rate limit", async ({ r
       timeout: 270_000,
     })
     expect(response.status()).toBe(429)
-    expect(response.headers()["retry-after"]).toBe("30")
+    expect(response.headers()["retry-after"]).toBe("3700")
     await expect(response.json()).resolves.toMatchObject({ error: { code: "upstream_error" } })
     const debug = await request.get("http://127.0.0.1:3211/debug")
     const { routingAttempts } = await debug.json()
