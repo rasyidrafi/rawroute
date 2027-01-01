@@ -1,7 +1,7 @@
 import {
-  codexReferenceKeys, codexResponseReferences, codexStreamReferences, convertResponseBody, convertStreamBody,
+  codexReferenceKeys as collectCodexReferenceKeys, codexResponseReferences, codexStreamReferences, convertResponseBody, convertStreamBody,
   createSseDecoder, decodePayload, filterUnrequestedChatUsage, makeClientError, parseProviderResponse,
-  ProtocolConversionError, providerResponseReferenceIds, responseIds, serviceTierProfile, upstreamErrorDetails,
+  ProtocolConversionError, providerResponseReferenceIds as collectProviderResponseReferenceIds, responseIds, serviceTierProfile, upstreamErrorDetails,
   type PreparedProviderRequest,
 } from "@zenmux/rosetta-ai/rawroute"
 export { prepareProviderRequest } from "./request-transforms"
@@ -18,8 +18,8 @@ import { collectStreamUsage } from "./stream-usage"
 import { currentWorkspaceId } from "@rawroute/platform/server/workspace-context"
 import { providerCredentialScheduler, type ProviderCredentialAdmission, type ProviderCredentialScheduler } from "./provider-credential-scheduler"
 import { classifyUpstreamFailure, GatewayRetry } from "./retry"
-import { retryAfterMs, routingUnavailable } from "./retry-failure"
-import { bodyRetryAfterMs, limitBodyRetryAfter } from "../upstream-failure"
+import { failureDimension, retryAfterMs, routingUnavailable } from "./retry-failure"
+import { bodyTiming, limitBodyRetryAfter } from "../upstream-failure"
 import { gatewayDrainSignal } from "./admission"
 import { recordLog } from "../logging"
 import { museToolNamespaces } from "./muse-tool-namespaces"
@@ -47,6 +47,24 @@ type CodexReplayCapture = { namespace: string; callerNamespace: string; sessionK
 type ProviderResponseReferenceObserver = { write: (chunk: Uint8Array) => void; finish: () => void }
 type ProviderResponseCredential = { credentialId: string | null; keyFingerprint?: string }
 
+function conversationReferenceId(payload: Record<string, unknown>) {
+  const value = payload.conversation
+  return typeof value === "string" && value.length > 0 && value.length <= PROVIDER_RESPONSE_REFERENCE_ID_LIMIT ? value : undefined
+}
+
+function providerResponseReferenceIds(payload: Record<string, unknown>) {
+  const references = collectProviderResponseReferenceIds(payload)
+  const conversation = conversationReferenceId(payload)
+  return conversation && !references.includes(conversation) ? [...references, conversation] : references
+}
+
+function codexReferenceKeys(payload: Parameters<typeof collectCodexReferenceKeys>[0], namespace: string) {
+  const references = collectCodexReferenceKeys(payload, namespace)
+  const conversation = conversationReferenceId(payload)
+  const key = conversation ? `response:${namespace}:${conversation}` : undefined
+  return key && !references.includes(key) ? [...references, key] : references
+}
+
 function providerResponseNamespace(resolved: ResolvedGatewayModel, caller: GatewayCaller) {
   const upstream = resolved.upstream!
   return JSON.stringify([
@@ -64,6 +82,11 @@ function providerResponseNamespace(resolved: ResolvedGatewayModel, caller: Gatew
 
 function providerResponseReferenceKey(namespace: string, id: string) {
   return JSON.stringify([namespace, id])
+}
+
+export function hasNativeContinuationReferences(payload: Record<string, unknown>, protocol: Protocol): boolean {
+  if (protocol !== "openai-responses") return false
+  return providerResponseReferenceIds(payload).length > 0 || codexReferenceKeys(payload, "").length > 0
 }
 
 function credentialFingerprint(credential: ProviderApiKey | undefined) {
@@ -195,6 +218,7 @@ function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, 
           if (!context || !context.retry.canDispatch(context.target)) {
             throw new CodexPreDispatchError("unavailable")
           }
+          if (!context.retry.claimProbe(context.target)) throw new CodexPreDispatchError("probe-held")
           context.retry.dispatched(context.target)
         }
         return globalThis.fetch(input, method === "POST" ? { ...init, redirect: "manual" } : init)
@@ -212,7 +236,7 @@ function codexReplayTransport(request: Request, resolved: ResolvedGatewayModel, 
 }
 
 class CodexPreDispatchError extends Error {
-  constructor(readonly reason: "drain" | "unavailable") { super(reason) }
+  constructor(readonly reason: "drain" | "unavailable" | "probe-held") { super(reason) }
 }
 
 function rememberCodexResponse(capture: CodexReplayCapture | undefined, value: unknown) {
@@ -263,7 +287,13 @@ function localProviderError(status: number, code: string, message: string, optio
 function providerAdmissionFailure(admission: Extract<ProviderCredentialAdmission, { ok: false }>, terminal = false) {
   if (admission.reason === "rpm_limit") {
     return localProviderError(429, "provider_credential_rpm_limit", "Provider request limit reached. Retry after the current window expires.", {
-      retryAfterSeconds: Math.max(1, Math.ceil((admission.retryAfterMs || 0) / 1_000)),
+      ...(Number.isFinite(admission.retryAfterMs) ? { retryAfterSeconds: Math.ceil(admission.retryAfterMs! / 1_000) } : {}),
+      terminal,
+    })
+  }
+  if (admission.reason === "tpm_limit") {
+    return localProviderError(429, "provider_credential_tpm_limit", "Provider token limit reached. Retry after the current window expires.", {
+      ...(Number.isFinite(admission.retryAfterMs) ? { retryAfterSeconds: Math.ceil(admission.retryAfterMs! / 1_000) } : {}),
       terminal,
     })
   }
@@ -558,14 +588,16 @@ function recordProviderFailure(
   onFailure?: FailureObserver,
 ) {
   const base = providerFailure(response, body, upstreamProtocol, onFailure)
-  const bodyHint = body.byteLength <= 8_192 ? bodyRetryAfterMs(base.payload) : undefined
-  if (bodyHint !== undefined && retryAfterMs(base.headers, Date.now()) === undefined) {
-    base.headers.set("retry-after-ms", String(bodyHint))
-  }
+  const now = Date.now()
+  const headerHint = retryAfterMs(base.headers, now)
   const classification = classifyUpstreamFailure(response.status, body, base.headers)
+  const dimension = failureDimension(response.status, body, base.headers)
+  const timing = body.byteLength <= 8_192 && headerHint === undefined ? bodyTiming(base.payload, now) : undefined
+  if (timing) base.headers.set("retry-after-ms", String(timing.delayMs))
+  const forecast = timing?.kind === "reset"
   const failure: ProviderFailure = { ...base, classification }
-  if (retry.failed(key, response.status, base.headers, classification)) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
-  if (clientProtocol === upstreamProtocol && failure.payload && bodyHint !== undefined) {
+  if (retry.failed(key, response.status, base.headers, classification, dimension, { forecast })) recordLog("gateway.retry.scheduled", { reason: "upstream_failure" })
+  if (clientProtocol === upstreamProtocol && failure.payload && body.byteLength <= 8_192) {
     const seconds = Number(failure.headers.get("retry-after") ?? NaN)
     if (Number.isFinite(seconds) && limitBodyRetryAfter(failure.payload, seconds)) {
       failure.body = new TextEncoder().encode(JSON.stringify(failure.payload))
@@ -682,7 +714,6 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
   const pinned = preferred?.continuation === true
   const keys = credentials.map(credential => providerTargetKey(retry, resolved, credential))
   const orderedCredentials = orderRetryCredentials(retry, credentials, keys, probeKey)
-  const memberKeys = pinned ? keys.filter((_, index) => credentials[index]!.id === preferred?.credentialId) : keys
   for (const credential of orderedCredentials) {
     if (request.signal.aborted) throw request.signal.reason
     if (gatewayDrainSignal().aborted) return { response: localProviderError(503, "gateway_draining", "Gateway is draining requests for maintenance.", { terminal: true }) }
@@ -696,8 +727,13 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     try { response = await makeCodexUpstreamResponse(request, resolved, credential, converted, abort, retry, target, caller) }
     catch (error) {
       abort.abort()
+      retry.releaseProbeClaim(target)
       if (request.signal.aborted) throw request.signal.reason
       if (error instanceof CodexPreDispatchError) {
+        if (error.reason === "probe-held") {
+          skippedByRetry = true
+          continue
+        }
         if (error.reason === "unavailable") {
           // A failed session refresh must not keep waking an otherwise ready target.
           retry.block(target)
@@ -715,13 +751,14 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
     if (!response.ok) {
       let body: Uint8Array
       try { body = new Uint8Array(await response.arrayBuffer()) }
-      catch { abort.abort(); return { response: ambiguousProviderFailure() } }
+      catch { abort.abort(); retry.releaseProbeClaim(target); return { response: ambiguousProviderFailure() } }
       const recorded = recordProviderFailure(retry, target, response, body, upstream.protocol, clientProtocol, onFailure)
       lastFailure = recorded.failure
       if (recorded.terminal) return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol, true)
-      if (retry.preferredProbe(memberKeys) === target) return {
-        ...responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol),
-        probe: { key: target, memberKeys },
+      // With a fallback member reserved, advance to it instead of rotating
+      // credentials here. Direct/last-member requests still rotate below.
+      if (retry.reserveFallback && (recorded.failure.classification === "quota" || recorded.failure.classification === "rate-limit" || recorded.failure.classification === "retryable")) {
+        return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol)
       }
       if (pinned) return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol)
       continue
@@ -736,6 +773,7 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
       const codexCapture = codexResponseCaptures.get(response)
       const [clientBody, accountingBody] = response.body.tee()
       const streamUsage = collectStreamUsage(accountingBody, serviceTierProfile(upstream.protocol), converted.chatChoiceCount)
+      void streamUsage.finally(() => retry.releaseProbeClaim(target)).catch(() => undefined)
       const observedBody = codexCapture ? observeCodexResponseIds(clientBody, abort, codexCapture) : clientBody
       const outputBody = providerStreamBody(observedBody, converted, clientProtocol, abort)
       const headers = providerResponseHeaders(response.headers)
@@ -745,10 +783,12 @@ async function proxyToCodexProvider(request: Request, resolved: ResolvedGatewayM
 
     let upstreamBody: Uint8Array
     try { upstreamBody = new Uint8Array(await response.arrayBuffer()) }
-    catch { abort.abort(); return { response: ambiguousProviderFailure() } }
+    catch { abort.abort(); retry.releaseProbeClaim(target); return { response: ambiguousProviderFailure() } }
     const codexCapture = codexResponseCaptures.get(response)
-    return providerJsonResponse(upstreamBody, response, converted, upstream.protocol,
+    const result = providerJsonResponse(upstreamBody, response, converted, upstream.protocol,
       payload => rememberCodexResponse(codexCapture, payload))
+    retry.releaseProbeClaim(target)
+    return result
   }
   if (retry.count === dispatchesBefore) {
     const fallback = skippedByRetry ? retry.previousFailure() || retry.cooldownFailure() : retry.cooldownFailure()
@@ -786,7 +826,6 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
   }
   let override = probeKey
   let skippedByRetry = false
-  let memberKeys: string[] = []
 
   while (true) {
     if (request.signal.aborted) throw request.signal.reason
@@ -847,7 +886,6 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
             skippedByRetry = true
           }
         }
-        memberKeys = continuation.credential ? keys.filter((_, index) => (credentials[index]?.id || null) === continuation.credential!.credentialId) : keys
         if (upstream.authType === "none" && attemptedCredentialIds.has("__none__")) {
           return lastFailure ? blockedFailure(lastFailure) : { kind: "blocked", response: localProviderError(503, "provider_credentials_unavailable", "Provider credentials are unavailable.") }
         }
@@ -866,6 +904,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
               ownerWorkspaceId: resolved.shared?.ownerWorkspaceId || currentWorkspaceId(),
               providerId: resolved.providerId!,
               credentials: eligible,
+              estimatedTokens: Math.max(1, Math.ceil(prepared.body.byteLength / 3)),
               ...(sessionScopeHash ? { sessionScopeHash } : {}),
               excludedCredentialIds: attemptedCredentialIds,
               ...(continuation.credential?.credentialId ? { requiredCredentialId: continuation.credential.credentialId } : candidate ? { requiredCredentialId: candidate.id } : {}),
@@ -922,6 +961,11 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         }
         if (credential) attemptedCredentialIds.add(credential.id)
         else attemptedCredentialIds.add("__none__")
+        if (!retry.claimProbe(key)) {
+          lease?.cancelBeforeDispatch()
+          skippedByRetry = true
+          return { kind: "retry" }
+        }
         const abort = new AbortController()
         let pending: Promise<Response> | undefined
         try {
@@ -936,6 +980,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         } catch {
           if (!pending) {
             abort.abort()
+            retry.releaseProbeClaim(key)
             lease?.cancelBeforeDispatch()
             if (request.signal.aborted) return { kind: "aborted" }
             if (continuation.continuation) return { kind: "blocked", response: continuationUnavailable() }
@@ -944,6 +989,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
           void pending.catch(() => undefined)
           abort.abort()
           lease?.release()
+          retry.releaseProbeClaim(key)
           return { kind: "blocked", response: ambiguousProviderFailure() }
         }
       })
@@ -974,6 +1020,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
     catch {
       abort.abort()
       lease?.release()
+      retry.releaseProbeClaim(targetKey(credential))
       if (request.signal.aborted) throw request.signal.reason
       return { response: ambiguousProviderFailure() }
     }
@@ -981,15 +1028,16 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
     if (!response.ok) {
       let responseBody: Uint8Array
       try { responseBody = new Uint8Array(await response.arrayBuffer()) }
-      catch { abort.abort(); lease?.release(); return { response: ambiguousProviderFailure() } }
+      catch { abort.abort(); lease?.release(); retry.releaseProbeClaim(targetKey(credential)); return { response: ambiguousProviderFailure() } }
       lease?.release()
       const key = targetKey(credential)
       const recorded = recordProviderFailure(retry, key, response, responseBody, upstream.protocol, clientProtocol, onFailure)
       lastFailure = recorded.failure
       if (recorded.terminal) return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol, true)
-      if (retry.preferredProbe(memberKeys) === key) return {
-        ...responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol),
-        probe: { key, memberKeys, ...(credential ? { isAdmissible: () => scheduler.isAdmissible({ ownerWorkspaceId: resolved.shared?.ownerWorkspaceId || currentWorkspaceId(), providerId: resolved.providerId!, credential }) } : {}) },
+      // With a fallback member reserved, advance to it instead of rotating
+      // credentials here. Direct/last-member requests still rotate below.
+      if (retry.reserveFallback && (recorded.failure.classification === "quota" || recorded.failure.classification === "rate-limit" || recorded.failure.classification === "retryable")) {
+        return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol)
       }
       if (continuation.continuation) {
         return responseFromProviderFailure(recorded.failure, clientProtocol, upstream.protocol)
@@ -1011,6 +1059,7 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
         const lifetimeBody = providerBodyLifetime(response.body, signal, abort, lease, observer)
         const [clientBody, accountingBody] = lifetimeBody.tee()
         const streamUsage = collectStreamUsage(accountingBody, serviceTierProfile(upstream.protocol), prepared.chatChoiceCount)
+        void streamUsage.finally(() => retry.releaseProbeClaim(targetKey(credential))).catch(() => undefined)
         const outputBody = providerStreamBody(namespaces ? namespaces.stream(clientBody) : clientBody, prepared, clientProtocol, abort)
         const headers = providerResponseHeaders(response.headers)
         if (namespaces) headers.delete("etag")
@@ -1019,19 +1068,23 @@ async function proxyToOrdinaryProvider(request: Request, resolved: ResolvedGatew
       } catch {
         abort.abort()
         lease?.release()
+        retry.releaseProbeClaim(targetKey(credential))
         return { response: ambiguousProviderFailure() }
       }
     }
 
     try {
       const responseBody = new Uint8Array(await response.arrayBuffer())
-      return providerJsonResponse(responseBody, response, prepared, upstream.protocol, payload => {
+      const result = providerJsonResponse(responseBody, response, prepared, upstream.protocol, payload => {
         if (responseCaptureEnabled) rememberProviderResponseValue(namespace!, {
           credentialId: credential?.id || null, ...(credential ? { keyFingerprint: credentialFingerprint(credential) } : {}),
         }, payload, true)
       }, namespaces)
+      retry.releaseProbeClaim(targetKey(credential))
+      return result
     } catch {
       abort.abort()
+      retry.releaseProbeClaim(targetKey(credential))
       return { response: ambiguousProviderFailure() }
     } finally {
       lease?.release()

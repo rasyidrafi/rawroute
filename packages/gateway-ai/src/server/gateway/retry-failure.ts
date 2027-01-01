@@ -1,6 +1,7 @@
 import { decodePayload } from "@zenmux/rosetta-ai/rawroute"
 
 export type UpstreamFailureClass = "quota" | "credential" | "model" | "cooldown" | "rate-limit" | "retryable" | "non-retryable"
+export type FailureDimension = "requests" | "tokens" | "parallel" | "quota" | "billing" | "model" | "auth" | "overload" | "unknown"
 
 const MAX_BODY_BYTES = 8_192
 const MAX_HEADER_LENGTH = 8_192
@@ -29,6 +30,7 @@ const CREDENTIAL_CODES = new Set([
 ])
 const RATE_LIMIT_CODES = new Set([
   "rate_limited", "rate_limit_exceeded", "rate_limit_error", "too_many_requests", "requests_per_minute_exceeded",
+  "rpm_limit_exceeded", "tpm_limit_exceeded", "tokens_per_minute_exceeded",
 ])
 const ROUTING_COOLDOWNS = new Set(["codex_cooldown", "combo_cooldown", "combo_rate_limited"])
 const MODEL_CODES = new Set([
@@ -58,6 +60,12 @@ const QUOTA_MESSAGE = /\b(?:quota\s+(?:exceeded|exhausted|is exhausted|has been 
 const USAGE_LIMIT_MESSAGE = /(?:^|[.!?]\s)(?:your )?usage limit reached(?:[.!?]|$)/
 const RATE_LIMIT_MESSAGE = /\brate[-\s_]?limited\b|\brate[-\s_]?limit[-\s_]+(?:exceeded|reached)\b|\btoo many requests\b|(?:^|[^a-z0-9])per[-\s_]?min(?:ute)?\b/
 const PER_MINUTE_CODE = /(?:^|_)per_min(?:ute)?(?:_|$)/
+const BILLING_CODE = /^billing_/
+const CREDIT_CODE = /^credit_/
+const CONCURRENCY_CODE = /^(?:too_many_concurrent_requests|concurrency_limit(?:_exceeded)?|concurrent_requests?(?:_limit|_exceeded)|parallel_requests?_(?:exceeded|limit)|parallelism_limit(?:_exceeded)?)$/
+const CONCURRENCY_MESSAGE = /\btoo many concurrent requests\b|\bconcurrency limit(?: exceeded| reached)?\b|\bconcurrent requests? (?:limit|exceeded|are limited)\b|\bparallel requests? (?:exceeded|limit(?: exceeded| reached)?|are limited)\b/
+const TOKEN_RATE_CODE = /(?:^|_)(?:tokens?|tpm)(?:_|$)/
+const TOKEN_RATE_MESSAGE = /\b(?:token|tokens|tpm)\b.{0,40}\b(?:per[-\s_]?min(?:ute)?|limit|rate|exceeded|reached)\b|\b(?:per[-\s_]?min(?:ute)?|limit|rate)\b.{0,40}\b(?:token|tokens|tpm)\b/
 
 type FailureSignals = { codes: Set<string>; explicitCodes: Set<string>; messages: string[] }
 
@@ -120,6 +128,14 @@ function hasCode(signals: FailureSignals, codes: Set<string>) {
   return false
 }
 
+function isBillingCode(code: string) {
+  return BILLING_CODE.test(code) || CREDIT_CODE.test(code) || code === "payment_required"
+}
+
+function hasQuotaCode(signals: FailureSignals) {
+  return hasCode(signals, QUOTA_CODES)
+}
+
 function hasGenericInvalidRequest(signals: FailureSignals) {
   const invalid = signals.codes.has("invalid_request_error")
     || signals.messages.some(message => message.includes("invalid_request_error"))
@@ -155,9 +171,25 @@ function isQuotaMessage(message: string) {
 
 function isRateLimitSignal(signals: FailureSignals) {
   for (const code of signals.codes) {
-    if (RATE_LIMIT_CODES.has(code) || PER_MINUTE_CODE.test(code)) return true
+    if (RATE_LIMIT_CODES.has(code) || PER_MINUTE_CODE.test(code) || isConcurrencyCode(code)) return true
   }
-  return signals.messages.some(message => RATE_LIMIT_MESSAGE.test(message))
+  return signals.messages.some(message => RATE_LIMIT_MESSAGE.test(message) || isConcurrencyMessage(message))
+}
+
+function isConcurrencyCode(code: string) {
+  return CONCURRENCY_CODE.test(code)
+}
+
+function isConcurrencyMessage(message: string) {
+  return CONCURRENCY_MESSAGE.test(message)
+}
+
+function isTokenRateCode(code: string) {
+  return TOKEN_RATE_CODE.test(code) && /(?:limit|rate|per_min)/.test(code)
+}
+
+function isTokenRateMessage(message: string) {
+  return TOKEN_RATE_MESSAGE.test(message)
 }
 
 function isOverloadSignal(signals: FailureSignals) {
@@ -228,7 +260,7 @@ export function classifyUpstreamFailure(status: number, body: Uint8Array | strin
     if (hasCode(signals, ROUTING_COOLDOWNS) || signals.messages.some(message => message.includes("cooldown is still active"))) return "cooldown"
   }
   const rateSignal = isRateLimitSignal(signals)
-  if (hasCode(signals, QUOTA_CODES) || signals.messages.some(isPermanentQuotaMessage)
+  if (hasQuotaCode(signals) || signals.messages.some(isPermanentQuotaMessage)
     || (!rateSignal && signals.messages.some(isQuotaMessage))) return "quota"
   if (isModelSignal(signals)) return "model"
   if (hasCode(signals, CREDENTIAL_CODES)
@@ -238,4 +270,24 @@ export function classifyUpstreamFailure(status: number, body: Uint8Array | strin
   if (status === 529) return "retryable"
   if (status === 503) return hasHint || isOverloadSignal(signals) ? "retryable" : "non-retryable"
   return "non-retryable"
+}
+
+/** Classify a failure's bounded resource dimension independently from its retry action. */
+export function failureDimension(status: number, body: Uint8Array | string, headers?: Headers): FailureDimension {
+  const text = boundedText(body)
+  const signals = text === undefined ? emptySignals() : structuredSignals(text)
+  const rateSignal = isRateLimitSignal(signals)
+
+  if ([...signals.codes].some(isBillingCode)) return "billing"
+  if (hasQuotaCode(signals) || signals.messages.some(isPermanentQuotaMessage)
+    || (!rateSignal && signals.messages.some(isQuotaMessage))) return "quota"
+  if (isModelSignal(signals)) return "model"
+  if (hasCode(signals, CREDENTIAL_CODES) || signals.messages.some(isCredentialMessage) || status === 401 || status === 403) return "auth"
+  if (status === 503 || status === 529 || isOverloadSignal(signals)) return "overload"
+  if ([...signals.codes].some(isTokenRateCode) || signals.messages.some(isTokenRateMessage)) return "tokens"
+  if ([...signals.codes].some(isConcurrencyCode) || signals.messages.some(isConcurrencyMessage)) return "parallel"
+
+  const hasHint = headers ? retryAfterMs(headers, Date.now()) !== undefined : false
+  if (rateSignal || (status === 429 && hasHint)) return "requests"
+  return "unknown"
 }

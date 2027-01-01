@@ -208,7 +208,7 @@ test("parallel overload storm admits every fresh request and bounds shared retry
     .toEqual([...byRequest.values()].map(calls => calls.length).sort((left, right) => left - right))
 })
 
-test("consumers share the owner's escalating Retry-After and a successful probe resets it", async () => {
+test("consumers share the owner's mandatory Retry-After hold and a successful probe resets it", async () => {
   const [owner, consumerA, consumerB, distinctOwner] = await runInWorkspace(workspace, () => Promise.all([
     createWorkspace("Shared retry owner"),
     createWorkspace("Shared retry consumer A"),
@@ -261,7 +261,7 @@ test("consumers share the owner's escalating Retry-After and a successful probe 
 
   const limited = await request(consumerA, "shared-model", "shared-limited")
   expect(limited.status).toBe(429)
-  expect(limited.headers.get("retry-after")).toBe("30")
+  expect(limited.headers.get("retry-after")).toBe("3600")
   expect(await limited.json()).toMatchObject({ error: { code: "rate_limit_exceeded" } })
   expect(sharedCalls).toBe(1)
   expect(waits).toEqual([])
@@ -271,7 +271,7 @@ test("consumers share the owner's escalating Retry-After and a successful probe 
   now = 10_000
   const blocked = await request(consumerB, "shared-model", "shared-blocked")
   expect(blocked.status).toBe(429)
-  expect(blocked.headers.get("retry-after")).toBe("20")
+  expect(blocked.headers.get("retry-after")).toBe("3590")
   expect(sharedCalls).toBe(1)
   expect(waits).toEqual([])
   expect(await runInWorkspace(owner, () => listUsageEvents())).toHaveLength(1)
@@ -284,25 +284,25 @@ test("consumers share the owner's escalating Retry-After and a successful probe 
   expect(calls.filter(call => call.authorization === `Bearer ${local.credential.key}`)).toHaveLength(1)
   expect(calls.filter(call => call.authorization === `Bearer ${other.credential.key}`)).toHaveLength(1)
 
-  now = 30_000
+  now = 3_600_000
   const second = await request(consumerB, "shared-model", "shared-second")
-  expect(second.headers.get("retry-after")).toBe("60")
-  now = 89_999
+  expect(second.headers.get("retry-after")).toBe("3600")
+  now = 7_199_999
   const remaining = await request(consumerA, "shared-model", "shared-remaining")
   expect(remaining.headers.get("retry-after")).toBe("1")
   expect(sharedCalls).toBe(2)
-  now = 90_000
+  now = 7_200_000
   const third = await request(consumerA, "shared-model", "shared-third")
   expect(third.headers.get("retry-after")).toBe("3600")
-  now = 3_689_999
+  now = 10_799_999
   const lastSecond = await request(consumerB, "shared-model", "shared-last-second")
   expect(lastSecond.headers.get("retry-after")).toBe("1")
   expect(sharedCalls).toBe(3)
-  now = 3_690_000
+  now = 10_800_000
   const admitted = await request(consumerB, "shared-model", "shared-admitted")
   expect(admitted.status).toBe(200)
   const fresh = await request(consumerA, "shared-model", "shared-reset")
-  expect(fresh.headers.get("retry-after")).toBe("30")
+  expect(fresh.headers.get("retry-after")).toBe("3600")
   expect(sharedCalls).toBe(5)
   expect(waits).toEqual([])
   expect(await runInWorkspace(owner, () => listUsageEvents())).toHaveLength(5)

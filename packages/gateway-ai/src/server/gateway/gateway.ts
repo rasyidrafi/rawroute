@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { audioRequest } from "./audio"
 import { imagesRequest } from "./images"
 import { realtimeHttp } from "./realtime-http"
@@ -27,8 +28,9 @@ import { GatewayModelResolutionError, resolveGatewayModel } from "./model-resolu
 import type { ResolvedGatewayModel } from "./model-resolution"
 import { collectStreamUsage } from "./stream-usage"
 import { sessionPromptCacheScope } from "./prompt-cache"
+import { comboAffinity, comboSessionConsumerKey, comboSessionKey, type ComboTurn } from "./combo-affinity"
 import { responseRouteScope, responseState, responseStateMissing, type ContinuationState } from "./response-state"
-import { prepareProviderRequest, ProtocolConversionError, proxyToProvider, responseHeaders } from "./transport"
+import { hasNativeContinuationReferences, prepareProviderRequest, ProtocolConversionError, proxyToProvider, responseHeaders } from "./transport"
 import { requestServiceTier, serviceTierProfile } from "../../contracts/service-tier"
 import { classifyUpstreamFailure, GatewayRetry, type GatewayRetryOptions } from "./retry"
 import { retryAfterMs, routingUnavailable } from "./retry-failure"
@@ -39,6 +41,49 @@ export function setGatewayRetryOptionsForTests(options?: GatewayRetryOptions) {
 }
 
 type InferenceBody = { body: Uint8Array; payload: Record<string, unknown> | undefined }
+
+function objectRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function hasUsefulCompletionContent(value: unknown) {
+  if (typeof value === "string") return value.trim().length > 0
+  if (Array.isArray(value)) return value.length > 0
+  const object = objectRecord(value)
+  return object !== undefined && Object.keys(object).length > 0
+}
+
+function hasMeaningfulJsonCompletion(payload: Record<string, unknown>) {
+  if (Array.isArray(payload.choices) && payload.choices.length > 0) return true
+  if (Array.isArray(payload.output) && payload.output.length > 0) return true
+  if (hasUsefulCompletionContent(payload.content)) return true
+  const message = objectRecord(payload.message)
+  if (message && hasUsefulCompletionContent(message.content)) return true
+
+  const type = typeof payload.type === "string" ? payload.type.trim().toLowerCase() : ""
+  const completedEnvelope = new Set(["response.completed", "response.done", "message.completed", "message.stop", "message_stop"])
+  if (!completedEnvelope.has(type)) return false
+  const response = objectRecord(payload.response)
+  const responseMessage = objectRecord(response?.message)
+  return Boolean(response && (
+    (Array.isArray(response.output) && response.output.length > 0)
+    || hasUsefulCompletionContent(response.content)
+    || (responseMessage && hasUsefulCompletionContent(responseMessage.content))
+  ))
+}
+
+function completedJsonNormally(payload: Record<string, unknown> | undefined) {
+  if (!payload) return false
+  const response = objectRecord(payload.response)
+  const status = typeof payload.status === "string" ? payload.status.trim().toLowerCase() : ""
+  const responseStatus = typeof response?.status === "string" ? response.status.trim().toLowerCase() : ""
+  const failedStatuses = new Set(["failed", "incomplete", "cancelled", "canceled"])
+  return (payload.error === undefined || payload.error === null)
+    && (response?.error === undefined || response.error === null)
+    && !failedStatuses.has(status)
+    && !failedStatuses.has(responseStatus)
+    && hasMeaningfulJsonCompletion(payload)
+}
 
 function completionDetails(durationMs: number, ttftMs: number | undefined, usage: UsageMetrics | undefined) {
   return { durationMs, ttftMs, usageKnown: usage !== undefined, inputTokens: usage?.input, cachedTokens: usage?.cached, outputTokens: usage?.output }
@@ -187,11 +232,12 @@ export async function normalizeRoutingFailure(response: Response) {
   const code = routingErrorCode(payload)
   const message = routingErrorMessage(payload).toLowerCase()
   const localProviderRpmLimit = code === "provider_credential_rpm_limit"
+  const localProviderTpmLimit = code === "provider_credential_tpm_limit"
   const localProviderConcurrencyLimit = code === "provider_credential_concurrency_limit"
   const failureClass = classifyUpstreamFailure(response.status, body, headers)
   if (failureClass === "cooldown" || failureClass === "model") return routingUnavailable(headers)
   const providerLimit = response.headers.get("x-rawroute-quota-failure") === "1" || failureClass === "quota" || failureClass === "rate-limit"
-  const confirmedLimit = localProviderRpmLimit || localProviderConcurrencyLimit || providerLimit || confirmedLimitError(code, message)
+  const confirmedLimit = localProviderRpmLimit || localProviderTpmLimit || localProviderConcurrencyLimit || providerLimit || confirmedLimitError(code, message)
   if (confirmedLimit) {
     if (headers.has("retry-after") && retryAfterMs(headers, Date.now()) === undefined) headers.delete("retry-after")
     return new Response(body, { status: response.status, statusText: response.statusText, headers })
@@ -286,13 +332,38 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
   let lastResponse: Response | undefined
   let lastAttempt: RequestAttempt | undefined
   const members = comboMembers(combo)
+  const comboRevision = createHash("sha256").update(JSON.stringify(members.map(member => [
+    member.modelId,
+    member.sharedModelId ?? null,
+    member.reasoning?.effort ?? null,
+    member.reasoning?.mode ?? null,
+    member.serviceTier ?? null,
+    member.customPayload ?? null,
+  ]))).digest("hex")
+  const affinityContext = {
+    workspaceId: currentWorkspaceId(),
+    gatewayKeyId: apiKey.id,
+    comboId: combo.id,
+    revision: comboRevision,
+    protocol,
+  }
+  const sessionKey = state?.entry || hasNativeContinuationReferences(payload!, protocol)
+    ? undefined
+    : comboSessionKey(request.headers, affinityContext)
+  const affinityTurn = sessionKey
+    ? comboAffinity.beginTurn(sessionKey, Date.now(), comboSessionConsumerKey(affinityContext), members.length)
+    : undefined
+  const preferredMember = sessionKey ? comboAffinity.preferredMember(sessionKey, Date.now()) : undefined
+  const orderedIndices = preferredMember !== undefined && preferredMember < members.length
+    ? [preferredMember, ...members.map((_, index) => index).filter(index => index !== preferredMember)]
+    : members.map((_, index) => index)
   let attemptIndex = 0
   let continuationRouteFound = false
-  let probeKey: string | undefined
   do {
   const roundDispatches = retry.count
   const ready = retry.readyTargets()
-  for (let memberIndex = 0; memberIndex < members.length; memberIndex++) {
+  for (let orderedPosition = 0; orderedPosition < orderedIndices.length; orderedPosition++) {
+    const memberIndex = orderedIndices[orderedPosition]!
     const member = members[memberIndex]!
     if (!retry.useMember(memberIndex)) continue
     const memberModelId = member.modelId
@@ -322,9 +393,14 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       continue
     }
     const dispatchesBefore = retry.count
-    const memberAttempt: RequestAttempt = { ...attempt, attemptIndex, last: false, probeKey, responseStateMember: JSON.stringify([combo.id, memberIndex]) }
-    probeKey = undefined
-    retry.reserveFallback = !state?.entry && memberIndex + 1 < members.length
+    const memberAttempt: RequestAttempt = {
+      ...attempt,
+      attemptIndex,
+      last: false,
+      responseStateMember: JSON.stringify([combo.id, memberIndex]),
+      affinity: sessionKey && affinityTurn ? { key: sessionKey, turn: affinityTurn, memberIndex } : undefined,
+    }
+    retry.reserveFallback = !state?.entry && orderedPosition + 1 < orderedIndices.length
     let response: Response
     try { response = await normalizeRoutingFailure(await proxyGatewaySingleRequest(request, path, apiKey, memberParsedBody, memberAttempt, retry, resolved ? { ...resolved, reasoningEffort, reasoningPolicy, serviceTierOverride, customPayload } : undefined, requestedModel)) }
     catch (error) {
@@ -339,6 +415,9 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
     if (response.ok || response.headers.get("x-rawroute-combo-terminal") === "1") {
       if (lastAttempt) await flushAttempt(lastAttempt, !memberAttempt.pending && !response.ok)
       await flushAttempt(memberAttempt, true)
+      if (response.ok && response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") !== true) {
+        recordComboAffinitySuccess(memberAttempt, memberAttempt.completedUsage)
+      }
       if (lastResponse) void lastResponse.body?.cancel().catch(() => undefined)
       return responseWithoutComboHeaders(response, true)
     }
@@ -351,16 +430,8 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
       lastResponse = response
     } else void response.body?.cancel().catch(() => undefined)
     if (retry.stopped || gatewayDrainSignal().aborted) break
-    if (memberAttempt.probe) {
-      const offer = memberAttempt.probe
-      const waited = await retry.waitForProbe(offer.key, retrySignal, offer.memberKeys).catch(async (error: unknown) => {
-        if (request.signal.aborted) { if (lastAttempt) await flushAttempt(lastAttempt, true); throw error }
-        return false
-      })
-      if (waited) probeKey = offer.key
-    }
-    if (memberAttempt.resumeMember || memberAttempt.probe) {
-      memberIndex--
+    if (memberAttempt.resumeMember) {
+      orderedPosition--
       continue
     }
     recordLog("gateway.combo.member.failed.trying.next", { comboId: combo.id, memberModelId, status: response.status }, { level: "warn" })
@@ -374,7 +445,16 @@ async function routeGatewayInference(request: Request, path: string, apiKey: { i
   return responseWithoutComboHeaders(lastResponse || new Response(JSON.stringify({ error: { message: "No combo models are available." } }), { status: 503, headers: { "content-type": "application/json" } }), true)
 }
 
-type RequestAttempt = { state?: ContinuationState; responseStateMember?: string; routeName?: string; authenticatedAt: string; requestId: string; requestedModel?: string; requestedServiceTier?: string; attemptIndex: number; last: boolean; pending?: GatewayUsageRecordingInput; probe?: { key: string; memberKeys: string[]; isAdmissible?: () => boolean }; probeKey?: string; resumeMember?: boolean }
+type RequestAttempt = { state?: ContinuationState; responseStateMember?: string; routeName?: string; authenticatedAt: string; requestId: string; requestedModel?: string; requestedServiceTier?: string; attemptIndex: number; last: boolean; pending?: GatewayUsageRecordingInput; probe?: { key: string; memberKeys: string[]; isAdmissible?: () => boolean }; probeKey?: string; resumeMember?: boolean; estimatedInput?: number; completedUsage?: UsageMetrics; completedNormally?: boolean; affinity?: { key: string; turn: ComboTurn; memberIndex: number } }
+
+function recordComboAffinitySuccess(attempt: RequestAttempt, usage: UsageMetrics | undefined) {
+  if (!attempt.completedNormally || !attempt.affinity || attempt.estimatedInput === undefined) return
+  comboAffinity.recordSuccess(attempt.affinity.key, attempt.affinity.turn, attempt.affinity.memberIndex, {
+    estimatedInput: attempt.estimatedInput,
+    inputTokens: usage?.input,
+    cachedTokens: usage?.cached,
+  })
+}
 
 async function flushAttempt(attempt: RequestAttempt, final: boolean) {
   if (!attempt.pending) return
@@ -484,7 +564,9 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
 
     // Lazy fallback: serialize only when budget state provides no estimate,
     // preserving the exact JSON.stringify-based 80k affinity threshold.
-    retry.setInputTokens(budgetState.estimatedUsage?.input ?? Math.max(1, Math.ceil(JSON.stringify(parsed).length / 4)))
+    const estimatedInput = budgetState.estimatedUsage?.input ?? Math.max(1, Math.ceil(JSON.stringify(parsed).length / 4))
+    attempt.estimatedInput = estimatedInput
+    retry.setInputTokens(estimatedInput)
     try {
       reservation = await reserveBudgetAdmission(apiKey.id, budgetState.admission, budgetState.usageContext)
     } catch (error) {
@@ -572,6 +654,10 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
         try {
           const collected = streamUsage ? await streamUsage : { usage: undefined, completedNormally: false, terminalEventSeen: false, firstByteAt: undefined }
           const streamStatus = collected.completedNormally ? response.status : 502
+          if (collected.completedNormally && collected.terminalEventSeen) {
+            attempt.completedNormally = true
+            recordComboAffinitySuccess(attempt, collected.usage)
+          }
           await recordGatewayUsageWithRetry({ routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, authenticatedAt: attempt.authenticatedAt, startedAt, status: streamStatus, response: collected.usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) })
             .catch((recordingError) => recordLog("gateway.unable.to.persist.usage.event", { error: recordingError instanceof Error ? recordingError.message : "Unknown error" }, { level: "warn" }))
           const details = { status: streamStatus, terminalEvent: collected.terminalEventSeen, usageKnown: collected.usage !== undefined }
@@ -595,6 +681,9 @@ async function proxyGatewaySingleRequest(request: Request, path: string, apiKey:
     }
     // Client converters can synthesize zero counters. Only native provider usage can settle a request.
     const usage = finalFailure?.usage ?? upstreamUsage
+    const completedPayload = response.ok ? decodePayload(responseBody) : undefined
+    attempt.completedNormally = completedJsonNormally(completedPayload)
+    attempt.completedUsage = attempt.completedNormally ? upstreamUsage : undefined
     const usageInput = { routing, apiKeyId: apiKey.id, model: estimate.model, providerModelId: resolvedModel.providerModelId, protocol, upstreamProtocol: resolvedModel.upstreamProtocol, authenticatedAt: attempt.authenticatedAt, startedAt, completedAt: new Date().toISOString(), status: finalFailure?.status ?? response.status, response: usage, budgetState, shared: resolvedModel.shared, ...requestMetadata, ...attemptMetadata(attempt, response) }
     attempt.pending = usageInput
     if (response.ok) recordLog("gateway.request.completed", { status: response.status, ...completionDetails(Date.now() - startedAtMs, undefined, usage), streaming: false, attempt: retry.count })

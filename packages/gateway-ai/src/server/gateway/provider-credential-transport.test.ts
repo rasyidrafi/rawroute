@@ -763,16 +763,20 @@ describe("ordinary provider credential transport", () => {
       await setupProvider([{ name: "Single", key: "single-key", rpmLimit: 1 }])
     })
     scheduler = createProviderCredentialScheduler({ now: () => now })
+    // Isolate this sub-case from the rate rejection above: a definite no-hint
+    // rejection now creates a short cross-request hold in shared traffic.
+    const isolatedTraffic = new RetryTraffic()
+    const isolatedRetry = () => new GatewayRetry({ traffic: isolatedTraffic, now: () => now, random: () => 0 })
     let ambiguousCalls = 0
     globalThis.fetch = (async () => {
       ambiguousCalls++
       throw new Error("synthetic socket failure")
     }) as unknown as typeof fetch
-    const ambiguous = await invoke({ model: "synthetic/model", input: "ambiguous" })
+    const ambiguous = await invoke({ model: "synthetic/model", input: "ambiguous" }, {}, caller, resolved, undefined, isolatedRetry())
     expect(ambiguous.response.status).toBe(502)
     expect(ambiguous.response.headers.get("x-rawroute-combo-terminal")).toBe("1")
     expect(ambiguousCalls).toBe(1)
-    const next = await invoke({ model: "synthetic/model", input: "after ambiguous" })
+    const next = await invoke({ model: "synthetic/model", input: "after ambiguous" }, {}, caller, resolved, undefined, isolatedRetry())
     expect(next.response.status).toBe(429)
     expect(next.response.headers.get("retry-after")).toBe("60")
     expect(ambiguousCalls).toBe(1)
@@ -790,7 +794,7 @@ describe("ordinary provider credential transport", () => {
     expect(calls).toBe(1)
   })
 
-  test("rotates rate-limited requests only to an explicit distinct account", async () => {
+  test("does not rotate a resource rejection to another credential in the same member", async () => {
     await runInWorkspace(ownerWorkspace, async () => {
       _resetMemoryBackend()
       await setupProvider([
@@ -807,10 +811,14 @@ describe("ordinary provider credential transport", () => {
         ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "120" } })
         : jsonResponse("distinct-account-fallback")
     }) as unknown as typeof fetch
-    const response = await invoke({ model: "synthetic/model", input: "account fallback" })
-    expect(response.response.status).toBe(200)
-    expect(calls).toHaveLength(2)
-    expect(new Set(calls)).toEqual(new Set(["Bearer account-a-key", "Bearer account-b-key"]))
+    // With a fallback member reserved (combo context), the rejection returns
+    // to the gateway instead of rotating to the second account here.
+    const retry = new GatewayRetry({ traffic: new RetryTraffic(), now: () => now, random: () => 0 })
+    retry.reserveFallback = true
+    const response = await invoke({ model: "synthetic/model", input: "account fallback" }, {}, caller, resolved, undefined, retry)
+    expect(response.response.status).toBe(429)
+    expect(calls).toHaveLength(1)
+    expect(["Bearer account-a-key", "Bearer account-b-key"]).toContain(calls[0])
   })
 
   test("returns terminal originals for redirects, opaque rate limits, and invalid payloads without rotating credentials", async () => {
@@ -837,7 +845,22 @@ describe("ordinary provider credential transport", () => {
     }
   })
 
-  test("caps a valid body retry hint when the response header is malformed", async () => {
+  test("does not let body timing alone make an opaque 429 or 503 retryable", async () => {
+    for (const status of [429, 503]) {
+      let calls = 0
+      globalThis.fetch = (async () => {
+        calls++
+        return Response.json({ error: { reset_after_seconds: 3_600 } }, { status })
+      }) as unknown as typeof fetch
+      const result = await invoke({ model: "synthetic/model", input: `timing-only-${status}` })
+      expect(result.response.status).toBe(status)
+      expect(result.response.headers.has("retry-after")).toBe(false)
+      expect(result.response.headers.get("x-rawroute-combo-terminal")).toBe("1")
+      expect(calls).toBe(1)
+    }
+  })
+
+  test("honors a valid body retry hint at full value when the response header is malformed", async () => {
     const retry = new GatewayRetry({ traffic: retryTraffic, now: () => 1_000, random: () => 0 })
     const failed = spyOn(retry, "failed")
     const remembered = spyOn(retry, "rememberFailure")
@@ -852,19 +875,20 @@ describe("ordinary provider credential transport", () => {
     const result = await invoke({ model: "synthetic/model", input: "body hint" }, {}, caller, resolved, undefined, retry)
     expect(calls).toBe(1)
     expect(result.response.status).toBe(429)
-    expect(result.response.headers.get("retry-after")).toBe("30")
-    expect(result.response.headers.has("etag")).toBe(false)
-    expect(await result.response.json()).toEqual({ error: { code: "rate_limit_exceeded", message: "slow down", retry_after: 30 } })
+    expect(result.response.headers.get("retry-after")).toBe("42")
+    // Body is served unmodified at full hint value, so its validator stays valid.
+    expect(result.response.headers.has("etag")).toBe(true)
+    expect(await result.response.json()).toEqual({ error: { code: "rate_limit_exceeded", message: "slow down", retry_after: 42 } })
     expect(result.response.headers.get("x-rawroute-combo-terminal")).toBeNull()
     expect(failed).toHaveBeenCalledTimes(1)
     const [, failedStatus, failedHeaders, failureClass] = failed.mock.calls[0]!
     expect(failedStatus).toBe(429)
-    expect(failedHeaders.get("retry-after")).toBe("30")
+    expect(failedHeaders.get("retry-after")).toBe("42")
     expect(failureClass).toBe("rate-limit")
     expect(remembered).toHaveBeenCalledTimes(1)
-    expect(remembered.mock.calls[0]![0].headers.get("retry-after")).toBe("30")
-    expect(retry.previousFailure()?.headers.get("retry-after")).toBe("30")
-    expect(await retry.previousFailure()?.json()).toMatchObject({ error: { retry_after: 30 } })
+    expect(remembered.mock.calls[0]![0].headers.get("retry-after")).toBe("42")
+    expect(retry.previousFailure()?.headers.get("retry-after")).toBe("42")
+    expect(await retry.previousFailure()?.json()).toMatchObject({ error: { retry_after: 42 } })
   })
 
   test("rejects malformed body retry hints on opaque failures", async () => {
@@ -919,7 +943,7 @@ describe("ordinary provider credential transport", () => {
     clock += 10_000
     const second = await invoke({ model: "synthetic/model", input: "second" }, {}, caller, resolved, undefined, makeRetry())
     expect(second.response.status).toBe(429)
-    expect(second.response.headers.get("retry-after")).toBe("20")
+    expect(second.response.headers.get("retry-after")).toBe("110")
     expect(second.response.headers.get("x-rawroute-no-dispatch")).toBe("1")
     expect(await second.response.text()).not.toContain("acct-cooldown-secret")
     expect(calls).toBe(1)
@@ -1109,6 +1133,142 @@ describe("ordinary provider credential transport", () => {
       expect(fetchCalls).toBe(0)
     } finally {
       active.release()
+    }
+  })
+
+  test("charges the prepared request estimate and reports TPM-only admission as a 429", async () => {
+    const payload = requestForProtocol("openai-responses")
+    const body = encoder.encode(JSON.stringify(payload))
+    const prepared = prepareProviderRequest(body, resolved, "openai-responses")
+    const estimatedTokens = Math.max(1, Math.ceil(prepared.body.byteLength / 3))
+    const [firstCredential, secondCredential] = resolved.upstream!.apiKeys
+    const credential = await runInWorkspace(ownerWorkspace, async () => {
+      const limited = await upsertProviderApiKey(providerId, {
+        originalId: firstCredential!.id,
+        tokensPerMinute: estimatedTokens * 2 - 1,
+      })
+      await upsertProviderApiKey(providerId, { originalId: secondCredential!.id, enabled: false })
+      return limited
+    })
+    const model: ResolvedGatewayModel = {
+      ...resolved,
+      upstream: { ...resolved.upstream!, apiKeys: [credential] },
+    }
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    let fetchCalls = 0
+    globalThis.fetch = (async () => {
+      fetchCalls++
+      return jsonResponse("one-token-window-dispatch")
+    }) as unknown as typeof fetch
+
+    const first = await invoke(payload, {}, caller, model)
+    expect(first.response.status).toBe(200)
+    const second = await invoke(payload, {}, caller, model)
+    expect(second.response.status).toBe(429)
+    expect(second.response.headers.get("retry-after")).toBe("60")
+    expect((await normalizeRoutingFailure(second.response.clone())).status).toBe(429)
+    await expect(second.response.json()).resolves.toEqual({ error: {
+      code: "provider_credential_tpm_limit",
+      message: "Provider token limit reached. Retry after the current window expires.",
+    } })
+    expect(fetchCalls).toBe(1)
+  })
+
+  test("does not invent Retry-After for an oversized TPM estimate", async () => {
+    const payload = requestForProtocol("openai-responses")
+    const body = encoder.encode(JSON.stringify(payload))
+    const prepared = prepareProviderRequest(body, resolved, "openai-responses")
+    const estimatedTokens = Math.max(1, Math.ceil(prepared.body.byteLength / 3))
+    const credentials = await runInWorkspace(ownerWorkspace, async () => Promise.all(resolved.upstream!.apiKeys.map(original =>
+      upsertProviderApiKey(providerId, { originalId: original.id, tokensPerMinute: estimatedTokens - 1 }))))
+    const model: ResolvedGatewayModel = { ...resolved, upstream: { ...resolved.upstream!, apiKeys: credentials } }
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    globalThis.fetch = (async () => { throw new Error("oversized TPM request must not dispatch") }) as unknown as typeof fetch
+
+    const limited = await invoke(payload, {}, caller, model)
+    expect(limited.response.status).toBe(429)
+    expect(limited.response.headers.has("retry-after")).toBe(false)
+    expect((await limited.response.json()).error.code).toBe("provider_credential_tpm_limit")
+  })
+
+  test("persists TPM limits through the SQLite provider credential document", async () => {
+    await closeLocalDatabase()
+    Object.assign(process.env, { STORAGE_BACKEND: "sqlite", SQLITE_PATH: ":memory:" })
+    _resetMemoryBackend()
+    await runInWorkspace(ownerWorkspace, () => setupProvider([{ name: "SQLite TPM", key: "sqlite-tpm-key" }]))
+    const payload = requestForProtocol("openai-responses")
+    const body = encoder.encode(JSON.stringify(payload))
+    const prepared = prepareProviderRequest(body, resolved, "openai-responses")
+    const estimatedTokens = Math.max(1, Math.ceil(prepared.body.byteLength / 3))
+    const original = resolved.upstream!.apiKeys[0]!
+    const credential = await runInWorkspace(ownerWorkspace, () => upsertProviderApiKey(providerId, {
+      originalId: original.id,
+      tokensPerMinute: estimatedTokens * 2 - 1,
+    }))
+    const snapshot = await runInWorkspace(ownerWorkspace, () => getProviderCredentialRoutingSnapshot(providerId))
+    expect(snapshot.apiKeys[0]?.tokensPerMinute).toBe(estimatedTokens * 2 - 1)
+    const model: ResolvedGatewayModel = { ...resolved, upstream: { ...resolved.upstream!, apiKeys: [credential] } }
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    let fetchCalls = 0
+    globalThis.fetch = (async () => {
+      fetchCalls++
+      return jsonResponse("sqlite-tpm-dispatch")
+    }) as unknown as typeof fetch
+
+    expect((await invoke(payload, {}, caller, model)).response.status).toBe(200)
+    const limited = await invoke(payload, {}, caller, model)
+    expect(limited.response.status).toBe(429)
+    expect((await limited.response.json()).error.code).toBe("provider_credential_tpm_limit")
+    expect(fetchCalls).toBe(1)
+  })
+
+  test("skips an account while another request holds its expired-scope probe lease", async () => {
+    await runInWorkspace(ownerWorkspace, async () => {
+      _resetMemoryBackend()
+      await setupProvider([
+        { name: "Account A", key: "probe-account-a", accountId: "account-a" },
+        { name: "Account B", key: "probe-account-b", accountId: "account-b" },
+      ])
+    })
+    scheduler = createProviderCredentialScheduler({ now: () => now })
+    const first = resolved.upstream!.apiKeys[0]!
+    const probeTarget = {
+      owner: ownerWorkspace.id,
+      provider: providerId,
+      model: resolved.upstreamModel,
+      credential: first.id,
+      accountId: first.accountId,
+      endpoint: resolved.upstream!.baseUrl,
+    }
+    const failedRequest = new GatewayRetry({ traffic: retryTraffic, now: () => now })
+    const key = failedRequest.key(probeTarget.owner, probeTarget.provider, probeTarget.model, probeTarget.credential, {
+      accountId: probeTarget.accountId,
+      endpoint: probeTarget.endpoint,
+    })
+    failedRequest.dispatched(key)
+    expect(failedRequest.failed(key, 429, new Headers({ "retry-after": "1" }), "rate-limit")).toBe(true)
+    now = 1_000
+    const probe = retryTraffic.tryClaimProbe(probeTarget, "rate-limit", now)
+    expect(probe).toBeDefined()
+    const authorizations: string[] = []
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      authorizations.push(new Headers(init?.headers).get("authorization") || "")
+      return jsonResponse("independent-account")
+    }) as unknown as typeof fetch
+
+    try {
+      const result = await invoke(
+        requestForProtocol("openai-responses"),
+        {},
+        caller,
+        resolved,
+        undefined,
+        new GatewayRetry({ traffic: retryTraffic, now: () => now }),
+      )
+      expect(result.response.status).toBe(200)
+      expect(authorizations).toEqual(["Bearer probe-account-b"])
+    } finally {
+      if (probe) retryTraffic.releaseProbe(probe)
     }
   })
 

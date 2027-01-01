@@ -44,6 +44,8 @@ export interface ProviderApiKey {
   enabled: boolean
   /** Optional local per-minute request limit. */
   rpmLimit?: number
+  /** Optional local per-minute token limit. */
+  tokensPerMinute?: number
   /** Optional local in-flight request limit. */
   maxConcurrency?: number
   /** Internal routing weight derived from the key's position in the provider list. */
@@ -52,9 +54,10 @@ export interface ProviderApiKey {
 }
 
 /** Omitted limits preserve existing values; null clears them; positive integers set them. */
-export type ProviderApiKeyInput = Omit<Partial<ProviderApiKey>, "rpmLimit" | "maxConcurrency"> & {
+export type ProviderApiKeyInput = Omit<Partial<ProviderApiKey>, "rpmLimit" | "tokensPerMinute" | "maxConcurrency"> & {
   originalId?: string
   rpmLimit?: number | null
+  tokensPerMinute?: number | null
   maxConcurrency?: number | null
 }
 

@@ -249,6 +249,7 @@ function storedProviderApiKey(apiKey: ProviderApiKey) {
 function normalizeCodexCredentialApiKey(apiKey: ProviderApiKey) {
   apiKey.key = ""
   apiKey.rpmLimit = undefined
+  apiKey.tokensPerMinute = undefined
   apiKey.maxConcurrency = undefined
 }
 
@@ -505,6 +506,9 @@ function validateProviderApiKeyInput(input: ProviderApiKeyInput) {
   if (!withoutApiKeyValue && input.key === "__unchanged__" && !input.originalId) throw new Error("API key value is required.")
   if (input.rpmLimit !== undefined && input.rpmLimit !== null && (!Number.isSafeInteger(input.rpmLimit) || input.rpmLimit <= 0)) {
     throw new Error("RPM limit must be a positive whole number.")
+  }
+  if (input.tokensPerMinute !== undefined && input.tokensPerMinute !== null && (!Number.isSafeInteger(input.tokensPerMinute) || input.tokensPerMinute <= 0)) {
+    throw new Error("TPM limit must be a positive whole number.")
   }
   if (input.maxConcurrency !== undefined && input.maxConcurrency !== null && (!Number.isSafeInteger(input.maxConcurrency) || input.maxConcurrency <= 0)) {
     throw new Error("Maximum concurrency must be a positive whole number.")
@@ -1839,6 +1843,7 @@ async function sqliteUpsertProviderApiKey(providerId: string, input: ProviderApi
       key: input.key !== undefined && input.key !== "__unchanged__" ? input.key : (existing?.key || ""),
       enabled: input.enabled !== undefined ? input.enabled : existing?.enabled !== false,
       rpmLimit: input.rpmLimit === null ? undefined : input.rpmLimit ?? existing?.rpmLimit,
+      tokensPerMinute: input.tokensPerMinute === null ? undefined : input.tokensPerMinute ?? existing?.tokensPerMinute,
       maxConcurrency: input.maxConcurrency === null ? undefined : input.maxConcurrency ?? existing?.maxConcurrency,
       priority: input.priority ?? existing?.priority,
       createdAt: existing?.createdAt || new Date().toISOString(),
@@ -2296,6 +2301,7 @@ function memoryUpsertProviderApiKey(providerId: string, input: ProviderApiKeyInp
     key: input.key !== undefined && input.key !== "__unchanged__" ? input.key : (existing?.key || ""),
     enabled: input.enabled !== undefined ? input.enabled : existing?.enabled !== false,
     rpmLimit: input.rpmLimit === null ? undefined : input.rpmLimit ?? existing?.rpmLimit,
+    tokensPerMinute: input.tokensPerMinute === null ? undefined : input.tokensPerMinute ?? existing?.tokensPerMinute,
     maxConcurrency: input.maxConcurrency === null ? undefined : input.maxConcurrency ?? existing?.maxConcurrency,
     priority: input.priority ?? existing?.priority,
     createdAt: existing?.createdAt || new Date().toISOString(),

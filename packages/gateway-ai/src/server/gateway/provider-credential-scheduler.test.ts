@@ -145,7 +145,7 @@ describe("provider credential capacity scheduler", () => {
       ownerWorkspaceId: "owner",
       providerId: "provider",
       credentials: [{ ...credential, rpmLimit: 1, maxConcurrency: 1, priority: 999 }],
-    })).toEqual({ ok: false, reason: "mixed_limits", retryAfterMs: 60_000 })
+    })).toEqual({ ok: false, reason: "mixed_limits" })
     first.release()
     admitted(scheduler.acquire({ ownerWorkspaceId: "owner", providerId: "provider", credentials: [credential] })).release()
     expect(scheduler.acquire({ ownerWorkspaceId: "owner", providerId: "provider", credentials: [credential] })).toEqual({
@@ -460,5 +460,194 @@ describe("provider credential capacity scheduler", () => {
       credentials: [key("a")],
       sessionScopeHash: "raw-session-header",
     })).toThrow("caller-scoped SHA-256")
+  })
+})
+
+describe("provider credential TPM capacity", () => {
+  const scope = { ownerWorkspaceId: "owner", providerId: "provider" }
+
+  test("allows token estimates up to the per-minute token limit, then blocks", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const credential = key("a", { tokensPerMinute: 1_000 })
+    const acquire = (estimatedTokens: number) => scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens })
+
+    admitted(acquire(400)).release()
+    admitted(acquire(600)).release()
+    expect(acquire(1)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 60_000 })
+  })
+
+  test("allows charges that land exactly on the limit and blocks one token over", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const credential = key("a", { tokensPerMinute: 100 })
+    const acquire = (estimatedTokens: number) => scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens })
+
+    admitted(acquire(60)).release()
+    admitted(acquire(40)).release()
+    expect(acquire(1)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 60_000 })
+  })
+
+  test("frees token capacity at the exact rolling-window boundary", () => {
+    let now = 100
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const credential = key("a", { tokensPerMinute: 100 })
+    const acquire = (estimatedTokens: number) => scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens })
+
+    admitted(acquire(100)).release()
+    now = 60_099
+    expect(acquire(1)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 1 })
+    now = 60_100
+    admitted(acquire(100)).release()
+  })
+
+  test("blocks a single estimate larger than the limit without a wake expiry", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const credential = key("a", { tokensPerMinute: 100 })
+
+    expect(scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens: 101 })).toEqual({ ok: false, reason: "tpm_limit" })
+    expect(scheduler.isAdmissible({ ...scope, credential }, 101)).toBe(false)
+    expect(scheduler.isAdmissible({ ...scope, credential }, 100)).toBe(true)
+    admitted(scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens: 100 })).release()
+  })
+
+  test("treats unset and invalid token limits as unlimited", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    for (const credential of [key("a"), key("b", { tokensPerMinute: 0 })]) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        admitted(scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens: 1_000_000 })).release()
+      }
+    }
+  })
+
+  test("never TPM-blocks without a positive token estimate", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const credential = key("a", { tokensPerMinute: 100 })
+
+    admitted(scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens: 100 })).release()
+    admitted(scheduler.acquire({ ...scope, credentials: [credential] })).release()
+    admitted(scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens: 0 })).release()
+    expect(scheduler.isAdmissible({ ...scope, credential })).toBe(true)
+    expect(scheduler.isAdmissible({ ...scope, credential }, 0)).toBe(true)
+    expect(scheduler.isAdmissible({ ...scope, credential }, 1)).toBe(false)
+
+    const fresh = createProviderCredentialScheduler({ now: () => 0 })
+    admitted(fresh.acquire({ ...scope, credentials: [credential] })).release()
+  })
+
+  test("applies a lowered token limit to recorded charges with the first freeing expiry", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const credential = key("a", { tokensPerMinute: 1_000 })
+    const acquire = (candidate: ProviderApiKey, estimatedTokens: number) =>
+      scheduler.acquire({ ...scope, credentials: [candidate], estimatedTokens })
+
+    admitted(acquire(credential, 60)).release()
+    now = 10_000
+    admitted(acquire(credential, 60)).release()
+
+    const lowered = { ...credential, tokensPerMinute: 100 }
+    expect(acquire(lowered, 1)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 50_000 })
+    expect(acquire(lowered, 50)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 60_000 })
+    expect(scheduler.isAdmissible({ ...scope, credential: lowered }, 1)).toBe(false)
+
+    now = 60_000
+    admitted(acquire(lowered, 40)).release()
+  })
+
+  test("records token charges before a token limit is configured", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const unlimited = key("a")
+    admitted(scheduler.acquire({ ...scope, credentials: [unlimited], estimatedTokens: 100 })).release()
+
+    expect(scheduler.acquire({ ...scope, credentials: [{ ...unlimited, tokensPerMinute: 100 }], estimatedTokens: 1 })).toEqual({
+      ok: false,
+      reason: "tpm_limit",
+      retryAfterMs: 60_000,
+    })
+  })
+
+  test("charges nothing for a TPM-denied acquire, in either window", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const credential = key("a", { rpmLimit: 2, tokensPerMinute: 100 })
+    const acquire = (candidate: ProviderApiKey, estimatedTokens?: number) =>
+      scheduler.acquire({ ...scope, credentials: [candidate], estimatedTokens })
+
+    admitted(acquire(credential, 100)).release()
+    now = 1
+    expect(acquire(credential, 1)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 59_999 })
+    now = 2
+    // Admitted only when the denied attempt consumed no RPM slot.
+    admitted(acquire({ ...credential, tokensPerMinute: undefined })).release()
+    now = 60_000
+    // Admitted only when the denied attempt consumed no tokens.
+    admitted(acquire(credential, 100)).release()
+  })
+
+  test("isAdmissible mirrors acquire at the boundary without charging", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const credential = key("a", { tokensPerMinute: 100 })
+    const acquire = (estimatedTokens: number) => scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens })
+
+    expect(scheduler.isAdmissible({ ...scope, credential }, 100)).toBe(true)
+    admitted(acquire(60)).release()
+    expect(scheduler.isAdmissible({ ...scope, credential }, 40)).toBe(true)
+    expect(scheduler.isAdmissible({ ...scope, credential }, 41)).toBe(false)
+    expect(acquire(41)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 60_000 })
+    // The earlier probes charged nothing, so the exact-fit acquire still fits.
+    admitted(acquire(40)).release()
+    expect(scheduler.isAdmissible({ ...scope, credential }, 1)).toBe(false)
+
+    now = 60_000
+    expect(scheduler.isAdmissible({ ...scope, credential }, 100)).toBe(true)
+    admitted(acquire(100)).release()
+  })
+
+  test("refunds token charges only before dispatch", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const credential = key("a", { tokensPerMinute: 100 })
+    const acquire = (estimatedTokens: number) => scheduler.acquire({ ...scope, credentials: [credential], estimatedTokens })
+
+    admitted(acquire(100)).cancelBeforeDispatch()
+    const dispatched = admitted(acquire(100))
+    dispatched.markDispatched()
+    dispatched.release()
+    expect(acquire(1)).toEqual({ ok: false, reason: "tpm_limit", retryAfterMs: 60_000 })
+  })
+
+  test("reports mixed limits when TPM and concurrency both saturate", () => {
+    const scheduler = createProviderCredentialScheduler({ now: () => 0 })
+    const tokenLimited = key("a", { tokensPerMinute: 100 })
+    const concurrent = key("b", { maxConcurrency: 1 })
+
+    admitted(scheduler.acquire({ ...scope, credentials: [tokenLimited], estimatedTokens: 100 })).release()
+    const held = admitted(scheduler.acquire({ ...scope, credentials: [concurrent] }))
+    expect(scheduler.acquire({ ...scope, credentials: [tokenLimited, concurrent], estimatedTokens: 1 })).toEqual({
+      ok: false,
+      reason: "mixed_limits",
+      retryAfterMs: 60_000,
+    })
+    held.release()
+  })
+
+  test("uses the latest freeing window within a credential, then the earliest credential wake", () => {
+    let now = 0
+    const scheduler = createProviderCredentialScheduler({ now: () => now })
+    const bothLimited = key("both", { rpmLimit: 2, tokensPerMinute: 120 })
+    const rpmLimited = key("rpm", { rpmLimit: 1 })
+
+    admitted(scheduler.acquire({ ...scope, credentials: [bothLimited], estimatedTokens: 60 })).release()
+    now = 10_000
+    admitted(scheduler.acquire({ ...scope, credentials: [bothLimited], estimatedTokens: 60 })).release()
+    now = 20_000
+    admitted(scheduler.acquire({ ...scope, credentials: [rpmLimited] })).release()
+
+    // The both-limited credential needs its TPM window at 70s even though its
+    // RPM slot frees at 60s. The other credential frees later at 80s.
+    expect(scheduler.acquire({ ...scope, credentials: [bothLimited, rpmLimited], estimatedTokens: 70 })).toEqual({
+      ok: false,
+      reason: "mixed_limits",
+      retryAfterMs: 50_000,
+    })
   })
 })

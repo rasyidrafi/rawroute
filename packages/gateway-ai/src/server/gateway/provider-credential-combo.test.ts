@@ -32,11 +32,13 @@ async function providerModel(name: string, limits: { rpmLimit?: number; maxConcu
   return { provider, modelId, model, credential }
 }
 
-async function comboRequest(model: string) {
+async function comboRequest(model: string, options: { sessionId?: string; content?: string } = {}) {
+  const headers = new Headers({ "content-type": "application/json" })
+  if (options.sessionId !== undefined) headers.set("session-id", options.sessionId)
   return runInWorkspace(workspace, () => proxyGatewayRequestInWorkspace(new Request("http://rawroute.test/v1/chat/completions", {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model, messages: [{ role: "user", content: "hello" }] }),
+    headers,
+    body: JSON.stringify({ model, messages: [{ role: "user", content: options.content ?? "hello" }] }),
   }), "/v1/chat/completions", { id: "synthetic-gateway-key" }))
 }
 
@@ -98,6 +100,171 @@ test("tries alternate credentials and combo members before repeating a failed ta
   expect(calls[1]).toContain("retry-first.synthetic.invalid")
   expect(calls[0]).not.toBe(calls[1])
   expect(calls[2]).toContain("retry-second.synthetic.invalid")
+})
+
+test("large identified turns switch immediately and prefer the successful combo member", async () => {
+  const { primary, backup, comboId } = await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Adaptive primary")
+    const backup = await providerModel("Adaptive backup")
+    const combo = await upsertCombo({ combo: "adaptive-affinity", name: "Adaptive affinity", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+    return { primary, backup, comboId: combo.id }
+  })
+  let now = 0
+  let waits = 0
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { waits++; now += ms } })
+  const calls: string[] = []
+  let primaryRateLimited = true
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const host = new URL(String(input)).hostname
+    calls.push(host)
+    if (host === new URL(primary.provider.baseUrl).hostname && primaryRateLimited) {
+      primaryRateLimited = false
+      return Response.json({ error: { type: "rate_limit_error", message: "Rate limit exceeded." } }, { status: 429, headers: { "retry-after": "3600" } })
+    }
+    return chatResponse()
+  }) as unknown as typeof fetch
+
+  const largeContent = "x".repeat(320_000)
+  expect((await comboRequest("adaptive-affinity", { sessionId: "stable-session", content: largeContent })).status).toBe(200)
+  expect(calls).toEqual([new URL(primary.provider.baseUrl).hostname, new URL(backup.provider.baseUrl).hostname])
+  expect(waits).toBe(0)
+
+  calls.length = 0
+  expect((await comboRequest("adaptive-affinity", { sessionId: "stable-session", content: largeContent })).status).toBe(200)
+  expect(calls).toEqual([new URL(backup.provider.baseUrl).hostname])
+
+  await runInWorkspace(workspace, () => upsertCombo({
+    originalId: comboId,
+    combo: "adaptive-affinity",
+    name: "Adaptive affinity",
+    members: [{ modelId: primary.modelId }, { modelId: backup.modelId, customPayload: { temperature: 0.2 } }],
+  }))
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { waits++; now += ms } })
+  calls.length = 0
+  expect((await comboRequest("adaptive-affinity", { sessionId: "stable-session", content: largeContent })).status).toBe(200)
+  expect(calls[0]).toBe(new URL(primary.provider.baseUrl).hostname)
+
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { waits++; now += ms } })
+  calls.length = 0
+  expect((await comboRequest("adaptive-affinity", { sessionId: "other-session", content: largeContent })).status).toBe(200)
+  expect(calls[0]).toBe(new URL(primary.provider.baseUrl).hostname)
+  calls.length = 0
+  expect((await comboRequest("adaptive-affinity", { content: largeContent })).status).toBe(200)
+  expect(calls[0]).toBe(new URL(primary.provider.baseUrl).hostname)
+})
+
+test("does not install a preference when combo members fail", async () => {
+  const { primary, backup } = await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Failed affinity primary")
+    const backup = await providerModel("Failed affinity backup")
+    await upsertCombo({ combo: "failed-affinity", name: "Failed affinity", members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+    return { primary, backup }
+  })
+  let now = 0
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { now += ms } })
+  const calls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const host = new URL(String(input)).hostname
+    calls.push(host)
+    if (host === new URL(primary.provider.baseUrl).hostname) {
+      return Response.json({ error: { type: "rate_limit_error", message: "Rate limit exceeded." } }, { status: 429, headers: { "retry-after": "3600" } })
+    }
+    return Response.json({ error: { code: "invalid_api_key", message: "Incorrect API key provided." } }, { status: 401 })
+  }) as unknown as typeof fetch
+  const largeContent = "x".repeat(320_000)
+  const failed = await comboRequest("failed-affinity", { sessionId: "failed-session", content: largeContent })
+  expect(failed.ok).toBe(false)
+  expect(calls).toEqual([new URL(primary.provider.baseUrl).hostname, new URL(backup.provider.baseUrl).hostname])
+
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { now += ms } })
+  calls.length = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls.push(new URL(String(input)).hostname)
+    return chatResponse()
+  }) as unknown as typeof fetch
+  expect((await comboRequest("failed-affinity", { sessionId: "failed-session", content: largeContent })).status).toBe(200)
+  expect(calls[0]).toBe(new URL(primary.provider.baseUrl).hostname)
+})
+
+test("does not install combo affinity for an error or incomplete JSON response", async () => {
+  const cases = [
+    { name: "error", payload: { error: { message: "provider did not complete" } } },
+    { name: "incomplete", payload: { status: "incomplete", output: [{ id: "partial-item" }] } },
+  ]
+  const largeContent = "x".repeat(320_000)
+  for (const entry of cases) {
+    const { primary, backup, combo } = await runInWorkspace(workspace, async () => {
+      const primary = await providerModel(`Invalid JSON primary ${entry.name}`)
+      const backup = await providerModel(`Invalid JSON backup ${entry.name}`)
+      const combo = `invalid-json-${entry.name}`
+      await upsertCombo({ combo, name: combo, members: [{ modelId: primary.modelId }, { modelId: backup.modelId }] })
+      return { primary, backup, combo }
+    })
+    const calls: string[] = []
+    let primaryRejected = false
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const host = new URL(String(input)).hostname
+      calls.push(host)
+      if (host === new URL(primary.provider.baseUrl).hostname && !primaryRejected) {
+        primaryRejected = true
+        return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "3600" } })
+      }
+      if (host === new URL(backup.provider.baseUrl).hostname) return Response.json(entry.payload)
+      return chatResponse()
+    }) as unknown as typeof fetch
+
+    const options = { sessionId: `invalid-json-session-${entry.name}`, content: largeContent }
+    expect((await comboRequest(combo, options)).status).toBe(200)
+    setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => 0, random: () => 0, wait: async () => undefined })
+    expect((await comboRequest(combo, options)).status).toBe(200)
+    expect(calls).toEqual([
+      new URL(primary.provider.baseUrl).hostname,
+      new URL(backup.provider.baseUrl).hostname,
+      new URL(primary.provider.baseUrl).hostname,
+    ])
+  }
+})
+
+test("promotes the next completed member when the preferred member and earlier member cool down", async () => {
+  const { primary, preferred, fallback } = await runInWorkspace(workspace, async () => {
+    const primary = await providerModel("Promotion primary")
+    const preferred = await providerModel("Promotion preferred")
+    const fallback = await providerModel("Promotion fallback")
+    await upsertCombo({ combo: "promotion-affinity", name: "Promotion affinity", members: [{ modelId: primary.modelId }, { modelId: preferred.modelId }, { modelId: fallback.modelId }] })
+    await upsertCombo({ combo: "cool-preferred", name: "Cool preferred", members: [{ modelId: preferred.modelId }, { modelId: fallback.modelId }] })
+    return { primary, preferred, fallback }
+  })
+  let now = 0
+  let waits = 0
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { waits++; now += ms } })
+  const hosts: string[] = []
+  let primaryCalls = 0
+  let preferredCalls = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const host = new URL(String(input)).hostname
+    hosts.push(host)
+    if (host === new URL(primary.provider.baseUrl).hostname && ++primaryCalls === 1) {
+      return Response.json({ error: { type: "rate_limit_error", message: "Rate limit exceeded." } }, { status: 429, headers: { "retry-after": "3600" } })
+    }
+    if (host === new URL(preferred.provider.baseUrl).hostname && ++preferredCalls === 2) {
+      return Response.json({ error: { type: "rate_limit_error", message: "Rate limit exceeded." } }, { status: 429, headers: { "retry-after": "3600" } })
+    }
+    return chatResponse()
+  }) as unknown as typeof fetch
+
+  const largeContent = "x".repeat(320_000)
+  expect((await comboRequest("promotion-affinity", { sessionId: "promotion-session", content: largeContent })).status).toBe(200)
+  expect(hosts).toEqual([new URL(primary.provider.baseUrl).hostname, new URL(preferred.provider.baseUrl).hostname])
+  hosts.length = 0
+  expect((await comboRequest("cool-preferred", { content: largeContent })).status).toBe(200)
+  expect(hosts).toEqual([new URL(preferred.provider.baseUrl).hostname, new URL(fallback.provider.baseUrl).hostname])
+  hosts.length = 0
+  expect((await comboRequest("promotion-affinity", { sessionId: "promotion-session", content: largeContent })).status).toBe(200)
+  expect(hosts).toEqual([new URL(fallback.provider.baseUrl).hostname])
+  hosts.length = 0
+  expect((await comboRequest("promotion-affinity", { sessionId: "promotion-session", content: largeContent })).status).toBe(200)
+  expect(hosts).toEqual([new URL(fallback.provider.baseUrl).hostname])
+  expect(waits).toBe(0)
 })
 
 test("resolved defaults are isolated per fallback attempt and combo policy wins", async () => {

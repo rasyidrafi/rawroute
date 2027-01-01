@@ -161,10 +161,11 @@ test("OpenAI-compatible providers forward stable scoped cache keys through norma
     const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", { method: "POST", headers: { authorization: "Bearer secret", "x-session-id": "conversation" }, body: JSON.stringify({ model: "coding", input, max_tokens: 10 }) }))
     expect(response.status).toBe(200)
   }
-  expect(sent).toHaveLength(4)
+  expect(sent).toHaveLength(3)
+  expect(sent.map(body => body.model)).toEqual(["a", "b", "b"])
   expect(sent[0]?.prompt_cache_key).toMatch(/^[a-f0-9]{64}$/)
   expect(new Set(sent.map(body => body.prompt_cache_key)).size).toBe(1)
-  expect(sent[3]).toMatchObject({ input: "first and second", max_output_tokens: 10 })
+  expect(sent[2]).toMatchObject({ input: "first and second", max_output_tokens: 10 })
 })
 
 test("Responses providers honor the cache setting and preserve client keys in the sent body", async () => {
@@ -539,6 +540,87 @@ test("does not try another combo member after a streaming response is exposed", 
   await drainBackgroundTasks()
 })
 
+test("does not install combo affinity for a stream without a terminal event", async () => {
+  mocks.listProviders.mockResolvedValue([
+    { id: "p-a", name: "Provider A", prefix: "a", baseUrl: "https://provider-a.test/v1", protocol: "openai-chat", authType: "none", enabled: true },
+    { id: "p-b", name: "Provider B", prefix: "b", baseUrl: "https://provider-b.test/v1", protocol: "openai-chat", authType: "none", enabled: true },
+  ])
+  mocks.listModels.mockResolvedValue([
+    { id: "a", providerId: "p-a", gatewayModelId: "a/model", name: "A", upstreamModel: "a", enabled: true },
+    { id: "b", providerId: "p-b", gatewayModelId: "b/model", name: "B", upstreamModel: "b", enabled: true },
+  ])
+  mocks.listCombos.mockResolvedValue([{ id: "incomplete-stream-combo", combo: "incomplete-stream", name: "Incomplete stream", members: [{ modelId: "a/model" }, { modelId: "b/model" }] }])
+  const models: string[] = []
+  spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => {
+    const model = JSON.parse(String(init?.body)).model as string
+    models.push(model)
+    if (models.length === 1) return Response.json({ error: { type: "rate_limit_error", message: "Rate limit exceeded." } }, { status: 429, headers: { "retry-after": "3600" } })
+    if (models.length === 2) return new Response('data: {"id":"chunk","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}\n\n', { headers: { "content-type": "text/event-stream" } })
+    return Response.json({ id: "complete" })
+  }))
+
+  const largeContent = "x".repeat(320_000)
+  const first = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
+    method: "POST",
+    headers: { authorization: "Bearer gateway-secret", "content-type": "application/json", "session-id": "incomplete-stream-session" },
+    body: JSON.stringify({ model: "incomplete-stream", messages: [{ role: "user", content: largeContent }], stream: true }),
+  }))
+  expect(first.status).toBe(200)
+  await first.text()
+  await drainBackgroundTasks()
+  expect(models).toEqual(["a", "b"])
+
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => 0, random: () => 0, wait: async () => undefined })
+  const second = await proxyGatewayRequest(new Request("http://gateway/v1/chat/completions", {
+    method: "POST",
+    headers: { authorization: "Bearer gateway-secret", "content-type": "application/json", "session-id": "incomplete-stream-session" },
+    body: JSON.stringify({ model: "incomplete-stream", messages: [{ role: "user", content: largeContent }] }),
+  }))
+  expect(second.status).toBe(200)
+  expect(models).toEqual(["a", "b", "a"])
+})
+
+test("does not install combo affinity for empty or nested-error JSON responses", async () => {
+  mocks.listProviders.mockResolvedValue([
+    { id: "p-a", name: "Provider A", prefix: "a", baseUrl: "https://provider-a.test/v1", protocol: "openai-responses", authType: "none", enabled: true },
+    { id: "p-b", name: "Provider B", prefix: "b", baseUrl: "https://provider-b.test/v1", protocol: "openai-responses", authType: "none", enabled: true },
+  ])
+  mocks.listModels.mockResolvedValue([
+    { id: "a", providerId: "p-a", gatewayModelId: "a/model", name: "A", upstreamModel: "a", enabled: true },
+    { id: "b", providerId: "p-b", gatewayModelId: "b/model", name: "B", upstreamModel: "b", enabled: true },
+  ])
+  mocks.listCombos.mockResolvedValue([{ id: "invalid-json-completion", combo: "invalid-json-completion", name: "Invalid JSON completion", members: [{ modelId: "a/model" }, { modelId: "b/model" }] }])
+  const sent: string[] = []
+  let aCalls = 0
+  let invalidResponse: Record<string, unknown> = {}
+  spyOn(fetchTarget, "fetch").mockImplementation(mock(async (_url, init) => {
+    const model = JSON.parse(String(init?.body)).model as string
+    sent.push(model)
+    if (model === "b") return Response.json(invalidResponse)
+    aCalls++
+    return aCalls % 2 === 1
+      ? Response.json({ error: { type: "rate_limit_error", message: "Rate limit exceeded." } }, { status: 429, headers: { "retry-after": "0" } })
+      : Response.json({ id: "valid-response", output: [{ type: "message", content: "ok" }] })
+  }))
+
+  const input = "x".repeat(320_000)
+  for (const [session, body] of [["empty-json", {}], ["nested-error-json", { response: { error: { message: "failed" } } }]] as const) {
+    aCalls = 0
+    invalidResponse = body
+    for (let requestIndex = 0; requestIndex < 2; requestIndex++) {
+      const response = await proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+        method: "POST",
+        headers: { authorization: "Bearer gateway-secret", "content-type": "application/json", "session-id": session },
+        body: JSON.stringify({ model: "invalid-json-completion", input }),
+      }))
+      expect(response.status).toBe(200)
+      await response.text()
+    }
+  }
+
+  expect(sent).toEqual(["a", "b", "a", "a", "b", "a"])
+})
+
 test("sends combo reasoning overrides in the request body without suffixing projected model IDs", async () => {
   mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", protocol: "openai-chat", enabled: true }])
   mocks.listModels.mockResolvedValue([
@@ -801,12 +883,12 @@ for (const [source, headers, error, delay] of [
 }
 
 for (const [name, status, headers, expected] of [
-  ["long seconds", 429, { "retry-after": "300", "retry-after-ms": "3600000" }, 30],
+  ["long seconds", 429, { "retry-after": "300", "retry-after-ms": "3600000" }, 300],
   ["short seconds", 429, { "retry-after": "12", "retry-after-ms": "3600000" }, 12],
-  ["milliseconds alone", 503, { "retry-after-ms": "3600000" }, 30],
+  ["milliseconds alone", 503, { "retry-after-ms": "3600000" }, 3600],
   ["partial seconds", 529, { "retry-after-ms": "8500" }, 9],
   ["HTTP date", 503, { "retry-after": new Date(15_000).toUTCString() }, 15],
-  ["body alone", 429, {}, 30],
+  ["body instruction alone", 429, {}, 3600],
 ] as const) {
   test(`uses one effective Retry-After for ${name} in headers, JSON, logs and cooldown`, async () => {
     const error = { code: status === 429 ? "rate_limit_exceeded" : "overloaded_error", retry_after: "3600", resets_in_seconds: 7200 }
@@ -828,6 +910,32 @@ for (const [name, status, headers, expected] of [
     expect(upstream).toHaveBeenCalledTimes(1)
   })
 }
+
+test("a body reset keeps its public forecast and uses a 30s internal advisory probe", async () => {
+  let now = 0
+  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async () => undefined })
+  const upstream = spyOn(fetchTarget, "fetch")
+    .mockResolvedValueOnce(Response.json({ error: { code: "rate_limit_exceeded", resets_in_seconds: 3600 } }, { status: 429 }))
+    .mockResolvedValueOnce(Response.json({ id: "recovered" }))
+  const send = () => proxyGatewayRequest(new Request("http://gateway/v1/responses", {
+    method: "POST",
+    headers: { authorization: "Bearer gateway-secret", "content-type": "application/json" },
+    body: JSON.stringify({ model: "codex/gpt-5", input: "hello" }),
+  }))
+
+  const first = await send()
+  expect(first.status).toBe(429)
+  expect(first.headers.get("retry-after")).toBe("3600")
+  expect(await first.json()).toMatchObject({ error: { resets_in_seconds: 3600 } })
+  now = 29_999
+  const early = await send()
+  expect(early.status).toBe(503)
+  expect(early.headers.has("retry-after")).toBe(false)
+  expect(upstream).toHaveBeenCalledTimes(1)
+  now = 30_000
+  expect((await send()).status).toBe(200)
+  expect(upstream).toHaveBeenCalledTimes(2)
+})
 
 for (const [status, ms] of [[503, "3e3"], [503, "-1"], [502, "1000"], [504, "1000"]] as const) {
   test(`does not replay an ambiguous ${status} with retry-after-ms ${ms}`, async () => {
@@ -873,7 +981,7 @@ test("unclassified 429 without limit evidence or a valid Retry-After is shaped a
   }
 })
 
-test("caps a valid Retry-After on an opaque upstream 429", async () => {
+test("preserves a valid Retry-After on an opaque upstream 429", async () => {
   spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => Response.json({
     error: { code: "upstream_error", message: "Temporary provider failure" },
   }, { status: 429, headers: { "retry-after": "3700" } })))
@@ -885,7 +993,7 @@ test("caps a valid Retry-After on an opaque upstream 429", async () => {
   }))
 
   expect(response.status).toBe(429)
-  expect(response.headers.get("retry-after")).toBe("30")
+  expect(response.headers.get("retry-after")).toBe("3700")
   await expect(response.json()).resolves.toMatchObject({ error: { code: "upstream_error", message: "Temporary provider failure" } })
 })
 
@@ -919,7 +1027,7 @@ for (const [path, protocol, payload, upstreamError] of [
   ["/v1/responses", "openai-responses", { model: "p/model", input: "hello" }, { error: { code: "rate_limit_exceeded", message: "Requests per minute exceeded" } }],
   ["/v1/messages", "anthropic-messages", { model: "p/model", max_tokens: 16, messages: [{ role: "user", content: "hello" }] }, { type: "error", error: { type: "rate_limit_error", message: "Rate limit exceeded" } }],
 ] as const) {
-  test(`${path} marks a final throttled failure as non-retryable and caps Retry-After`, async () => {
+  test(`${path} marks a final throttled failure as non-retryable and preserves Retry-After`, async () => {
     mocks.listProviders.mockResolvedValue([{ id: "p", name: "Provider", prefix: "p", baseUrl: "https://provider.test/v1", protocol, authType: "none", headers: {}, enabled: true }])
     mocks.listModels.mockResolvedValue([{ id: "m", providerId: "p", gatewayModelId: "p/model", name: "Model", upstreamModel: "model", enabled: true }])
     spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => Response.json(upstreamError, {
@@ -934,7 +1042,7 @@ for (const [path, protocol, payload, upstreamError] of [
     }))
 
     expect(response.status).toBe(429)
-    expect(response.headers.get("retry-after")).toBe("30")
+    expect(response.headers.get("retry-after")).toBe("120")
     expect(response.headers.get("x-should-retry")).toBe("false")
   })
 }
@@ -1078,17 +1186,35 @@ test("strips Expect before forwarding a provider request", async () => {
   expect(forwardedHeaders.has("expect")).toBe(false)
 })
 
-test("accepts terminal stream events even when usage is missing", async () => {
+test("accepts meaningful terminal stream output even when usage is missing", async () => {
   expect(isTerminalStreamEvent("message_stop", {})).toBe(true)
   expect(isTerminalStreamEvent("", { type: "response.completed" })).toBe(true)
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(new TextEncoder().encode("data: {\"type\":\"response.completed\"}\n\n"))
+      controller.enqueue(new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed","output":[{"id":"item-1"}]}}\n\n'))
       controller.close()
     },
   })
   await expect(collectStreamUsage(stream)).resolves.toMatchObject({ completedNormally: true, terminalEventSeen: true, usage: undefined })
+})
+
+test("rejects DONE alone and incomplete response events as completed streams", async () => {
+  const done = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"))
+      controller.close()
+    },
+  })
+  await expect(collectStreamUsage(done)).resolves.toMatchObject({ completedNormally: false, terminalEventSeen: true })
+
+  const incomplete = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('event: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete","output":[{"id":"partial"}]}}\n\n'))
+      controller.close()
+    },
+  })
+  await expect(collectStreamUsage(incomplete)).resolves.toMatchObject({ completedNormally: false, terminalEventSeen: true })
 })
 
 test("merges Anthropic input and cache usage from separate stream events", async () => {
@@ -1348,7 +1474,7 @@ test("reports a Rosetta request error before budget admission or upstream I/O", 
   expect(mocks.reserveBudgetAdmission).not.toHaveBeenCalled()
 })
 
-test("preserves an Anthropic rate-limit classification with a capped Retry-After across Chat conversion", async () => {
+test("preserves an Anthropic rate-limit classification with its full Retry-After across Chat conversion", async () => {
   mocks.listProviders.mockResolvedValue([{ id: "anthropic", name: "Anthropic", prefix: "a", baseUrl: "https://anthropic.test", protocol: "anthropic-messages", authType: "none", enabled: true }])
   mocks.listModels.mockResolvedValue([{ id: "a-model", providerId: "anthropic", gatewayModelId: "a/model", name: "Model", upstreamModel: "model", enabled: true }])
   spyOn(fetchTarget, "fetch").mockImplementation(mock(async () => new Response(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Please wait before trying again." } }), {
@@ -1361,7 +1487,7 @@ test("preserves an Anthropic rate-limit classification with a capped Retry-After
     body: JSON.stringify({ model: "a/model", messages: [{ role: "user", content: "hello" }] }),
   }))
   expect(response.status).toBe(429)
-  expect(response.headers.get("retry-after")).toBe("30")
+  expect(response.headers.get("retry-after")).toBe("80")
   await expect(response.json()).resolves.toMatchObject({ error: { type: "rate_limit_error", message: "Please wait before trying again." } })
 })
 

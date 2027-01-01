@@ -41,3 +41,34 @@ test("stream accounting handles a terminal event split across chunks", async () 
   } }))
   expect(result).toMatchObject({ completedNormally: true, terminalEventSeen: true, usage: { input: 12, output: 3 } })
 })
+
+test("a malformed data frame prevents normal completion", async () => {
+  const result = await collectStreamUsage(new ReadableStream({ start(c) {
+    c.enqueue(encoder.encode('data: {"choices":[{"message":{"content":"hello"}}]}\n\n'))
+    c.enqueue(encoder.encode("data: {malformed json}\n\n"))
+    c.enqueue(done)
+    c.close()
+  } }))
+
+  expect(result).toMatchObject({ completedNormally: false, terminalEventSeen: true })
+})
+
+test("a nonempty string delta counts as meaningful stream output", async () => {
+  const result = await collectStreamUsage(new ReadableStream({ start(c) {
+    c.enqueue(encoder.encode('data: {"type":"response.output_text.delta","delta":"hello"}\n\n'))
+    c.enqueue(encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n'))
+    c.close()
+  } }))
+
+  expect(result).toMatchObject({ completedNormally: true, terminalEventSeen: true })
+})
+
+test("an empty object delta does not count as meaningful stream output", async () => {
+  const result = await collectStreamUsage(new ReadableStream({ start(c) {
+    c.enqueue(encoder.encode('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":""}}\n\n'))
+    c.enqueue(encoder.encode('event: message_stop\ndata: {"type":"message_stop"}\n\n'))
+    c.close()
+  } }), "anthropic")
+
+  expect(result).toMatchObject({ completedNormally: false, terminalEventSeen: true })
+})

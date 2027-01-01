@@ -6,7 +6,7 @@ import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { _resetMemoryBackend, listProviderApiKeys, upsertProvider } from "../../../packages/gateway-ai/src/server/store"
 import { registerCodexCredential } from "../../../packages/gateway-ai/src/server/codex-credentials"
 import { setCodexOAuthFetchForTests } from "../../../packages/gateway-ai/src/server/codex/login"
-import { prepareProviderRequest, proxyToProvider } from "../../../packages/gateway-ai/src/server/gateway/transport"
+import { hasNativeContinuationReferences, prepareProviderRequest, proxyToProvider } from "../../../packages/gateway-ai/src/server/gateway/transport"
 import type { ResolvedGatewayModel } from "../../../packages/gateway-ai/src/server/gateway/model-resolution"
 import { GatewayRetry } from "../../../packages/gateway-ai/src/server/gateway/retry"
 import { RetryTraffic } from "../../../packages/gateway-ai/src/server/gateway/retry-traffic"
@@ -14,6 +14,15 @@ import { RetryTraffic } from "../../../packages/gateway-ai/src/server/gateway/re
 const workspace = { id: DEFAULT_WORKSPACE_ID, storageMode: "scoped" as const }
 let originalFetch: typeof fetch
 let providerId = ""
+
+test("recognizes native Responses continuation references without scanning arbitrary IDs", () => {
+  expect(hasNativeContinuationReferences({ previous_response_id: "response-1" }, "openai-responses")).toBe(true)
+  expect(hasNativeContinuationReferences({ conversation: "conv_x", input: "next" }, "openai-responses")).toBe(true)
+  expect(hasNativeContinuationReferences({ conversation: "", input: "next" }, "openai-responses")).toBe(false)
+  expect(hasNativeContinuationReferences({ input: [{ type: "item_reference", id: "item-1" }] }, "openai-responses")).toBe(true)
+  expect(hasNativeContinuationReferences({ input: [{ type: "message", id: "ordinary-item" }] }, "openai-responses")).toBe(false)
+  expect(hasNativeContinuationReferences({ previous_response_id: "response-1" }, "openai-chat")).toBe(false)
+})
 
 function idToken(accountId: string) {
   const payload = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } })).toString("base64url")
@@ -159,7 +168,7 @@ for (const testCase of [
     expect(posts).toBe(testCase.posts)
     expect(retry.count).toBe(testCase.dispatches)
     expect(result.response.status).toBe(429)
-    expect(result.response.headers.get("retry-after")).toBe("30")
+    expect(result.response.headers.get("retry-after")).toBe("120")
   })
 }
 
@@ -437,7 +446,7 @@ for (const failure of [
   { name: "rate-limit", status: 429, body: { error: { code: "rate_limit_exceeded" } } },
   { name: "quota", status: 402, body: { error: { code: "insufficient_quota" } } },
 ] as const) {
-  test(`falls back to an independent Codex account after a ${failure.name} failure`, async () => {
+  test(`does not rotate Codex credentials after a ${failure.name} rejection`, async () => {
     const [first, second] = await runInWorkspace(workspace, async () => [
       await addAccount(`acct-fallback-a-${failure.name}`, `token-a-${failure.name}`),
       await addAccount(`acct-fallback-b-${failure.name}`, `token-b-${failure.name}`),
@@ -446,6 +455,8 @@ for (const failure of [
     target.upstream!.apiKeys = [first, second]
     const now = 100_000
     const retry = new GatewayRetry({ traffic: new RetryTraffic(), now: () => now })
+    // Combo context: a fallback member is reserved, so do not rotate here.
+    retry.reserveFallback = true
     const auths: string[] = []
     let posts = 0
     globalThis.fetch = mock(async (input, init) => {
@@ -456,11 +467,10 @@ for (const failure of [
     }) as unknown as typeof fetch
 
     const result = await sendCodex(target, { model: "gpt-5", input: "hello" }, retry)
-    expect(result.response.status).toBe(200)
-    await result.response.text()
-    expect(posts).toBe(2)
-    expect(retry.count).toBe(2)
-    expect(auths).toEqual([`Bearer token-a-${failure.name}`, `Bearer token-b-${failure.name}`])
+    expect(result.response.status).toBe(failure.status)
+    expect(posts).toBe(1)
+    expect(retry.count).toBe(1)
+    expect(auths).toEqual([`Bearer token-a-${failure.name}`])
   })
 }
 
@@ -489,7 +499,7 @@ test("does not fall back for a pinned Codex continuation after a rate limit", as
   target.upstream!.apiKeys = [first, second]
   const secondResult = await sendCodex(target, { model: "gpt-5", previous_response_id: "pinned-response", input: "follow up" }, new GatewayRetry({ traffic, now: () => now }), caller)
   expect(secondResult.response.status).toBe(429)
-  expect(secondResult.response.headers.get("retry-after")).toBe("30")
+  expect(secondResult.response.headers.get("retry-after")).toBe("120")
   await secondResult.response.text()
   expect(posts).toBe(2)
   expect(auths).toEqual(["Bearer token-pinned-a", "Bearer token-pinned-a"])
@@ -524,7 +534,7 @@ test("shares Codex cooldown across requests and returns a safe remaining hint wh
   expect(auths).toHaveLength(1)
   expect(hintedRetry.count).toBe(0)
   expect(hinted.response.status).toBe(429)
-  expect(hinted.response.headers.get("retry-after")).toBe("20")
+  expect(hinted.response.headers.get("retry-after")).toBe("110")
   const hintedBody = await hinted.response.text()
   expect(hintedBody).not.toContain("acct-cooldown-a")
   expect(hintedBody).not.toContain("token-cool-a")
@@ -541,8 +551,8 @@ test("shares Codex cooldown across requests and returns a safe remaining hint wh
   // B succeeding must not erase A's rate-limit history.
   now += 20_000
   const repeated = await sendCodex(resolved(first), { model: "gpt-5", input: "hello" }, new GatewayRetry({ traffic, now: () => now }))
-  expect(repeated.response.headers.get("retry-after")).toBe("60")
-  expect(auths).toHaveLength(3)
+  expect(repeated.response.headers.get("retry-after")).toBe("90")
+  expect(auths).toHaveLength(2)
 })
 
 for (const outcome of [

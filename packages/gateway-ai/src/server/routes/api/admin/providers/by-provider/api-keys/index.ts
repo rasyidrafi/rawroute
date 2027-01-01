@@ -38,6 +38,7 @@ export async function POST(request: Request, params: { providerId: string }) {
       : typeof input.key === "string" ? input.key.trim() : ""
     if (!key) throw new Error("API key value is required.")
     const rpmLimit = parseLimit(input.rpmLimit, "RPM limit")
+    const tokensPerMinute = parseLimit(input.tokensPerMinute, "TPM limit")
     const maxConcurrency = parseLimit(input.maxConcurrency, "Maximum concurrency")
     if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new Error("Enabled value must be a boolean.")
     await upsertProviderApiKey(providerId, {
@@ -46,6 +47,7 @@ export async function POST(request: Request, params: { providerId: string }) {
       key,
       enabled: input.enabled,
       rpmLimit,
+      tokensPerMinute,
       maxConcurrency,
     })
     recordLog("admin.provider.api.key.saved", { providerId }, { level: "info" })

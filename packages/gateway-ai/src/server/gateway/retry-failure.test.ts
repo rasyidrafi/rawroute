@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { classifyUpstreamFailure, retryAfterMs } from "./retry-failure"
+import { classifyUpstreamFailure, failureDimension, retryAfterMs } from "./retry-failure"
 
 const bytes = (value: string) => new TextEncoder().encode(value)
 const hint = (value: string) => new Headers({ "retry-after": value })
@@ -55,6 +55,9 @@ test("429 requires a confirmed limit or a valid Retry-After", () => {
   expect(classifyUpstreamFailure(429, '{"error":{"message":"temporary failure"}}')).toBe("non-retryable")
   expect(classifyUpstreamFailure(429, "{}", hint("later"))).toBe("non-retryable")
   expect(classifyUpstreamFailure(429, '{"error":{"code":"rate_limit_exceeded"}}')).toBe("rate-limit")
+  expect(classifyUpstreamFailure(429, '{"error":{"code":"rpm_limit_exceeded"}}')).toBe("rate-limit")
+  expect(classifyUpstreamFailure(429, '{"error":{"code":"tpm_limit_exceeded"}}')).toBe("rate-limit")
+  expect(classifyUpstreamFailure(429, '{"error":{"code":"tokens_per_minute_exceeded"}}')).toBe("rate-limit")
   expect(classifyUpstreamFailure(429, '{"error":{"type":"rate_limit_error"}}')).toBe("rate-limit")
   expect(classifyUpstreamFailure(429, '{"error":{"message":"Too many requests"}}')).toBe("rate-limit")
   expect(classifyUpstreamFailure(429, '{"error":{"message":"temporary failure"}}', hint("5"))).toBe("rate-limit")
@@ -62,6 +65,35 @@ test("429 requires a confirmed limit or a valid Retry-After", () => {
   expect(classifyUpstreamFailure(429, "", hint("3"))).toBe("rate-limit")
   expect(classifyUpstreamFailure(429, "", hint("Sun, 06 Nov 1994 08:49:37 GMT"))).toBe("rate-limit")
   expect(classifyUpstreamFailure(429, '{"error":{"code":"rate_limit_exceeded"}}', hint("bad"))).toBe("rate-limit")
+  expect(classifyUpstreamFailure(429, '{"error":{"message":"too many concurrent requests"}}')).toBe("rate-limit")
+  expect(classifyUpstreamFailure(429, '{"error":{"code":"concurrency_limit"}}')).toBe("rate-limit")
+})
+
+test("failure dimensions distinguish quota, billing, rate windows, and other failures", () => {
+  const cases: [number, string, ReturnType<typeof failureDimension>][] = [
+    [429, '{"error":{"code":"insufficient_quota"}}', "quota"],
+    [500, '{"error":{"message":"Quota exhausted"}}', "quota"],
+    [429, '{"error":{"code":"billing_error"}}', "billing"],
+    [429, '{"error":{"code":"payment_required"}}', "billing"],
+    [429, '{"error":{"code":"credit_balance_too_low"}}', "billing"],
+    [401, "{}", "auth"],
+    [403, "", "auth"],
+    [400, '{"error":{"code":"invalid_api_key"}}', "auth"],
+    [404, '{"error":{"code":"model_not_found"}}', "model"],
+    [503, "{}", "overload"],
+    [529, "", "overload"],
+    [429, '{"error":{"code":"tokens_per_minute_exceeded"}}', "tokens"],
+    [429, '{"error":{"code":"tpm_limit_exceeded"}}', "tokens"],
+    [429, '{"error":{"code":"rpm_limit_exceeded"}}', "requests"],
+    [429, '{"error":{"message":"Token limit exceeded"}}', "tokens"],
+    [429, '{"error":{"message":"Too many concurrent requests"}}', "parallel"],
+    [429, '{"error":{"code":"parallel_requests_exceeded"}}', "parallel"],
+    [429, '{"error":{"code":"requests_per_minute_exceeded"}}', "requests"],
+    [429, '{"error":{"message":"Rate limit reached"}}', "requests"],
+    [429, "opaque upstream failure", "unknown"],
+  ]
+  for (const [status, body, dimension] of cases) expect(failureDimension(status, body)).toBe(dimension)
+  expect(failureDimension(429, "", hint("5"))).toBe("requests")
 })
 
 test("only clear 503/529 overload signals are retryable", () => {

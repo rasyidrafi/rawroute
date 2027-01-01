@@ -3,7 +3,7 @@ import { DEFAULT_WORKSPACE_ID } from "@rawroute/platform/contracts/workspace"
 import { closeLocalDatabase } from "@rawroute/platform/server/database"
 import { configurePlatformServer, resetWorkspacesForTests } from "@rawroute/platform/server/runtime"
 import { runInWorkspace } from "@rawroute/platform/server/workspace-context"
-import { _resetMemoryBackend, deleteProviderApiKey, listProviderApiKeys, upsertCombo, upsertModel, upsertProvider, upsertProviderApiKey } from "../src/server/store"
+import { _resetMemoryBackend, listProviderApiKeys, upsertCombo, upsertModel, upsertProvider, upsertProviderApiKey } from "../src/server/store"
 import { listUsageEvents } from "../src/server/analytics"
 import { drainGatewayExecutions, resumeGatewayExecutions } from "../src/server/gateway/admission"
 import * as analytics from "../src/server/analytics"
@@ -116,7 +116,7 @@ test("plain text quota 400 does not rotate to an unknown account", async () => {
 })
 
 for (const crossMember of [false, true]) for (const large of [false, true]) {
-  test(`${crossMember ? "combo member" : "credential"} ${large ? "long probe" : "short rotation"}`, async () => {
+  test(`${crossMember ? "combo member" : "credential"} ${large ? "large request immediate fallback" : "short rotation"}`, async () => {
     const model = await runInWorkspace(workspace, async () => {
       const first = await makeModel("a")
       if (crossMember) {
@@ -130,13 +130,13 @@ for (const crossMember of [false, true]) for (const large of [false, true]) {
     const calls: string[] = []
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
       calls.push(new Headers(init?.headers).get("authorization")!)
-      if (calls.length < (large ? 3 : 2)) return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } })
+      if (calls.length === 1) return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } })
       return Response.json({ choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } })
     }) as typeof fetch
     const before = await runInWorkspace(workspace, () => listUsageEvents())
     const response = await invoke(model, large)
     expect(response.status).toBe(200)
-    expect(calls).toEqual(large ? ["Bearer a", "Bearer a", "Bearer b"] : ["Bearer a", "Bearer b"])
+    expect(calls).toEqual(["Bearer a", "Bearer b"])
     const events = await runInWorkspace(workspace, () => listUsageEvents())
     expect(events.filter(event => event.requestFinal).length - before.filter(event => event.requestFinal).length).toBe(1)
     const recorded = events.filter(event => !before.some(previous => previous.id === event.id)).sort((a, b) => a.attemptIndex! - b.attemptIndex!)
@@ -163,7 +163,7 @@ test("hint-free credential walk tries three distinct credentials", async () => {
   expect(calls).toEqual(["Bearer a", "Bearer b", "Bearer c"])
 })
 
-for (const drain of [false, true]) test(`${drain ? "drain" : "abort"} during probe settles only the completed attempt`, async () => {
+for (const drain of [false, true]) test(`${drain ? "drain" : "abort"} during ordinary retry wait settles only the completed attempt`, async () => {
   const model = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
     await upsertProviderApiKey(first.provider.id, { name: "b", key: "b", enabled: true })
@@ -174,10 +174,10 @@ for (const drain of [false, true]) test(`${drain ? "drain" : "abort"} during pro
   let calls = 0
   let reached!: () => void
   const sleeping = new Promise<void>(resolve => { reached = resolve })
-  const original = GatewayRetry.prototype.waitForProbe
-  const wait = spyOn(GatewayRetry.prototype, "waitForProbe").mockImplementation(function (this: GatewayRetry, key, signal, keys) {
+  const original = GatewayRetry.prototype.nextRound
+  const wait = spyOn(GatewayRetry.prototype, "nextRound").mockImplementation(function (this: GatewayRetry, signal) {
     reached()
-    return original.call(this, key, signal, keys)
+    return original.call(this, signal)
   })
   globalThis.fetch = (async () => { calls++; return Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } }) }) as unknown as typeof fetch
   const before = await runInWorkspace(workspace, () => listUsageEvents())
@@ -200,54 +200,32 @@ for (const drain of [false, true]) test(`${drain ? "drain" : "abort"} during pro
 })
 
 
-test("probe boundary releases lease before fresh admission", async () => {
-  let providerId = ""
+test("ready alternate is tried immediately without an affinity probe wait", async () => {
   const model = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
-    providerId = first.provider.id
-    await upsertProviderApiKey(providerId, { name: "b", key: "b", enabled: true, accountId: "b" })
+    await upsertProviderApiKey(first.provider.id, { name: "b", key: "b", enabled: true, accountId: "b" })
     return first.modelId
   })
-  const original = GatewayRetry.prototype.waitForProbe
-  let inspected = false
-  const wait = spyOn(GatewayRetry.prototype, "waitForProbe").mockImplementation(async function (this: GatewayRetry, key, signal, keys) {
-    const credentials = await runInWorkspace(workspace, () => listProviderApiKeys(providerId))
-    const admission = providerCredentialScheduler.acquire({ ownerWorkspaceId: workspace.id, providerId, credentials, requiredCredentialId: credentials.find(item => item.key === "a")!.id })
-    expect(admission.ok).toBe(true)
-    if (admission.ok) admission.cancelBeforeDispatch()
-    inspected = true
-    return original.call(this, key, signal, keys)
-  })
+  const wait = spyOn(GatewayRetry.prototype, "waitForProbe")
   const calls: string[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(new Headers(init?.headers).get("authorization")!)
-    return calls.length < 3 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } }) : Response.json({ choices: [] })
+    return calls.length === 1 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } }) : Response.json({ choices: [] })
   }) as typeof fetch
   try {
     expect((await invoke(model, true)).status).toBe(200)
-    expect(inspected).toBe(true)
-    expect(calls).toEqual(["Bearer a", "Bearer a", "Bearer b"])
+    expect(wait).not.toHaveBeenCalled()
+    expect(calls).toEqual(["Bearer a", "Bearer b"])
   } finally { wait.mockRestore() }
 })
 
-test("removed preferred credential yields to alternate after one sleep", async () => {
-  let providerId = ""
-  let credentialId = ""
+test("alternate credential is tried without sleeping behind a preferred credential", async () => {
   const model = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
-    providerId = first.provider.id
-    credentialId = (await listProviderApiKeys(providerId)).find(item => item.key === "a")!.id
-    await upsertProviderApiKey(providerId, { name: "b", key: "b", enabled: true, accountId: "b" })
+    await upsertProviderApiKey(first.provider.id, { name: "b", key: "b", enabled: true, accountId: "b" })
     return first.modelId
   })
-  const original = GatewayRetry.prototype.waitForProbe
-  let sleeps = 0
-  const wait = spyOn(GatewayRetry.prototype, "waitForProbe").mockImplementation(async function (this: GatewayRetry, key, signal, keys) {
-    sleeps++
-    const result = await original.call(this, key, signal, keys)
-    await runInWorkspace(workspace, () => deleteProviderApiKey(providerId, credentialId))
-    return result
-  })
+  const wait = spyOn(GatewayRetry.prototype, "waitForProbe")
   const calls: string[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(new Headers(init?.headers).get("authorization")!)
@@ -256,30 +234,40 @@ test("removed preferred credential yields to alternate after one sleep", async (
   try {
     expect((await invoke(model, true)).status).toBe(200)
     expect(calls).toEqual(["Bearer a", "Bearer b"])
-    expect(sleeps).toBe(1)
+    expect(wait).not.toHaveBeenCalled()
   } finally { wait.mockRestore() }
 })
 
-test("a 60s hint on a large prompt probes at the 30s cap then falls back to an independent member", async () => {
-  const model = await runInWorkspace(workspace, async () => {
+test("a 3600s hint on a large prompt falls back immediately and retains the full shared hold", async () => {
+  const { model, first } = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
     const second = await makeModel("b")
     await upsertCombo({ combo: "route", name: "route", members: [{ modelId: first.modelId }, { modelId: second.modelId }] })
-    return "route"
+    return { model: "route", first }
   })
   const waits: number[] = []
   let now = 0
-  setGatewayRetryOptionsForTests({ traffic: new RetryTraffic(), now: () => now, random: () => 0, wait: async ms => { waits.push(ms); now += ms } })
+  const traffic = new RetryTraffic()
+  setGatewayRetryOptionsForTests({ traffic, now: () => now, random: () => 0, wait: async ms => { waits.push(ms); now += ms } })
   const calls: string[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(new Headers(init?.headers).get("authorization")!)
-    return calls.length <= 2
-      ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "60" } })
+    return calls.length === 1
+      ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "3600" } })
       : Response.json({ choices: [] })
   }) as typeof fetch
   expect((await invoke(model, true)).status).toBe(200)
-  expect(calls).toEqual(["Bearer a", "Bearer a", "Bearer b"])
-  expect(waits).toEqual([30_000])
+  expect(calls).toEqual(["Bearer a", "Bearer b"])
+  expect(waits).toEqual([])
+  const credentials = await runInWorkspace(workspace, () => listProviderApiKeys(first.provider.id))
+  expect(traffic.cooldown({
+    owner: workspace.id,
+    provider: first.provider.id,
+    model: first.modelId,
+    credential: credentials[0]!.id,
+    accountId: credentials[0]!.accountId,
+    endpoint: first.provider.baseUrl,
+  }, now)).toEqual({ until: 3_600_000, status: 429 })
 })
 
 for (const status of [400, 422]) test(`Codex ${status} does not replay an invalid long request`, async () => {
@@ -335,7 +323,7 @@ test("Codex records each credential dispatch with one final event", async () => 
   } finally { await closeLocalCache() }
 })
 
-test("Codex one-shot probe sends the same account before alternate", async () => {
+test("Codex tries an independent account immediately instead of offering a probe wait", async () => {
   const target = await runInWorkspace(workspace, async () => {
     const provider = await upsertProvider({ name: "Codex", prefix: "codex", baseUrl: "https://chatgpt.com/backend-api/codex", protocol: "openai-responses", authType: "bearer", headers: {}, enabled: true })
     const accounts = []
@@ -351,23 +339,20 @@ test("Codex one-shot probe sends the same account before alternate", async () =>
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.method !== "POST") return Response.json({ object: "list", data: [] })
     calls.push({ authorization: new Headers(init.headers).get("authorization")!, elapsed: now })
-    return calls.length < 3
+    return calls.length === 1
       ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } })
       : new Response("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-done\",\"output\":[]}}\n\n", { headers: { "content-type": "text/event-stream" } })
   }) as typeof fetch
   const body = new TextEncoder().encode(JSON.stringify({ model: "gpt-5", input: "hello" }))
   const invokeCodex = (probeKey?: string) => runInWorkspace(workspace, () => proxyToProvider(new Request("http://gateway.test/v1/responses", { method: "POST", body }), target, prepareProviderRequest(body, target, "openai-responses"), "openai-responses", { workspaceId: workspace.id, gatewayKeyId: "codex-probe" }, undefined, retry, probeKey))
   try {
-    const first = await invokeCodex()
-    expect(first.probe).toBeDefined()
-    expect(await retry.waitForProbe(first.probe!.key, new AbortController().signal, first.probe!.memberKeys)).toBe(true)
-    expect(now).toBe(1_000)
-    const second = await invokeCodex(first.probe!.key)
-    expect(second.response.status).toBe(200)
+    const result = await invokeCodex()
+    expect(result.probe).toBeUndefined()
+    expect(result.response.status).toBe(200)
+    expect(now).toBe(0)
     expect(calls).toEqual([
       { authorization: "Bearer token-a", elapsed: 0 },
-      { authorization: "Bearer token-a", elapsed: 1_000 },
-      { authorization: "Bearer token-b", elapsed: 1_000 },
+      { authorization: "Bearer token-b", elapsed: 0 },
     ])
   } finally { await closeLocalCache() }
 })
@@ -454,7 +439,7 @@ test("re-registered expired Codex account refreshes once and settles 429", async
   }
 })
 
-test("member reservation release occurs before probe wait", async () => {
+test("member reservation releases before the immediate alternate dispatch", async () => {
   const model = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
     await upsertProviderApiKey(first.provider.id, { name: "b", key: "b", enabled: true, accountId: "b" })
@@ -466,21 +451,17 @@ test("member reservation release occurs before probe wait", async () => {
     releases++
     await originalRelease(reservation)
   })
-  const originalWait = GatewayRetry.prototype.waitForProbe
-  const wait = spyOn(GatewayRetry.prototype, "waitForProbe").mockImplementation(function (this: GatewayRetry, key, signal, keys) {
-    expect(releases).toBe(1)
-    return originalWait.call(this, key, signal, keys)
-  })
   let calls = 0
-  globalThis.fetch = (async () => ++calls < 3 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } }) : Response.json({ choices: [] })) as unknown as typeof fetch
+  globalThis.fetch = (async () => ++calls === 1 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } }) : Response.json({ choices: [] })) as unknown as typeof fetch
   try {
     expect((await invoke(model, true)).status).toBe(200)
-    expect(releases).toBe(2)
-  } finally { wait.mockRestore(); release.mockRestore() }
+    expect(calls).toBe(2)
+    expect(releases).toBe(1)
+  } finally { release.mockRestore() }
 })
 
 
-test("locally denied preferred credential yields to ready alternate", async () => {
+test("ready alternate is tried without waiting for preferred credential admission", async () => {
   let providerId = ""
   const model = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
@@ -488,18 +469,7 @@ test("locally denied preferred credential yields to ready alternate", async () =
     await upsertProviderApiKey(providerId, { name: "b", key: "b", enabled: true, accountId: "b" })
     return first.modelId
   })
-  const original = GatewayRetry.prototype.waitForProbe
-  let release: (() => void) | undefined
-  let waits = 0
-  const wait = spyOn(GatewayRetry.prototype, "waitForProbe").mockImplementation(async function (this: GatewayRetry, key, signal, keys) {
-    waits++
-    const result = await original.call(this, key, signal, keys)
-    const credentials = await runInWorkspace(workspace, () => listProviderApiKeys(providerId))
-    const admission = providerCredentialScheduler.acquire({ ownerWorkspaceId: workspace.id, providerId, credentials, requiredCredentialId: credentials.find(item => item.key === "a")!.id })
-    expect(admission.ok).toBe(true)
-    if (admission.ok) release = admission.cancelBeforeDispatch
-    return result
-  })
+  const wait = spyOn(GatewayRetry.prototype, "waitForProbe")
   const calls: string[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(new Headers(init?.headers).get("authorization")!)
@@ -508,8 +478,8 @@ test("locally denied preferred credential yields to ready alternate", async () =
   try {
     expect((await invoke(model, true)).status).toBe(200)
     expect(calls).toEqual(["Bearer a", "Bearer b"])
-    expect(waits).toBe(1)
-  } finally { release?.(); wait.mockRestore() }
+    expect(wait).not.toHaveBeenCalled()
+  } finally { wait.mockRestore() }
 })
 
 test("completed redirect never replays another credential", async () => {
@@ -549,7 +519,7 @@ test("rejected fetch never replays another credential", async () => {
 })
 
 
-test("a declined combo probe continues with the next independent account", async () => {
+test("combo advances to the next independent member without a probe wait", async () => {
   const model = await runInWorkspace(workspace, async () => {
     const first = await makeModel("a")
     await upsertProviderApiKey(first.provider.id, { name: "b", key: "b", enabled: true, accountId: "b" })
@@ -565,8 +535,10 @@ test("a declined combo probe continues with the next independent account", async
   }) as typeof fetch
   try {
     expect((await invoke(model, true)).status).toBe(200)
-    expect(calls).toEqual(["Bearer a", "Bearer b"])
-    expect(wait).toHaveBeenCalledTimes(1)
+    // Resource rejection advances past the member (including its second
+    // account) to the next independent member immediately.
+    expect(calls).toEqual(["Bearer a", "Bearer c"])
+    expect(wait).not.toHaveBeenCalled()
   } finally { wait.mockRestore() }
 })
 
@@ -643,7 +615,7 @@ test("scheduler capacity snapshot respects active leases and rolling RPM without
 })
 
 
-test("unavailable probe is checked after member reservation release", async () => {
+test("independent fallback completes after the failed member releases its reservation", async () => {
   const model = await runInWorkspace(workspace, async () => {
     const provider = await upsertProvider({ name: "rpm", prefix: `affinity${++sequence}`, baseUrl: "https://rpm.invalid/v1", protocol: "openai-chat", authType: "bearer", headers: {}, enabled: true })
     await upsertProviderApiKey(provider.id, { name: "a", key: "a", enabled: true, priority: 10, rpmLimit: 1, accountId: "a" })
@@ -654,17 +626,13 @@ test("unavailable probe is checked after member reservation release", async () =
   let releases = 0
   const originalRelease = analytics.releaseBudgetReservation
   const release = spyOn(analytics, "releaseBudgetReservation").mockImplementation(async reservation => { releases++; await originalRelease(reservation) })
-  const originalCheck = providerCredentialScheduler.isAdmissible
-  const check = spyOn(providerCredentialScheduler, "isAdmissible").mockImplementation(input => {
-    expect(releases).toBe(1)
-    return originalCheck(input)
-  })
   let calls = 0
   globalThis.fetch = (async () => ++calls === 1 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429, headers: { "retry-after": "1" } }) : Response.json({ choices: [] })) as unknown as typeof fetch
   try {
     expect((await invoke(model, true)).status).toBe(200)
-    expect(check).toHaveBeenCalledTimes(1)
-  } finally { check.mockRestore(); release.mockRestore() }
+    expect(calls).toBe(2)
+    expect(releases).toBe(1)
+  } finally { release.mockRestore() }
 })
 
 for (const drain of [true, false]) test((drain ? "drain" : "abort") + " between credentials preserves the last real failure and native counters", async () => {

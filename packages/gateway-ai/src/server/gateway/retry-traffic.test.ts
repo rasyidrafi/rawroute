@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { retryScope, RetryTraffic, retryTraffic, sameRetryScope, type RetryTarget } from "./retry-traffic"
+import type { FailureDimension, UpstreamFailureClass } from "./retry-failure"
 
 const base: RetryTarget = {
   owner: "workspace-a",
@@ -127,34 +128,36 @@ describe("sameRetryScope", () => {
 })
 
 describe("RetryTraffic cooldowns", () => {
-  test("only a new dispatch after expiry advances the 30s, 60s, upstream schedule", () => {
+  test("mandatory Retry-After remains uncapped and stale cohort hints become stored floors", () => {
     const traffic = new RetryTraffic()
-    const reject = (now: number, sent = now) => traffic.defer(base, "rate-limit", 429, now + 3_600_000, now, sent)
+    const first = traffic.defer(base, "rate-limit", 429, 3_600_000, 0)
+    expect(first).toBe(3_600_000)
+    expect(traffic.cooldown(base, 3_599_999)).toEqual({ until: 3_600_000, status: 429 })
+    expect(traffic.cooldown(base, 3_600_000)).toBeUndefined()
 
-    for (let index = 0; index < 64; index++) expect(reject(index * 100, 0)).toBe(30_000)
-    expect(traffic.cooldown(base, 29_999)).toEqual({ until: 30_000, status: 429 })
-    expect(traffic.cooldown(base, 30_000)).toBeUndefined()
-    // A straggler cannot reopen the expired window or confirm another rejection.
-    reject(30_001, 0)
-    expect(traffic.cooldown(base, 30_001)).toBeUndefined()
-    expect(reject(31_000)).toBe(91_000)
-    traffic.succeeded(base, 0)
-    expect(traffic.cooldown(base, 90_999)).toEqual({ until: 91_000, status: 429 })
-    expect(reject(91_000)).toBe(3_691_000)
-    expect(traffic.cooldown(base, 3_690_999)).toEqual({ until: 3_691_000, status: 429 })
-    traffic.succeeded(base, 3_691_000)
-    expect(reject(3_692_000)).toBe(3_722_000)
+    // A response sent before the original expiry cannot restart it. Its own
+    // explicit minimum is still returned in full to the response owner.
+    expect(traffic.defer(base, "rate-limit", 429, 7_230_000, 3_630_000, 0)).toBe(7_230_000)
+    expect(traffic.cooldown(base, 3_630_000)).toEqual({ until: 7_230_000, status: 429 })
+
+    expect(traffic.defer(base, "rate-limit", 429, 7_200_000, 3_600_000, 3_600_000)).toBe(7_230_000)
+    expect(traffic.cooldown(base, 7_199_999)).toEqual({ until: 7_230_000, status: 429 })
   })
 
-  test("uses shorter delays unchanged and forgets escalation after five idle minutes", () => {
+  test("stores explicit mandatory holds beyond 31 days", () => {
+    const traffic = new RetryTraffic()
+    const now = 100
+    const until = traffic.defer(base, "quota", null, now + 40 * 24 * 60 * 60_000, now)
+    expect(until).toBe(now + 40 * 24 * 60 * 60_000)
+    expect(traffic.cooldown(base, until - 1)).toEqual({ until, status: null })
+  })
+
+  test("keeps a mandatory short hint intact", () => {
     const traffic = new RetryTraffic()
     const reject = (now: number, delay: number) => traffic.defer(base, "retryable", 503, now + delay, now) - now
     expect(reject(0, 8_000)).toBe(8_000)
     expect(reject(8_000, 45_000)).toBe(45_000)
     expect(traffic.cooldown(base, 53_000)).toBeUndefined()
-    expect(reject(353_000, 300_000)).toBe(30_000)
-    expect(reject(383_000, 300_000)).toBe(60_000)
-    expect(reject(443_000, 300_000)).toBe(300_000)
   })
 
   test("expires lazily and keeps the longest active deferral and status", () => {
@@ -168,7 +171,7 @@ describe("RetryTraffic cooldowns", () => {
 
     traffic.defer(base, "rate-limit", 429, 2_000, 100)
     traffic.defer(base, "rate-limit", 402, 1_500, 100)
-    expect(traffic.cooldown(base, 100)).toEqual({ until: 2_000, status: 429 })
+    expect(traffic.cooldown(base, 100)).toEqual({ until: 2_000, status: 402 })
     traffic.defer(base, "rate-limit", 503, 3_000, 100)
     expect(traffic.cooldown(base, 100)).toEqual({ until: 3_000, status: 503 })
 
@@ -288,6 +291,159 @@ describe("RetryTraffic cooldowns", () => {
       credential: "credential-399",
       endpoint: "https://endpoint-399.example.test/v1",
     }), 100)).toEqual({ until: 10_399, status: 503 })
+  })
+
+  test("advisory forecasts confirm a fixed aligned reset and use median deadline", () => {
+    const traffic = new RetryTraffic()
+    const forecast = (now: number, remaining: number) => traffic.defer(base, "rate-limit", 429, now + remaining, now, now, { dimension: "requests", forecast: true })
+
+    expect(forecast(0, 3_600_000)).toBe(30_000)
+    expect(forecast(30_000, 3_570_000)).toBe(90_000)
+    expect(forecast(90_000, 3_510_000)).toBe(3_600_000)
+    expect(traffic.cooldown(base, 3_599_999)).toEqual({ until: 3_600_000, status: null })
+    expect(traffic.cooldown(base, 3_600_000)).toBeUndefined()
+  })
+
+  test("simultaneous forecasts dispatched before the episode do not confirm it", () => {
+    const traffic = new RetryTraffic()
+    const forecast = () => traffic.defer(base, "rate-limit", null, 3_601_000, 1_000, 0, { dimension: "requests", forecast: true })
+    expect(forecast()).toBe(31_000)
+    expect(forecast()).toBe(31_000)
+    expect(forecast()).toBe(31_000)
+    expect(traffic.cooldown(base, 30_999)).toEqual({ until: 31_000, status: null })
+  })
+
+  test("same-tick forecast responses stay in the first evidence cohort", () => {
+    const traffic = new RetryTraffic()
+    const forecast = () => traffic.defer(base, "rate-limit", 429, 3_600_000, 0, 0, { dimension: "requests", forecast: true })
+
+    expect(forecast()).toBe(30_000)
+    expect(forecast()).toBe(30_000)
+    expect(forecast()).toBe(30_000)
+    expect(traffic.cooldown(base, 0)).toEqual({ until: 30_000, status: null })
+  })
+
+  test("shifting advisory countdowns conflict and back off instead of confirming", () => {
+    const traffic = new RetryTraffic()
+    const forecast = (now: number) => traffic.defer(base, "rate-limit", 429, now + 3_600_000, now, now, { dimension: "requests", forecast: true })
+    expect(forecast(0)).toBe(30_000)
+    expect(forecast(30_000)).toBe(150_000)
+    expect(forecast(150_000)).toBe(390_000)
+    expect(traffic.cooldown(base, 150_000)).toEqual({ until: 390_000, status: null })
+  })
+
+  test("forecast probe schedule honors an existing mandatory floor", () => {
+    const traffic = new RetryTraffic()
+    traffic.defer(base, "rate-limit", 429, 60_000, 0)
+    expect(traffic.defer(base, "rate-limit", 429, 3_600_000, 0, 0, { dimension: "requests", forecast: true })).toBe(60_000)
+  })
+
+  test("class-specific no-hint schedules cover request, token, parallel, overload, and quota episodes", () => {
+    const cases: Array<{ kind: UpstreamFailureClass; dimension?: FailureDimension; expected: number[] }> = [
+      { kind: "rate-limit" as const, dimension: "requests", expected: [1, 2, 4, 8, 16, 32, 60].map(value => value * 1_000) },
+      { kind: "rate-limit" as const, dimension: "tokens", expected: [1, 2, 4, 8, 16, 32, 60].map(value => value * 1_000) },
+      { kind: "rate-limit" as const, dimension: "parallel", expected: [250, 500, 1_000, 2_000, 4_000, 5_000] },
+      { kind: "retryable" as const, dimension: undefined, expected: [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000] },
+      { kind: "quota" as const, dimension: undefined, expected: [30_000, 60_000, 300_000, 900_000, 3_600_000] },
+    ]
+    for (const { kind, dimension, expected } of cases) {
+      const traffic = new RetryTraffic()
+      let now = 0
+      for (const delay of expected) {
+        const until = traffic.defer(base, kind, null, now, now, now, { dimension })
+        expect(until - now).toBe(delay)
+        now = until
+      }
+    }
+  })
+
+  test("no-hint streak resets after exact-scope recovery or five idle minutes", () => {
+    const recovered = new RetryTraffic()
+    expect(recovered.defer(base, "rate-limit", 429, 0, 0)).toBe(1_000)
+    recovered.succeeded(base, 1_000)
+    expect(recovered.defer(base, "rate-limit", 429, 1_000, 1_000)).toBe(2_000)
+
+    const idle = new RetryTraffic()
+    expect(idle.defer(base, "rate-limit", 429, 0, 0)).toBe(1_000)
+    expect(idle.defer(base, "rate-limit", 429, 301_000, 301_000)).toBe(302_000)
+  })
+
+  test("probe lease is single-flight, expires after five minutes, and releases on rejection", () => {
+    const traffic = new RetryTraffic()
+    traffic.defer(base, "rate-limit", 429, 1_000, 0)
+    expect(traffic.hasEpisode(base, "rate-limit", 999)).toBe(false)
+    expect(traffic.hasEpisode(base, "rate-limit", 1_000)).toBe(true)
+    const first = traffic.tryClaimProbe(base, "rate-limit", 1_000)!
+    expect(first).toBeDefined()
+    expect(traffic.tryClaimProbe(base, "rate-limit", 1_000)).toBeUndefined()
+    expect(traffic.probeHeld(base, "rate-limit", 1_000)).toBe(true)
+    expect(traffic.probeHeld(base, "rate-limit", 301_000)).toBe(false)
+    const second = traffic.tryClaimProbe(base, "rate-limit", 301_000)!
+    traffic.succeeded(base, 301_000)
+    expect(traffic.probeHeld(base, "rate-limit", 301_000)).toBe(true)
+    expect(traffic.probeHeld(base, "rate-limit", 601_000)).toBe(false)
+
+    traffic.defer(base, "rate-limit", 429, 302_000, 301_000)
+    const third = traffic.tryClaimProbe(base, "rate-limit", 302_000)!
+    traffic.defer(base, "rate-limit", 429, 303_000, 302_000, 302_000)
+    expect(traffic.probeHeld(base, "rate-limit", 302_000)).toBe(false)
+    traffic.releaseProbe(first)
+    traffic.releaseProbe(second)
+    traffic.releaseProbe(third)
+  })
+
+  test("successful probe keeps its expired episode until the lease is released", () => {
+    const traffic = new RetryTraffic()
+    traffic.defer(base, "rate-limit", 429, 1_000, 0)
+    const lease = traffic.tryClaimProbe(base, "rate-limit", 1_000)!
+    expect(lease).toBeDefined()
+
+    traffic.succeeded(base, 1_000)
+    expect(traffic.probeHeld(base, "rate-limit", 1_000)).toBe(true)
+    expect(traffic.hasEpisode(base, "rate-limit", 1_000)).toBe(true)
+    expect(traffic.tryClaimProbe(base, "rate-limit", 1_000)).toBeUndefined()
+
+    traffic.releaseProbe(lease)
+    expect(traffic.hasEpisode(base, "rate-limit", 1_000)).toBe(false)
+  })
+
+  test("history pruning keeps a successful probe tombstone while its lease is live", () => {
+    const traffic = new RetryTraffic()
+    traffic.defer(base, "rate-limit", 429, 1_000, 0)
+    const lease = traffic.tryClaimProbe(base, "rate-limit", 300_000)!
+    expect(lease).toBeDefined()
+
+    traffic.succeeded(base, 300_000, 300_000)
+    expect(traffic.hasEpisode(base, "rate-limit", 301_000)).toBe(true)
+    expect(traffic.probeHeld(base, "rate-limit", 301_000)).toBe(true)
+    expect(traffic.tryClaimProbe(base, "rate-limit", 301_000)).toBeUndefined()
+
+    traffic.releaseProbe(lease, 301_000)
+    expect(traffic.hasEpisode(base, "rate-limit", 301_000)).toBe(false)
+  })
+
+  test("overlapping unknown-account episodes share one probe lease across known accounts", () => {
+    const traffic = new RetryTraffic()
+    const unknown = target({ accountId: undefined })
+    const firstAccount = target({ accountId: "account-one" })
+    const secondAccount = target({ accountId: "account-two" })
+    traffic.defer(unknown, "rate-limit", null, 1_000, 0)
+
+    const first = traffic.tryClaimProbe(firstAccount, "rate-limit", 1_000)
+    expect(first).toBeDefined()
+    expect(traffic.tryClaimProbe(secondAccount, "rate-limit", 1_000)).toBeUndefined()
+    expect(traffic.probeHeld(secondAccount, "rate-limit", 1_000)).toBe(true)
+    traffic.releaseProbe(first!)
+    expect(traffic.probeHeld(secondAccount, "rate-limit", 1_000)).toBe(false)
+  })
+
+  test("a late outcome cannot release a probe claimed after its dispatch", () => {
+    const traffic = new RetryTraffic()
+    traffic.defer(base, "rate-limit", null, 1_000, 0)
+    const lease = traffic.tryClaimProbe(base, "rate-limit", 1_000)!
+    traffic.defer(base, "rate-limit", 429, 2_000, 1_100, 900)
+    expect(traffic.probeHeld(base, "rate-limit", 1_100)).toBe(true)
+    traffic.releaseProbe(lease)
   })
 })
 
