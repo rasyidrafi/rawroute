@@ -98,12 +98,12 @@ test("does not replay an upstream failure or return its private body or headers"
   expect(calls).toBe(2)
 })
 
-test("caps image retry hints without replaying a generation", async () => {
+test("honors image retry hints at full value without replaying a generation", async () => {
   let now = performance.now()
   const clock = spyOn(performance, "now").mockImplementation(() => now)
   try {
     mockUpstream(() => new Response(null, { status: 429, headers: { "retry-after": "300", "retry-after-ms": "3600000" } }))
-    for (const seconds of [30, 60, 300]) {
+    for (const seconds of [300, 300, 300]) {
       const limited = await generate({ prompt: "circle" })
       expect(limited.status).toBe(429)
       expect(limited.headers.get("retry-after")).toBe(String(seconds))

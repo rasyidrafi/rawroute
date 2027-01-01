@@ -121,10 +121,12 @@ export async function collectStreamUsage(body: ReadableStream<Uint8Array>, profi
   const finishedChoicesAll = chatChoiceCount !== undefined && chatChoiceCount > 0 && finishedChoices.size === chatChoiceCount
   // The vendor completion tracker owns split-chunk-safe terminal detection;
   // the local tracker only adds failed/meaningful evidence on top of it.
-  const terminalEventSeen = vendor.terminalEventSeen || sawTerminal || finishedChoicesAll
+  // finish_reason completion does not fabricate a terminal event: the public
+  // flag stays vendor/tracker-based while completion also accepts all-finished.
+  const terminalEventSeen = vendor.terminalEventSeen || sawTerminal
   return {
     ...vendor,
-    completedNormally: Boolean(vendor.completedNormally && !sawFailed && terminalEventSeen && sawMeaningful),
+    completedNormally: Boolean(vendor.completedNormally && !sawFailed && (terminalEventSeen || finishedChoicesAll) && sawMeaningful),
     terminalEventSeen,
     firstByteAt,
   }

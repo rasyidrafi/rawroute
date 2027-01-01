@@ -77,9 +77,10 @@ test("openai-chat observed flat usage stays without cache fields", async () => {
   expect(collected.usage).toEqual({ input: 5, output: 8 })
 })
 
-test("anthropic message_stop remains terminal", async () => {
+test("anthropic message_stop alone is terminal but not meaningful completion", async () => {
   const collected = await collectStreamUsage(sse("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"), "anthropic")
-  expect(collected.completedNormally).toBe(true)
+  expect(collected.completedNormally).toBe(false)
+  expect(collected.terminalEventSeen).toBe(true)
 })
 
 test("n=2 stream where only choice 0 finishes stays incomplete", async () => {
@@ -134,9 +135,9 @@ test("[DONE] before a read failure still completes normally", async () => {
   expect(collected.usage).toMatchObject({ input: 10, output: 2 })
 })
 
-test("[DONE] after a malformed data frame still completes normally", async () => {
+test("[DONE] after a malformed data frame stays incomplete", async () => {
   const collected = await collectStreamUsage(sse(contentChunk + finishChunk + "data: {broken\n\ndata: [DONE]\n\n"), "openai", 1)
-  expect(collected.completedNormally).toBe(true)
+  expect(collected.completedNormally).toBe(false)
   expect(collected.terminalEventSeen).toBe(true)
 })
 
