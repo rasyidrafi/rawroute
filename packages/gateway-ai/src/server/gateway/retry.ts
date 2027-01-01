@@ -10,7 +10,7 @@ const RETRY_WINDOW_MS = 300_000
 const CONCURRENCY_POLL_MS = [250, 500, 1_000] as const
 
 type Attempt = { count: number; round: number; dispatchedAt: number; readyAt: number; ignoreCooldownUntil?: number }
-type Rejection = { key: string; target: RetryTarget; kind: UpstreamFailureClass }
+type Rejection = { key: string; target: RetryTarget; kind: UpstreamFailureClass; dimension?: FailureDimension }
 const FAILURE_KINDS: UpstreamFailureClass[] = ["quota", "credential", "model", "cooldown", "rate-limit", "retryable", "non-retryable"]
 
 export type GatewayRetryOptions = {
@@ -122,7 +122,7 @@ export class GatewayRetry {
     if (this.reserveFallback && !this.isPinned && this.count === MAX_DISPATCHES - 1
       && this.rejections.every(r => r.kind !== "model" && r.target.owner === target.owner && r.target.provider === target.provider)) return Infinity
     // A sibling key or alias is not an independent fallback for the rejected scope.
-    if (this.rejections.some(r => r.key !== key && sameRetryScope(target, r.target, r.kind))) return Infinity
+    if (this.rejections.some(r => r.key !== key && sameRetryScope(target, r.target, r.kind, r.dimension))) return Infinity
     const now = this.now()
     const cooldown = this.traffic.cooldown(target, now)
     if (cooldown && (!this.cooldown || this.cooldown.until <= now || cooldown.until < this.cooldown.until)) {
@@ -277,7 +277,7 @@ export class GatewayRetry {
       this.terminal = true
       return false
     }
-    this.rejections.push({ key, target, kind })
+    this.rejections.push({ key, target, kind, dimension })
     this.reason = kind === "quota" ? "quota_exhausted" : "no_retryable_targets"
     if (!transient || this.exhausted || attempt.count >= MAX_PER_TARGET) return false
     const exponential = 500 * 2 ** (this.count - 1) + this.random() * 100

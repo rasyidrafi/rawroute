@@ -52,6 +52,8 @@ type Cooldown = RetryCooldown & {
   step: number
   mandatoryUntil?: number
   forecast?: ForecastState
+  dimension?: FailureDimension
+  model?: string
 }
 type ProbeLease = {
   id: string
@@ -99,7 +101,7 @@ function sameQuotaScope(left: QuotaScope, right: QuotaScope): boolean {
   return left.endpoint === right.endpoint && (!left.account || !right.account || left.account === right.account)
 }
 
-function scope(target: RetryTarget, kind: UpstreamFailureClass, cache: ScopeCache): string {
+function scope(target: RetryTarget, kind: UpstreamFailureClass, cache: ScopeCache, dimension?: FailureDimension): string {
   switch (kind) {
     case "credential":
       // Aliases and duplicate credential rows can authorize the same upstream request.
@@ -107,9 +109,19 @@ function scope(target: RetryTarget, kind: UpstreamFailureClass, cache: ScopeCach
       return JSON.stringify([target.owner, kind, target.provider, cache.credential ??= fingerprint(target.credential)])
     case "model":
       return JSON.stringify([target.owner, kind, target.provider, target.model])
-    case "quota":
+    case "quota": {
+      const identity = quotaScope(target, cache)
+      return identity.account
+        ? JSON.stringify([target.owner, kind, identity.endpoint, identity.account])
+        : JSON.stringify([target.owner, kind, identity.endpoint])
+    }
     case "rate-limit": {
       const identity = quotaScope(target, cache)
+      // TPM limits are enforced per model by major providers (e.g. Fireworks
+      // adaptive TPM): a tokens rejection must not block sibling models.
+      if (dimension === "tokens") return identity.account
+        ? JSON.stringify([target.owner, kind, identity.endpoint, identity.account, target.model])
+        : JSON.stringify([target.owner, kind, identity.endpoint, target.model])
       return identity.account
         ? JSON.stringify([target.owner, kind, identity.endpoint, identity.account])
         : JSON.stringify([target.owner, kind, identity.endpoint])
@@ -128,8 +140,8 @@ function scope(target: RetryTarget, kind: UpstreamFailureClass, cache: ScopeCach
 
 function sameEntryScope(target: RetryTarget, kind: UpstreamFailureClass, key: string, entry: Cooldown, cache: ScopeCache) {
   return entry.quota
-    ? sameQuotaScope(entry.quota, quotaScope(target, cache))
-    : key === scope(target, kind, cache)
+    ? (entry.dimension !== "tokens" || entry.model === target.model) && sameQuotaScope(entry.quota, quotaScope(target, cache))
+    : key === scope(target, kind, cache, entry.dimension)
 }
 
 function scheduleFor(kind: UpstreamFailureClass, dimension?: FailureDimension) {
@@ -151,13 +163,14 @@ function median(values: number[]) {
 }
 
 /** Stable scope for both request-local blocking and cross-request cooldowns. */
-export function retryScope(target: RetryTarget, kind: UpstreamFailureClass): string {
-  return scope(target, kind, {})
+export function retryScope(target: RetryTarget, kind: UpstreamFailureClass, dimension?: FailureDimension): string {
+  return scope(target, kind, {}, dimension)
 }
 
 /** Whether two targets can share a retry scope at the same time. */
-export function sameRetryScope(left: RetryTarget, right: RetryTarget, kind: UpstreamFailureClass): boolean {
-  if (kind !== "quota" && kind !== "rate-limit") return retryScope(left, kind) === retryScope(right, kind)
+export function sameRetryScope(left: RetryTarget, right: RetryTarget, kind: UpstreamFailureClass, dimension?: FailureDimension): boolean {
+  if (kind !== "quota" && kind !== "rate-limit") return retryScope(left, kind, dimension) === retryScope(right, kind, dimension)
+  if (kind === "rate-limit" && dimension === "tokens") return left.owner === right.owner && left.model === right.model && sameQuotaScope(quotaScope(left, {}), quotaScope(right, {}))
   return left.owner === right.owner && sameQuotaScope(quotaScope(left, {}), quotaScope(right, {}))
 }
 
@@ -273,7 +286,6 @@ export class RetryTraffic {
     if (!state || !state.cooldowns.size) return undefined
     let longest: Cooldown | undefined
     const cache: ScopeCache = {}
-    const keys: Partial<Record<UpstreamFailureClass, string>> = {}
     let quota: QuotaScope | undefined
     for (const [key, entry] of state.cooldowns) {
       if (entry.until <= now) {
@@ -282,8 +294,8 @@ export class RetryTraffic {
         continue
       }
       const matches = entry.quota
-        ? sameQuotaScope(entry.quota, quota ??= quotaScope(target, cache))
-        : key === (keys[entry.kind] ??= scope(target, entry.kind, cache))
+        ? (entry.dimension !== "tokens" || entry.model === target.model) && sameQuotaScope(entry.quota, quota ??= quotaScope(target, cache))
+        : key === scope(target, entry.kind, cache, entry.dimension)
       if (matches && (!longest || entry.until > longest.until)) longest = entry
     }
     if (!longest) return undefined
@@ -309,7 +321,6 @@ export class RetryTraffic {
     const state = this.owners.get(target.owner)
     if (!state?.cooldowns.size) return 0
     const cache: ScopeCache = {}
-    const keys: Partial<Record<UpstreamFailureClass, string>> = {}
     let quota: QuotaScope | undefined
     let latest = 0
     for (const [key, entry] of state.cooldowns) {
@@ -318,8 +329,8 @@ export class RetryTraffic {
         continue
       }
       const matches = entry.quota
-        ? sameQuotaScope(entry.quota, quota ??= quotaScope(target, cache))
-        : key === (keys[entry.kind] ??= scope(target, entry.kind, cache))
+        ? (entry.dimension !== "tokens" || entry.model === target.model) && sameQuotaScope(entry.quota, quota ??= quotaScope(target, cache))
+        : key === scope(target, entry.kind, cache, entry.dimension)
       if (!matches) continue
       if (publicOnly && entry.status === null) continue
       // Entries with an explicit floor can also carry a later advisory probe gate.
@@ -374,9 +385,8 @@ export class RetryTraffic {
     const state = this.owners.get(target.owner)
     if (!state) return
     const cache: ScopeCache = {}
-    const keys: Partial<Record<UpstreamFailureClass, string>> = {}
     for (const [key, entry] of state.cooldowns) {
-      if (dispatchedAt >= entry.until && key === (keys[entry.kind] ??= scope(target, entry.kind, cache))) {
+      if (dispatchedAt >= entry.until && key === scope(target, entry.kind, cache, entry.dimension)) {
         const coveringLease = [...state.probes.values()].find(lease => lease.kind === entry.kind
           && lease.claimedAt <= dispatchedAt && lease.expiresAt > now
           && this.probeScopesOverlap(lease, target, entry.kind, new Set([key])))
@@ -405,7 +415,7 @@ export class RetryTraffic {
     if (!Number.isFinite(now) || !Number.isFinite(until)) return now
     const state = this.ownerState(target.owner, now)
     const cache: ScopeCache = {}
-    const key = scope(target, kind, cache)
+    const key = scope(target, kind, cache, opts.dimension)
     const quota = kind === "quota" || kind === "rate-limit" ? quotaScope(target, cache) : undefined
     const existing = state.cooldowns.get(key)
     this.releaseScopeProbes(target.owner, target, kind, dispatchedAt, new Set(this.expiredEpisodeKeys(target, kind, now)), now)
@@ -487,7 +497,7 @@ export class RetryTraffic {
       let step = existing?.step ?? 0
       if (existing && existing.until <= now && dispatchedAt >= existing.until && now - existing.until < RETRY_AFTER_HISTORY_MS) step++
       const advisoryStatus = mandatoryUntil !== undefined && mandatoryUntil > now ? existing?.status ?? null : null
-      const entry: Cooldown = { until: gateUntil, status: advisoryStatus, kind, quota, since, step, mandatoryUntil, forecast }
+      const entry: Cooldown = { until: gateUntil, status: advisoryStatus, kind, quota, since, step, mandatoryUntil, forecast, dimension: opts.dimension, model: opts.dimension === "tokens" ? target.model : undefined }
       this.storeCooldown(state, key, entry, now, target)
       return gateUntil
     }
@@ -506,6 +516,8 @@ export class RetryTraffic {
           status: mandatoryUntil > now ? status : storedUntil === existing.until ? existing.status : status,
           quota: existing.quota ?? quota,
           mandatoryUntil,
+          dimension: opts.dimension ?? existing.dimension,
+          model: opts.dimension === "tokens" ? target.model : existing.model,
         }
         this.storeCooldown(state, key, entry, now, target)
         return entry.until
@@ -530,6 +542,8 @@ export class RetryTraffic {
         step,
         mandatoryUntil,
         forecast: existing?.forecast,
+        dimension: opts.dimension ?? existing?.dimension,
+        model: opts.dimension === "tokens" ? target.model : existing?.model,
       }
       this.storeCooldown(state, key, entry, now, target)
       return gateUntil
@@ -543,7 +557,7 @@ export class RetryTraffic {
     const delay = schedule[step]!
     const gateUntil = now + delay
     const since = freshEpisode ? now : existing.since
-    this.storeCooldown(state, key, { until: gateUntil, status: null, kind, quota, since, step }, now, target)
+    this.storeCooldown(state, key, { until: gateUntil, status: null, kind, quota, since, step, dimension: opts.dimension, model: opts.dimension === "tokens" ? target.model : undefined }, now, target)
     return gateUntil
   }
 

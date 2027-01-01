@@ -31,6 +31,8 @@ const CREDENTIAL_CODES = new Set([
 const RATE_LIMIT_CODES = new Set([
   "rate_limited", "rate_limit_exceeded", "rate_limit_error", "too_many_requests", "requests_per_minute_exceeded",
   "rpm_limit_exceeded", "tpm_limit_exceeded", "tokens_per_minute_exceeded",
+  // Kenari rate-limit codes (docs/rate-limits) and upstream provider throttling.
+  "free_quota_rpm", "free_quota_concurrent", "pending_limit_reached", "daily_limit_reached", "upstream_error",
 ])
 const ROUTING_COOLDOWNS = new Set(["codex_cooldown", "combo_cooldown", "combo_rate_limited"])
 const MODEL_CODES = new Set([
@@ -53,11 +55,16 @@ const OVERLOAD_CODES = new Set([
   "temporary_rejection",
   "temporarily_rejected",
   "upstream_unavailable",
+  // Kenari provider outage codes; upstream_error also covers provider 503s.
+  "upstream_error", "all_providers_failed",
 ])
 
 const PERMANENT_QUOTA_MESSAGE = /\b(?:(?:you\s+)?exceeded\s+your\s+current\s+quota|credit\s+balance\s+(?:is\s+)?too\s+low|insufficient\s+quota|weekly\s+budget\s+exceeded)\b/
 const QUOTA_MESSAGE = /\b(?:quota\s+(?:exceeded|exhausted|is exhausted|has been exhausted|is depleted)|plan\s+limit\s+reached|payment\s+required|billing\s+hard\s+limit\s+(?:reached|has\s+been\s+reached)|out\s+of\s+credits)\b/
 const USAGE_LIMIT_MESSAGE = /(?:^|[.!?]\s)(?:your )?usage limit reached(?:[.!?]|$)/
+// Per-tier daily token quotas (e.g. NaraRouter): a 429 whose message names a
+// daily/token quota for the model tier/class as reached is quota, not RPM.
+const DAILY_TOKEN_QUOTA_MESSAGE = /\b(?:daily|token)[^.!?]{0,60}\bquota\b[^.!?]{0,40}\b(?:reached|exhausted|exceeded|depleted|used up)\b|\bquota\b[^.!?]{0,40}\b(?:tier|class)\b[^.!?]{0,40}\b(?:reached|exhausted|exceeded)\b/
 const RATE_LIMIT_MESSAGE = /\brate[-\s_]?limited\b|\brate[-\s_]?limit[-\s_]+(?:exceeded|reached)\b|\btoo many requests\b|(?:^|[^a-z0-9])per[-\s_]?min(?:ute)?\b/
 const PER_MINUTE_CODE = /(?:^|_)per_min(?:ute)?(?:_|$)/
 const BILLING_CODE = /^billing_/
@@ -169,6 +176,10 @@ function isQuotaMessage(message: string) {
   return QUOTA_MESSAGE.test(message) || USAGE_LIMIT_MESSAGE.test(message)
 }
 
+function isDailyTokenQuotaMessage(message: string) {
+  return DAILY_TOKEN_QUOTA_MESSAGE.test(message)
+}
+
 function isRateLimitSignal(signals: FailureSignals) {
   for (const code of signals.codes) {
     if (RATE_LIMIT_CODES.has(code) || PER_MINUTE_CODE.test(code) || isConcurrencyCode(code)) return true
@@ -177,7 +188,7 @@ function isRateLimitSignal(signals: FailureSignals) {
 }
 
 function isConcurrencyCode(code: string) {
-  return CONCURRENCY_CODE.test(code)
+  return CONCURRENCY_CODE.test(code) || /(?:^|_)concurrent(?:_|$)/.test(code)
 }
 
 function isConcurrencyMessage(message: string) {
@@ -260,7 +271,7 @@ export function classifyUpstreamFailure(status: number, body: Uint8Array | strin
     if (hasCode(signals, ROUTING_COOLDOWNS) || signals.messages.some(message => message.includes("cooldown is still active"))) return "cooldown"
   }
   const rateSignal = isRateLimitSignal(signals)
-  if (hasQuotaCode(signals) || signals.messages.some(isPermanentQuotaMessage)
+  if (hasQuotaCode(signals) || signals.messages.some(isPermanentQuotaMessage) || signals.messages.some(isDailyTokenQuotaMessage)
     || (!rateSignal && signals.messages.some(isQuotaMessage))) return "quota"
   if (isModelSignal(signals)) return "model"
   if (hasCode(signals, CREDENTIAL_CODES)
@@ -279,7 +290,7 @@ export function failureDimension(status: number, body: Uint8Array | string, head
   const rateSignal = isRateLimitSignal(signals)
 
   if ([...signals.codes].some(isBillingCode)) return "billing"
-  if (hasQuotaCode(signals) || signals.messages.some(isPermanentQuotaMessage)
+  if (hasQuotaCode(signals) || signals.messages.some(isPermanentQuotaMessage) || signals.messages.some(isDailyTokenQuotaMessage)
     || (!rateSignal && signals.messages.some(isQuotaMessage))) return "quota"
   if (isModelSignal(signals)) return "model"
   if (hasCode(signals, CREDENTIAL_CODES) || signals.messages.some(isCredentialMessage) || status === 401 || status === 403) return "auth"

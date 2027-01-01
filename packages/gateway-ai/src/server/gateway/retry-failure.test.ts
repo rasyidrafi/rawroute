@@ -274,3 +274,41 @@ test("retryAfterMs bounds huge delays without overflowing or becoming immediatel
   expect(retryAfterMs(hint("9007199254740"), 1_000)).toBe(9_007_199_254_740_000)
   expect(retryAfterMs(hint("Sun, 06 Nov 1994 08:49:37 GMT"), Number.NaN)).toBeUndefined()
 })
+
+test("Kenari documented rate-limit and quota codes classify by dimension", () => {
+  const kenari = (code: string) => JSON.stringify({ error: { code, message: "slow down" } })
+  expect(classifyUpstreamFailure(429, kenari("free_quota_rpm"))).toBe("rate-limit")
+  expect(failureDimension(429, kenari("free_quota_rpm"))).toBe("requests")
+  expect(classifyUpstreamFailure(429, kenari("free_quota_concurrent"))).toBe("rate-limit")
+  expect(failureDimension(429, kenari("free_quota_concurrent"))).toBe("parallel")
+  expect(classifyUpstreamFailure(429, kenari("free_quota_daily"))).toBe("quota")
+  expect(failureDimension(429, kenari("free_quota_daily"))).toBe("quota")
+  expect(classifyUpstreamFailure(429, kenari("plan_limit_reached"))).toBe("quota")
+  expect(classifyUpstreamFailure(429, kenari("pending_limit_reached"))).toBe("rate-limit")
+  expect(classifyUpstreamFailure(429, kenari("daily_limit_reached"))).toBe("rate-limit")
+  expect(classifyUpstreamFailure(429, kenari("upstream_error"))).toBe("rate-limit")
+  expect(failureDimension(429, kenari("upstream_error"))).toBe("overload")
+  expect(classifyUpstreamFailure(503, kenari("upstream_error"))).toBe("retryable")
+  expect(classifyUpstreamFailure(503, kenari("all_providers_failed"))).toBe("retryable")
+  // Plain-text (non-JSON) 429 body used by one Kenari endpoint.
+  expect(classifyUpstreamFailure(429, "too many requests, try again shortly")).toBe("rate-limit")
+})
+
+test("NaraRouter type envelope: RPM stays rate-limit, daily tier token quota is quota", () => {
+  const rpm = '{"error":{"type":"rate_limited","message":"Rate limit exceeded. Please retry later.","request_id":"req_1"}}'
+  expect(classifyUpstreamFailure(429, rpm)).toBe("rate-limit")
+  expect(failureDimension(429, rpm)).toBe("requests")
+  const daily = '{"error":{"type":"rate_limited","message":"This model tier daily token quota has been reached. Paid usage from your balance still works.","request_id":"req_2"}}'
+  expect(classifyUpstreamFailure(429, daily)).toBe("quota")
+  expect(failureDimension(429, daily)).toBe("quota")
+  expect(classifyUpstreamFailure(503, '{"error":{"type":"service_unavailable","message":"The model service is temporarily unavailable."}}')).toBe("retryable")
+})
+
+test("LongCat documented 429 example and Fireworks TPM wording classify correctly", () => {
+  const longcat = '{"error":{"code":"rate_limit_exceeded","message":"Request rate limit exceeded, please try again later","type":"rate_limit_error","retry_after":60}}'
+  expect(classifyUpstreamFailure(429, longcat)).toBe("rate-limit")
+  expect(failureDimension(429, longcat)).toBe("requests")
+  const fireworks = '{"error":{"code":"rate_limit_exceeded","message":"TPM limit exceeded for model accounts/x/models/y"}}'
+  expect(classifyUpstreamFailure(429, fireworks)).toBe("rate-limit")
+  expect(failureDimension(429, fireworks)).toBe("tokens")
+})

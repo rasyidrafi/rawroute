@@ -125,6 +125,16 @@ describe("sameRetryScope", () => {
     expect(sameRetryScope(base, target({ model: "model-b" }), "model")).toBe(false)
     expect(sameRetryScope(base, target({ endpoint: "https://other.example.test/v1" }), "retryable")).toBe(false)
   })
+
+  test("tokens rate-limit scopes are per model while requests stay account-wide", () => {
+    const left = target({ accountId: "account-a" })
+    const otherModel = target({ accountId: "account-a", model: "model-b", credential: "secret-b" })
+    expect(sameRetryScope(left, otherModel, "rate-limit", "tokens")).toBe(false)
+    expect(sameRetryScope(left, otherModel, "rate-limit", "requests")).toBe(true)
+    expect(sameRetryScope(left, left, "rate-limit", "tokens")).toBe(true)
+    expect(retryScope(left, "rate-limit", "tokens")).not.toBe(retryScope(otherModel, "rate-limit", "tokens"))
+    expect(retryScope(left, "rate-limit")).toBe(retryScope(otherModel, "rate-limit"))
+  })
 })
 
 describe("RetryTraffic cooldowns", () => {
@@ -518,4 +528,17 @@ describe("RetryTraffic retry amplification", () => {
     expect(traffic.canRetry("workspace-a", 10_000)).toBe(true)
     expect(retryTraffic).toBeInstanceOf(RetryTraffic)
   })
+})
+
+test("tokens cooldown blocks only the exhausted model (per-model TPM)", () => {
+  const traffic = new RetryTraffic()
+  const modelA = target({ accountId: "account-a" })
+  const modelB = target({ accountId: "account-a", model: "model-b", credential: "secret-b" })
+  traffic.defer(modelA, "rate-limit", 429, 60_000, 0, 0, { dimension: "tokens" })
+  expect(traffic.cooldown(modelA, 1_000)?.until).toBe(60_000)
+  expect(traffic.cooldown(modelB, 1_000)).toBeUndefined()
+  expect(traffic.mandatoryUntil(modelB, 1_000)).toBe(0)
+  // A requests-dimension rejection on the same account stays account-wide.
+  traffic.defer(modelA, "rate-limit", 429, 60_000, 0, 0, { dimension: "requests" })
+  expect(traffic.cooldown(modelB, 1_000)?.until).toBe(60_000)
 })

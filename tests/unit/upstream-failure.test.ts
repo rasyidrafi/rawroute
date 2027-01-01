@@ -134,3 +134,9 @@ test("response logging path rejects coerced retry hints", async () => {
   expect(await upstreamFailure(Response.json({ toString: "x", error: { retry_after: 2 } }))).toEqual({ retrySeconds: 2 })
   expect(await upstreamFailure(new Response("x".repeat(8192)))).toEqual({})
 })
+
+test("LongCat documented retry_after body field is an instruction", () => {
+  const payload = { error: { code: "rate_limit_exceeded", message: "Request rate limit exceeded, please try again later", type: "rate_limit_error", retry_after: 60 } }
+  expect(bodyTiming(payload, 0)).toEqual({ delayMs: 60_000, kind: "instruction" })
+  expect(bodyRetryAfterMs(payload, 0)).toBe(60_000)
+})
